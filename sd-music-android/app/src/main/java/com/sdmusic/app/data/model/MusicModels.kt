@@ -1,0 +1,426 @@
+package com.sdmusic.app.data.model
+
+enum class MusicSearchSource(val apiValue: String, val displayName: String) {
+    YTMUSIC("ytmusic", "YouTube Music"),
+    YOUTUBE("youtube", "YouTube");
+
+    companion object {
+        fun fromValue(raw: String?): MusicSearchSource =
+            if (raw.equals("youtube", ignoreCase = true)) YOUTUBE else YTMUSIC
+    }
+}
+
+enum class AppThemeMode(val value: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromValue(raw: String?): AppThemeMode =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+data class MusicLanguageOption(
+    val id: String,
+    val label: String
+)
+
+val MUSIC_LANGUAGE_OPTIONS: List<MusicLanguageOption> = listOf(
+    MusicLanguageOption("bengali", "Bengali"),
+    MusicLanguageOption("hindi", "Hindi"),
+    MusicLanguageOption("english", "English"),
+    MusicLanguageOption("punjabi", "Punjabi"),
+    MusicLanguageOption("tamil", "Tamil"),
+    MusicLanguageOption("telugu", "Telugu"),
+    MusicLanguageOption("marathi", "Marathi"),
+    MusicLanguageOption("bhojpuri", "Bhojpuri"),
+    MusicLanguageOption("urdu", "Urdu"),
+    MusicLanguageOption("arabic", "Arabic"),
+    MusicLanguageOption("spanish", "Spanish"),
+    MusicLanguageOption("korean", "Korean"),
+    MusicLanguageOption("japanese", "Japanese")
+)
+
+data class MoodChipOption(
+    val id: String,
+    val label: String
+)
+
+val HOME_MOOD_CHIPS: List<MoodChipOption> = listOf(
+    MoodChipOption("all", "All"),
+    MoodChipOption("podcasts", "Podcasts"),
+    MoodChipOption("feel-good", "Feel good"),
+    MoodChipOption("work-out", "Work out"),
+    MoodChipOption("relax", "Relax"),
+    MoodChipOption("focus", "Focus"),
+    MoodChipOption("party", "Party"),
+    MoodChipOption("commute", "Commute"),
+    MoodChipOption("romance", "Romance")
+)
+
+data class SearchFilterOption(
+    val id: String,
+    val label: String
+)
+
+val YTMUSIC_FILTERS: List<SearchFilterOption> = listOf(
+    SearchFilterOption("", "All"),
+    SearchFilterOption("songs", "Songs"),
+    SearchFilterOption("videos", "Videos"),
+    SearchFilterOption("albums", "Albums"),
+    SearchFilterOption("artists", "Artists"),
+    SearchFilterOption("playlists", "Playlists")
+)
+
+val YOUTUBE_FILTERS: List<SearchFilterOption> = listOf(
+    SearchFilterOption("", "All"),
+    SearchFilterOption("videos", "Videos"),
+    SearchFilterOption("channels", "Channels"),
+    SearchFilterOption("playlists", "Playlists")
+)
+
+val AUDIO_QUALITY_OPTIONS: List<Pair<Int, String>> = listOf(
+    64 to "64 kbps (Saver / Default)",
+    96 to "96 kbps (Economy)",
+    160 to "160 kbps (Standard)",
+    256 to "256 kbps (High)",
+    320 to "320 kbps (Ultra)"
+)
+
+enum class MusicItemType(val label: String) {
+    SONG("Song"),
+    VIDEO("Video"),
+    ALBUM("Album"),
+    ARTIST("Artist"),
+    PLAYLIST("Playlist")
+}
+
+data class MusicArtistRef(
+    val name: String,
+    val browseId: String? = null
+)
+
+data class MusicAlbumRef(
+    val name: String,
+    val browseId: String? = null
+)
+
+data class MusicSearchItem(
+    val type: MusicItemType,
+    val videoId: String? = null,
+    val browseId: String? = null,
+    val playlistId: String? = null,
+    val title: String,
+    val subtitle: String,
+    val artists: List<MusicArtistRef> = emptyList(),
+    val album: MusicAlbumRef? = null,
+    val duration: String? = null,
+    val durationSeconds: Int? = null,
+    val thumbnail: String = "",
+    val year: String? = null,
+    val trackCount: String? = null,
+    val views: String? = null,
+    val isExplicit: Boolean = false
+)
+
+data class MusicSearchResponse(
+    val query: String,
+    val filter: String,
+    val source: MusicSearchSource,
+    val results: List<MusicSearchItem>
+)
+
+data class MusicSongDetails(
+    val videoId: String,
+    val title: String,
+    val subtitle: String,
+    val artists: List<MusicArtistRef> = emptyList(),
+    val album: MusicAlbumRef? = null,
+    val duration: String? = null,
+    val durationSeconds: Int? = null,
+    val thumbnail: String = "",
+    val lyricsBrowseId: String? = null,
+    val related: List<MusicSearchItem> = emptyList()
+)
+
+data class MusicAlbumTrack(
+    val videoId: String,
+    val title: String,
+    val artists: List<MusicArtistRef> = emptyList(),
+    val duration: String? = null,
+    val durationSeconds: Int? = null,
+    val trackNumber: Int? = null,
+    val thumbnail: String = "",
+    val isExplicit: Boolean = false
+)
+
+data class MusicAlbumDetails(
+    val browseId: String,
+    val audioPlaylistId: String? = null,
+    val title: String,
+    val subtitle: String = "",
+    val artists: List<MusicArtistRef> = emptyList(),
+    val year: String? = null,
+    val trackCount: String? = null,
+    val duration: String? = null,
+    val description: String? = null,
+    val thumbnail: String = "",
+    val tracks: List<MusicAlbumTrack> = emptyList()
+)
+
+data class MusicArtistDetails(
+    val browseId: String,
+    val name: String,
+    val description: String? = null,
+    val subscribers: String? = null,
+    val thumbnail: String = "",
+    val topSongs: List<MusicSearchItem> = emptyList(),
+    val albums: List<MusicSearchItem> = emptyList(),
+    val singles: List<MusicSearchItem> = emptyList(),
+    val videos: List<MusicSearchItem> = emptyList(),
+    val playlists: List<MusicSearchItem> = emptyList(),
+    val relatedArtists: List<MusicSearchItem> = emptyList()
+)
+
+data class MusicPlaylistDetails(
+    val playlistId: String,
+    val browseId: String,
+    val title: String,
+    val author: String? = null,
+    val description: String? = null,
+    val trackCount: String? = null,
+    val duration: String? = null,
+    val thumbnail: String = "",
+    val tracks: List<MusicAlbumTrack> = emptyList()
+)
+
+data class MusicChainResponse(
+    val videoId: String,
+    val song: MusicSongDetails,
+    val artist: MusicArtistDetails? = null,
+    val albums: List<MusicSearchItem> = emptyList(),
+    val singles: List<MusicSearchItem> = emptyList(),
+    val topSongs: List<MusicSearchItem> = emptyList(),
+    val currentAlbum: MusicAlbumDetails? = null
+)
+
+enum class StreamSourceType { YOUTUBE, SAAVN, NONE }
+
+data class MusicAudioStreamOption(
+    val url: String,
+    val mimeType: String,
+    val bitrate: Int,
+    val audioQuality: String,
+    val source: StreamSourceType,
+    val isFullTrack: Boolean = true,
+    val itag: Int? = null,
+    val contentLength: Long? = null
+)
+
+data class MusicStreamResponse(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationSeconds: Int? = null,
+    val thumbnail: String = "",
+    val bestAudioUrl: String = "",
+    val source: StreamSourceType = StreamSourceType.NONE,
+    val isFullTrack: Boolean = true,
+    val streams: List<MusicAudioStreamOption> = emptyList()
+)
+
+data class SyncedLyricLine(
+    val timeMs: Long,
+    val timeSec: Double,
+    val text: String
+)
+
+enum class LyricsSource { LRCLIB, YTMUSIC, NONE }
+
+data class MusicLyricsResponse(
+    val title: String,
+    val artist: String,
+    val synced: Boolean,
+    val source: LyricsSource,
+    val lines: List<SyncedLyricLine> = emptyList(),
+    val plainLyrics: String = ""
+)
+
+enum class MusicHomeShelfId(val id: String) {
+    SPEED_DIAL("speed-dial"),
+    LISTEN_TOGETHER("listen-together"),
+    COVERS_REMIXES("covers-remixes"),
+    FROM_COMMUNITY("from-community")
+}
+
+data class MusicHomeShelf(
+    val id: MusicHomeShelfId,
+    val title: String,
+    val items: List<MusicSearchItem>
+)
+
+data class MusicDiscoverSpotlight(
+    val eyebrow: String,
+    val headline: String,
+    val description: String,
+    val track: MusicSearchItem,
+    val moodLabel: String
+)
+
+data class MusicRecommendationsResponse(
+    val source: MusicSearchSource,
+    val page: Int,
+    val hasMore: Boolean,
+    val nextPage: Int?,
+    val categoryLabel: String,
+    val mood: String = "All",
+    val languages: List<String> = emptyList(),
+    val songMixes: List<MusicSearchItem> = emptyList(),
+    val homeSections: List<MusicHomeShelf> = emptyList(),
+    val trending: List<MusicSearchItem> = emptyList(),
+    val recommendations: List<MusicSearchItem> = emptyList()
+)
+
+data class MusicDiscoverResponse(
+    val source: MusicSearchSource,
+    val page: Int,
+    val hasMore: Boolean,
+    val nextPage: Int?,
+    val categoryLabel: String,
+    val mood: String = "All",
+    val languages: List<String> = emptyList(),
+    val songMixes: List<MusicSearchItem> = emptyList(),
+    val homeSections: List<MusicHomeShelf> = emptyList(),
+    val trending: List<MusicSearchItem> = emptyList(),
+    val recommendations: List<MusicSearchItem> = emptyList(),
+    val generatedAt: Long = System.currentTimeMillis(),
+    val spotlight: MusicDiscoverSpotlight? = null,
+    val quickPicks: List<MusicSearchItem> = emptyList(),
+    val featuredArtists: List<MusicSearchItem> = emptyList()
+)
+
+data class MusicTrackMetadataCard(
+    val videoId: String,
+    val title: String,
+    val subtitle: String,
+    val artists: List<MusicArtistRef> = emptyList(),
+    val album: MusicAlbumRef? = null,
+    val duration: String? = null,
+    val durationSeconds: Int? = null,
+    val thumbnail: String = "",
+    val releaseYear: String? = null,
+    val views: String? = null,
+    val lyricsAvailable: Boolean = false,
+    val lyricsBrowseId: String? = null
+)
+
+data class MusicArtistMetadataCard(
+    val browseId: String,
+    val name: String,
+    val thumbnail: String = "",
+    val subscribers: String? = null,
+    val description: String? = null,
+    val topSongs: List<MusicSearchItem> = emptyList(),
+    val albums: List<MusicSearchItem> = emptyList(),
+    val singles: List<MusicSearchItem> = emptyList(),
+    val relatedArtists: List<MusicSearchItem> = emptyList()
+)
+
+data class MusicTrackMetadataResponse(
+    val videoId: String,
+    val fetchedAt: Long = System.currentTimeMillis(),
+    val track: MusicTrackMetadataCard,
+    val artist: MusicArtistMetadataCard? = null,
+    val album: MusicAlbumDetails? = null,
+    val relatedTracks: List<MusicSearchItem> = emptyList()
+)
+
+data class QueueTrack(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val artists: List<MusicArtistRef> = emptyList(),
+    val album: MusicAlbumRef? = null,
+    val thumbnail: String = "",
+    val duration: String? = null,
+    val durationSeconds: Int? = null
+)
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+enum class PlaybackErrorCode {
+    NETWORK,
+    MEDIA_DECODE,
+    UNAVAILABLE,
+    TIMEOUT,
+    INVALID_TRACK,
+    UNKNOWN
+}
+
+data class PlaybackError(
+    val code: PlaybackErrorCode,
+    val message: String,
+    val recoverable: Boolean = true
+)
+
+data class RecommendationBatch(
+    val page: Int,
+    val label: String,
+    val items: List<MusicSearchItem>
+)
+
+fun List<MusicArtistRef>.displayNames(fallback: String = "Unknown Artist"): String {
+    val joined = mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.joinToString(", ")
+    return joined.ifEmpty { fallback }
+}
+
+fun MusicSearchItem.toQueueTrack(): QueueTrack? {
+    val vid = videoId ?: return null
+    return QueueTrack(
+        videoId = vid,
+        title = title,
+        artist = artists.displayNames(subtitle.ifBlank { "Unknown Artist" }),
+        artists = artists,
+        album = album,
+        thumbnail = thumbnail,
+        duration = duration,
+        durationSeconds = durationSeconds
+    )
+}
+
+fun MusicAlbumTrack.toQueueTrack(
+    fallbackThumbnail: String,
+    albumRef: MusicAlbumRef? = null,
+    fallbackArtists: List<MusicArtistRef> = emptyList()
+): QueueTrack {
+    val resolvedArtists = if (artists.isNotEmpty()) artists else fallbackArtists
+    return QueueTrack(
+        videoId = videoId,
+        title = title,
+        artist = resolvedArtists.displayNames("Unknown Artist"),
+        artists = resolvedArtists,
+        album = albumRef,
+        thumbnail = thumbnail.ifBlank { fallbackThumbnail },
+        duration = duration,
+        durationSeconds = durationSeconds
+    )
+}
+
+fun formatDurationSeconds(seconds: Double): String {
+    if (!seconds.isFinite() || seconds < 0.0) return "0:00"
+    val total = seconds.toLong()
+    val hrs = total / 3600L
+    val mins = (total % 3600L) / 60L
+    val secs = total % 60L
+    return if (hrs > 0L) {
+        "%d:%02d:%02d".format(hrs, mins, secs)
+    } else {
+        "%d:%02d".format(mins, secs)
+    }
+}
+
+fun formatBitrateLabel(bps: Int): String {
+    if (bps <= 0) return "Standard"
+    return "${(bps / 1000.0).toInt()} kbps"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Calculator Max",
+  "description": "Calculator Max with Scientific Calculator, EMI Calculator, Wishlist Savings Goal Planner, Notes, and Tasks Manager",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SD MUSIC</string>
+    <string name="playback_notification_channel_name">SD MUSIC Playback</string>
+    <string name="playback_notification_channel_description">Controls for background music playback</string>
+</resources>

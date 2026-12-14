@@ -1,0 +1,179 @@
+name: SD MUSIC Android Release & Deploy
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - 'android-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'App versionName (e.g. 1.0.1)'
+        required: true
+        default: '1.0.0'
+        type: string
+      version_code:
+        description: 'Numeric Android versionCode (defaults to GitHub run number if empty)'
+        required: false
+        default: ''
+        type: string
+      publish_github_release:
+        description: 'Create a GitHub Release with APK & AAB attached'
+        required: false
+        default: true
+        type: boolean
+      play_track:
+        description: 'Google Play track (requires GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret)'
+        required: false
+        default: 'internal'
+        type: choice
+        options:
+          - internal
+          - alpha
+          - beta
+          - production
+
+permissions:
+  contents: write
+
+jobs:
+  release-android:
+    name: Build Release APK & AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Release Version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V_NAME="${{ inputs.version_name }}"
+            V_CODE="${{ inputs.version_code }}"
+          else
+            TAG="${GITHUB_REF_NAME#android-}"
+            V_NAME="${TAG#v}"
+            V_CODE=""
+          fi
+          if [ -z "$V_CODE" ]; then
+            V_CODE="${{ github.run_number }}"
+          fi
+          echo "version_name=$V_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$V_CODE" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v$V_NAME" >> "$GITHUB_OUTPUT"
+          echo "Resolved SD MUSIC release: v$V_NAME (versionCode=$V_CODE)"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          gradle-home-cache-cleanup: true
+
+      - name: Decode Release Keystore & Check Deploy Secrets
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PLAY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release-keystore.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release keystore decoded to runner temp directory."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_KEYSTORE_BASE64 not set — building unsigned release artifacts."
+          fi
+          if [ -n "$PLAY_JSON" ]; then
+            echo "has_play_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_play_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APK & Play Store AAB
+        working-directory: sd-music-android
+        env:
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SD_MUSIC_SUPABASE_URL: ${{ secrets.SD_MUSIC_SUPABASE_URL }}
+          SD_MUSIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SD_MUSIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: gradle assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Package Release Artifacts & Checksums
+        shell: bash
+        run: |
+          OUT_DIR="$RUNNER_TEMP/sd-music-release"
+          mkdir -p "$OUT_DIR"
+          V_NAME="${{ steps.version.outputs.version_name }}"
+
+          APK_SRC=$(find sd-music-android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          AAB_SRC=$(find sd-music-android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+
+          if [ -z "$APK_SRC" ] || [ -z "$AAB_SRC" ]; then
+            echo "Expected release APK and AAB artifacts were not generated."
+            exit 1
+          fi
+
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            SUFFIX=""
+          else
+            SUFFIX="-unsigned"
+          fi
+
+          cp "$APK_SRC" "$OUT_DIR/SD-MUSIC-v${V_NAME}${SUFFIX}.apk"
+          cp "$AAB_SRC" "$OUT_DIR/SD-MUSIC-v${V_NAME}${SUFFIX}.aab"
+          (cd "$OUT_DIR" && sha256sum * > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release-keystore.jks"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd-music-release-v${{ steps.version.outputs.version_name }}
+          path: ${{ runner.temp }}/sd-music-release/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_github_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          name: SD MUSIC ${{ steps.version.outputs.release_tag }}
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/sd-music-release/*.apk
+            ${{ runner.temp }}/sd-music-release/*.aab
+            ${{ runner.temp }}/sd-music-release/SHA256SUMS.txt
+
+      - name: Deploy AAB to Google Play (Optional)
+        if: steps.keystore.outputs.signed == 'true' && steps.keystore.outputs.has_play_secret == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.sdmusic.app
+          releaseFiles: ${{ runner.temp }}/sd-music-release/*.aab
+          track: ${{ inputs.play_track || 'internal' }}
+          status: completed

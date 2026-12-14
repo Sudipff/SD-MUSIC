@@ -1,0 +1,75 @@
+name: SD MUSIC Android CI
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'sd-music-android/**'
+      - '.github/workflows/android-ci.yml'
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'sd-music-android/**'
+      - '.github/workflows/android-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug:
+    name: Build & Lint Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          gradle-home-cache-cleanup: true
+
+      - name: Build Debug APK & Run Android Lint
+        working-directory: sd-music-android
+        env:
+          SD_MUSIC_SUPABASE_URL: ${{ secrets.SD_MUSIC_SUPABASE_URL }}
+          SD_MUSIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SD_MUSIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: gradle lintDebug assembleDebug --no-daemon --stacktrace
+
+      - name: Verify Debug APK exists
+        run: |
+          APK_PATH="sd-music-android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Debug APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd-music-debug-apk
+          path: sd-music-android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Upload Android Lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd-music-android-lint-report
+          path: sd-music-android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
