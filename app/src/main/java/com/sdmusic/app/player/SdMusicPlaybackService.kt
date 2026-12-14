@@ -16,6 +16,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -25,6 +26,8 @@ import com.sdmusic.app.MainActivity
 import com.sdmusic.app.R
 import com.sdmusic.app.SdMusicApplication
 import okhttp3.OkHttpClient
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -64,8 +67,9 @@ class SdMusicPlaybackService : MediaSessionService() {
         val defaultUserAgent =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         val streamHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .addInterceptor { chain ->
                 val req = chain.request()
@@ -75,6 +79,8 @@ class SdMusicPlaybackService : MediaSessionService() {
                         "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
                         "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
                         "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                        "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
+                        "MWEB" -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                         else -> defaultUserAgent
                     }
                 } else {
@@ -95,8 +101,8 @@ class SdMusicPlaybackService : MediaSessionService() {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
             .setTargetBufferBytes(8 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -108,9 +114,12 @@ class SdMusicPlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 1))
+
         val exoPlayer = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -208,7 +217,8 @@ class SdMusicPlaybackService : MediaSessionService() {
         private val delegateProvider: () -> PlaybackActionDelegate?
     ) : ForwardingPlayer(player) {
 
-        private val listenerWrappers = mutableMapOf<Player.Listener, Player.Listener>()
+        private val listenerWrappers =
+            Collections.synchronizedMap(IdentityHashMap<Player.Listener, Player.Listener>())
 
         override fun addListener(listener: Player.Listener) {
             val wrapper = object : Player.Listener by listener {
@@ -290,7 +300,7 @@ class SdMusicPlaybackService : MediaSessionService() {
 
         override fun play() {
             val delegate = delegateProvider()
-            if ((playbackState == STATE_IDLE || mediaItemCount == 0) && delegate?.hasActiveTrack() == true) {
+            if (playbackState == STATE_IDLE && mediaItemCount == 0 && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
             } else {
                 super.play()
