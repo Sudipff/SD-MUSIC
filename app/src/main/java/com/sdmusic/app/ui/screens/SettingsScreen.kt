@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -29,18 +30,28 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -104,6 +115,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -120,6 +132,8 @@ import com.sdmusic.app.data.model.formatAudioQualityLabel
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.springTouchScale
 import kotlinx.coroutines.delay
 
 private const val DEVELOPER_LOGO_URL =
@@ -211,7 +225,8 @@ fun SettingsScreen(
     onSelectAudioQuality: (Int) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onNotify: (String) -> Unit,
-    onRefreshFeed: () -> Unit
+    onRefreshFeed: () -> Unit,
+    onNotifyError: (String) -> Unit = onNotify
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
@@ -255,6 +270,8 @@ fun SettingsScreen(
     fun openExternalUrl(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            onNotifyError("No app available to open this link.")
         }
     }
 
@@ -300,116 +317,142 @@ fun SettingsScreen(
                     color = palette.headerBg,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(palette.backBtnBg)
-                                .clickable(onClick = onBack),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Text(
-                            text = "Settings",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (isSignedIn) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isDark) Color(0x994C0519) else Color(0xFFFFF1F2),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isDark) Color(0xFF9F1239) else Color(0xFFFECDD3)
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { showSignOutConfirm = true }
+                                .widthIn(max = 760.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = null,
-                                    tint = if (isDark) Color(0xFFFDA4AF) else Color(0xFFE11D48),
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(palette.backBtnBg)
+                                        .clickable(onClick = onBack),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                                 Text(
-                                    text = "Sign Out",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isDark) Color(0xFFFDA4AF) else Color(0xFFE11D48)
+                                    text = "Settings",
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF4F46E5),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(onClick = onOpenAccount)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Login,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Sign In",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
+
+                            if (isSignedIn) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (isDark) Color(0x994C0519) else Color(0xFFFFF1F2),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isDark) Color(0xFF9F1239) else Color(0xFFFECDD3)
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { showSignOutConfirm = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                            contentDescription = null,
+                                            tint = if (isDark) Color(0xFFFDA4AF) else Color(0xFFE11D48),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Sign Out",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isDark) Color(0xFFFDA4AF) else Color(0xFFE11D48),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFF4F46E5),
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(onClick = onOpenAccount)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Login,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Sign In",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            }
+
+            val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
             // Scrollable Settings Body
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val isCompact = maxWidth < 360.dp
+                val hPad = if (isCompact) 12.dp else 14.dp
+                val bottomPad = navBottomPad + if (hasMiniPlayer) 108.dp else 44.dp
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxSize()
+                    .imePadding(),
                 contentPadding = PaddingValues(
-                    start = 14.dp,
-                    end = 14.dp,
+                    start = hPad,
+                    end = hPad,
                     top = 6.dp,
-                    bottom = if (hasMiniPlayer) 108.dp else 44.dp
+                    bottom = bottomPad
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
@@ -569,8 +612,8 @@ fun SettingsScreen(
 
                         AnimatedVisibility(
                             visible = profileExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = SdMotion.expandVerticalSpring(),
+                            exit = SdMotion.shrinkVerticalSpring()
                         ) {
                             Column(
                                 modifier = Modifier
@@ -586,43 +629,88 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = palette.textSecondary
                                     )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedTextField(
-                                            value = editName,
-                                            onValueChange = { editName = it.take(60) },
-                                            singleLine = true,
-                                            placeholder = { Text("Your display name") },
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
-                                                unfocusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
-                                                focusedBorderColor = Color(0xFF60A5FA),
-                                                unfocusedBorderColor = palette.controlBorder,
-                                                focusedTextColor = palette.textPrimary,
-                                                unfocusedTextColor = palette.textPrimary
-                                            ),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Button(
-                                            onClick = { onUpdateDisplayName(editName.trim()) },
-                                            enabled = editName.isNotBlank() && !authState.isLoading,
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = Color(0xFF2563EB),
-                                                contentColor = Color.White
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                            modifier = Modifier.heightIn(min = 48.dp)
+                                    if (isCompact) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text(
-                                                text = if (authState.isLoading) "Saving..." else "Save",
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold
+                                            OutlinedTextField(
+                                                value = editName,
+                                                onValueChange = { editName = it.take(60) },
+                                                singleLine = true,
+                                                placeholder = { Text("Your display name") },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
+                                                    unfocusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
+                                                    focusedBorderColor = Color(0xFF60A5FA),
+                                                    unfocusedBorderColor = palette.controlBorder,
+                                                    focusedTextColor = palette.textPrimary,
+                                                    unfocusedTextColor = palette.textPrimary
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
                                             )
+                                            Button(
+                                                onClick = { onUpdateDisplayName(editName.trim()) },
+                                                enabled = editName.isNotBlank() && !authState.isLoading,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF2563EB),
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (authState.isLoading) "Saving..." else "Save",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = editName,
+                                                onValueChange = { editName = it.take(60) },
+                                                singleLine = true,
+                                                placeholder = { Text("Your display name") },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
+                                                    unfocusedContainerColor = if (isDark) Color(0xFF1E293B) else Color.White,
+                                                    focusedBorderColor = Color(0xFF60A5FA),
+                                                    unfocusedBorderColor = palette.controlBorder,
+                                                    focusedTextColor = palette.textPrimary,
+                                                    unfocusedTextColor = palette.textPrimary
+                                                ),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Button(
+                                                onClick = { onUpdateDisplayName(editName.trim()) },
+                                                enabled = editName.isNotBlank() && !authState.isLoading,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF2563EB),
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (authState.isLoading) "Saving..." else "Save",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                     Text(
@@ -740,8 +828,8 @@ fun SettingsScreen(
 
                         AnimatedVisibility(
                             visible = securityExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = SdMotion.expandVerticalSpring(),
+                            exit = SdMotion.shrinkVerticalSpring()
                         ) {
                             Box(
                                 modifier = Modifier
@@ -894,8 +982,8 @@ fun SettingsScreen(
 
                         AnimatedVisibility(
                             visible = isMusicLanguageExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = SdMotion.expandVerticalSpring(),
+                            exit = SdMotion.shrinkVerticalSpring()
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1256,8 +1344,8 @@ fun SettingsScreen(
                         // Developer Mode Entry (7-tap unlock)
                         AnimatedVisibility(
                             visible = isDeveloperMode,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = SdMotion.expandVerticalSpring(),
+                            exit = SdMotion.shrinkVerticalSpring()
                         ) {
                             Column {
                                 HorizontalDivider(color = palette.divider)
@@ -1439,6 +1527,7 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -1454,12 +1543,15 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, palette.cardBorder),
                 shadowElevation = 20.dp,
                 modifier = Modifier
-                    .padding(horizontal = 20.dp)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
                     .widthIn(max = 360.dp)
                     .fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(22.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Row(
@@ -1551,12 +1643,15 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, palette.cardBorder),
                 shadowElevation = 20.dp,
                 modifier = Modifier
-                    .padding(horizontal = 20.dp)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
                     .widthIn(max = 380.dp)
                     .fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(22.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Row(
@@ -1684,10 +1779,16 @@ private fun StaggeredSettingsEnter(
     easing: CubicBezierEasing,
     content: @Composable () -> Unit
 ) {
-    val progress = remember { Animatable(0f) }
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     val slidePx = with(LocalDensity.current) { slideY.toPx() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (delayMillis > 0) {
             delay(delayMillis.toLong())
         }
@@ -1779,12 +1880,23 @@ private fun SourceSegmentButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) activeBg else Color.Transparent,
+        animationSpec = tween(220, easing = SdMotion.StandardEasing),
+        label = "segment_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) activeContentColor else inactiveColor,
+        animationSpec = tween(220, easing = SdMotion.StandardEasing),
+        label = "segment_fg"
+    )
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = if (selected) activeBg else Color.Transparent,
+        color = bgColor,
         shadowElevation = if (selected) 1.dp else 0.dp,
         modifier = modifier
             .heightIn(min = 34.dp)
+            .springTouchScale(pressedScale = 0.96f)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
     ) {
@@ -1796,7 +1908,7 @@ private fun SourceSegmentButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) activeContentColor else inactiveColor,
+                tint = contentColor,
                 modifier = Modifier.size(14.dp)
             )
             Spacer(Modifier.width(6.dp))
@@ -1804,7 +1916,7 @@ private fun SourceSegmentButton(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (selected) activeContentColor else inactiveColor,
+                color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1842,7 +1954,7 @@ private fun ThemePillSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(24.dp)
                 .shadow(2.dp, CircleShape)
                 .clip(CircleShape)

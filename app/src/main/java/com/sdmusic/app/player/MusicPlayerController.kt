@@ -1,8 +1,18 @@
 package com.sdmusic.app.player
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -12,6 +22,10 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.sdmusic.app.core.error.AppException
+import com.sdmusic.app.core.error.ErrorMapper
+import com.sdmusic.app.core.error.UiError
+import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.repository.MusicRepository
@@ -24,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 @Immutable
@@ -45,17 +60,20 @@ data class MusicPlayerUiState(
     val songLoading: Boolean = false,
     val trackMetadata: MusicTrackMetadataResponse? = null,
     val metadataLoading: Boolean = false,
+    val metadataError: UiError? = null,
     val streamData: MusicStreamResponse? = null,
     val selectedStreamIdx: Int = 0,
     val streamLoading: Boolean = false,
     val playbackError: PlaybackError? = null,
     val lyricsData: MusicLyricsResponse? = null,
     val lyricsLoading: Boolean = false,
+    val lyricsError: UiError? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isPlayableReady: Boolean = false,
     val volume: Float = 0.9f,
     val isMuted: Boolean = false,
+    val volumeControlWarning: String? = null,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val preferredAudioQualityKbps: Int = 64
@@ -73,9 +91,32 @@ data class MusicPlayerUiState(
  */
 class MusicPlayerController(
     private val context: Context,
-    private val repository: MusicRepository
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val repository: MusicRepository,
+    private val networkMonitor: NetworkMonitor? = null
+) : PlaybackActionDelegate {
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+        val uiErr = ErrorMapper.toUiError(
+            throwable,
+            fallbackMessage = "Playback encountered an unexpected issue. Tap Retry.",
+            isOnline = isOnline
+        )
+        _state.update {
+            it.copy(
+                streamLoading = false,
+                isBuffering = false,
+                playbackError = PlaybackError(
+                    code = PlaybackErrorCode.UNKNOWN,
+                    message = uiErr.message,
+                    recoverable = uiErr.isRetryable
+                )
+            )
+        }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val _state = MutableStateFlow(MusicPlayerUiState())
     val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
@@ -87,17 +128,51 @@ class MusicPlayerController(
     private var mediaController: MediaController? = null
 
     private var trackLoadJob: Job? = null
+    private var lyricsRetryJob: Job? = null
+    private var metadataRetryJob: Job? = null
     private var prefetchJob: Job? = null
     private var positionTickerJob: Job? = null
     private var pendingPlaybackAction: (() -> Unit)? = null
     private val playbackSessionCounter = AtomicInteger(0)
-    private var lastNonZeroVolume: Float = 0.9f
+    private var lastNonZeroVolume: Float = 0.7f
     private var attemptedFallbackStreamIndices = mutableSetOf<Int>()
+    private var hasAttemptedExpiredUrlRefresh = false
+    private var lastSliderWriteMs: Long = 0L
+    private var lastSliderTargetStep: Int = -1
+    private var volumeReceiverRegistered = false
+    private var volumeObserverRegistered = false
+
+    private val volumeBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val streamType = intent?.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
+                ?: AudioManager.STREAM_MUSIC
+            if (streamType == AudioManager.STREAM_MUSIC ||
+                intent?.action == ACTION_STREAM_MUTE_CHANGED
+            ) {
+                syncDeviceVolume(force = false)
+            }
+        }
+    }
+
+    private val volumeSettingsObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            syncDeviceVolume(force = false)
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) startPositionTicker() else stopPositionTicker()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            val posSec = max(0L, newPosition.positionMs) / 1000.0
+            _progressState.update { it.copy(currentTimeSec = posSec) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -131,15 +206,72 @@ class MusicPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val activeTrack = _state.value.activeTrack
+            val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            val httpCode = ErrorMapper.findHttpStatusCode(error)
+
+            // If a signed stream URL expired (HTTP 403/410) and we haven't re-resolved fresh URLs yet,
+            // bypass cache and refresh the stream once automatically before failing.
+            if (activeTrack != null && (httpCode == 403 || httpCode == 410) && !hasAttemptedExpiredUrlRefresh && isOnline) {
+                hasAttemptedExpiredUrlRefresh = true
+                val resumePosMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val sessionId = playbackSessionCounter.get()
+                scope.launch {
+                    _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
+                    try {
+                        val fresh = repository.getAudioStreams(
+                            videoId = activeTrack.videoId,
+                            hintTitle = activeTrack.title,
+                            hintArtist = activeTrack.artist,
+                            bypassCache = true
+                        )
+                        if (sessionId != playbackSessionCounter.get()) return@launch
+                        if (fresh.streams.isNotEmpty()) {
+                            attemptedFallbackStreamIndices.clear()
+                            val chosenIdx = findClosestBitrateIndex(fresh.streams, _state.value.preferredAudioQualityKbps)
+                            attemptedFallbackStreamIndices.add(chosenIdx)
+                            _state.update {
+                                it.copy(
+                                    streamData = fresh,
+                                    selectedStreamIdx = chosenIdx,
+                                    streamLoading = false
+                                )
+                            }
+                            playResolvedStreamOption(activeTrack, fresh, chosenIdx, resumePosMs)
+                            return@launch
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Fall through to mapped playback error below
+                    }
+                    if (sessionId == playbackSessionCounter.get()) {
+                        val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
+                        _state.update {
+                            it.copy(
+                                streamLoading = false,
+                                isPlaying = false,
+                                isBuffering = false,
+                                playbackError = mapped
+                            )
+                        }
+                    }
+                }
+                return
+            }
+
             val currentStreamData = _state.value.streamData
             val streams = currentStreamData?.streams.orEmpty()
-            // Automatically try the next available stream option if one exists
-            val nextFallbackIdx = streams.indices.firstOrNull { it !in attemptedFallbackStreamIndices }
-            if (nextFallbackIdx != null && currentStreamData != null) {
+            // Automatically try the next available stream option if one exists (and device is online)
+            val nextFallbackIdx = if (isOnline) {
+                streams.indices.firstOrNull { it !in attemptedFallbackStreamIndices }
+            } else null
+
+            if (nextFallbackIdx != null && currentStreamData != null && activeTrack != null) {
                 attemptedFallbackStreamIndices.add(nextFallbackIdx)
                 val resumePosMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
                 playResolvedStreamOption(
-                    track = _state.value.activeTrack ?: return,
+                    track = activeTrack,
                     streamData = currentStreamData,
                     streamIdx = nextFallbackIdx,
                     startPositionMs = resumePosMs
@@ -147,26 +279,7 @@ class MusicPlayerController(
                 return
             }
 
-            val mapped = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackError(
-                    code = PlaybackErrorCode.NETWORK,
-                    message = "Network error interrupted the audio stream. Tap Retry to resume.",
-                    recoverable = true
-                )
-                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-                PlaybackException.ERROR_CODE_DECODING_FAILED,
-                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> PlaybackError(
-                    code = PlaybackErrorCode.MEDIA_DECODE,
-                    message = "This audio stream could not be decoded. Tap Retry or choose another quality.",
-                    recoverable = true
-                )
-                else -> PlaybackError(
-                    code = PlaybackErrorCode.UNKNOWN,
-                    message = error.localizedMessage ?: "Audio stream failed to play. Tap Retry or skip.",
-                    recoverable = true
-                )
-            }
+            val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -178,27 +291,95 @@ class MusicPlayerController(
     }
 
     init {
+        syncDeviceVolume(force = true)
+        registerDeviceVolumeObservers()
         connectToMediaService()
     }
 
+    private fun registerDeviceVolumeObservers() {
+        if (!volumeReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(ACTION_VOLUME_CHANGED)
+                addAction(ACTION_STREAM_MUTE_CHANGED)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    volumeBroadcastReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                volumeReceiverRegistered = true
+            }
+        }
+        if (!volumeObserverRegistered) {
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    Settings.System.CONTENT_URI,
+                    true,
+                    volumeSettingsObserver
+                )
+                volumeObserverRegistered = true
+            }
+        }
+    }
+
     private fun connectToMediaService() {
+        controllerFuture?.let { existing ->
+            if (!existing.isDone) return
+            if (mediaController != null) return
+        }
         val token = SessionToken(context, ComponentName(context, SdMusicPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
         future.addListener(
             {
-                runCatching { future.get() }.onSuccess { controller ->
-                    mediaController = controller
-                    controller.addListener(playerListener)
-                    applyVolumeToController()
-                    pendingPlaybackAction?.let { action ->
-                        pendingPlaybackAction = null
-                        action()
+                runCatching { future.get() }
+                    .onSuccess { controller ->
+                        mediaController = controller
+                        controller.addListener(playerListener)
+                        controller.volume = 1f
+                        pendingPlaybackAction?.let { action ->
+                            pendingPlaybackAction = null
+                            action()
+                        }
                     }
-                }
+                    .onFailure {
+                        controllerFuture = null
+                        mediaController = null
+                        if (_state.value.activeTrack != null) {
+                            _state.update {
+                                it.copy(
+                                    isBuffering = false,
+                                    isPlaying = false,
+                                    playbackError = PlaybackError(
+                                        code = PlaybackErrorCode.UNKNOWN,
+                                        message = "Could not connect to the audio playback service. Tap Retry.",
+                                        recoverable = true
+                                    )
+                                )
+                            }
+                        }
+                    }
             },
             ContextCompat.getMainExecutor(context)
         )
+    }
+
+    override fun hasActiveTrack(): Boolean = _state.value.activeTrack != null
+
+    override fun hasActiveQueue(): Boolean = _state.value.queue.isNotEmpty() || _state.value.activeTrack != null
+
+    override fun skipToNextFromSession() {
+        scope.launch { playNextTrack() }
+    }
+
+    override fun skipToPreviousFromSession() {
+        scope.launch { playPreviousTrack() }
+    }
+
+    override fun resumeOrRetryFromSession() {
+        scope.launch { retryCurrentTrack() }
     }
 
     fun updatePreferredAudioQuality(kbps: Int) {
@@ -256,9 +437,12 @@ class MusicPlayerController(
 
         val sessionId = playbackSessionCounter.incrementAndGet()
         trackLoadJob?.cancel()
+        lyricsRetryJob?.cancel()
+        metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         pendingPlaybackAction = null
         attemptedFallbackStreamIndices.clear()
+        hasAttemptedExpiredUrlRefresh = false
 
         _progressState.value = PlaybackProgressState(
             currentTimeSec = 0.0,
@@ -274,7 +458,9 @@ class MusicPlayerController(
                 streamLoading = true,
                 songLoading = true,
                 metadataLoading = true,
+                metadataError = null,
                 lyricsLoading = true,
+                lyricsError = null,
                 isBuffering = true,
                 isPlayableReady = false,
                 playbackError = null,
@@ -284,27 +470,53 @@ class MusicPlayerController(
         }
 
         trackLoadJob = scope.launch {
+            val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+
             // 1. Resolve audio stream with retries
             val streamDeferred = async {
                 resolveStreamWithRetry(track.videoId, track.title, track.artist)
             }
             // 2. Fetch song details, hydrated metadata, and synced lyrics concurrently
             val songDetailsDeferred = async {
-                runCatching { repository.getSongDetails(track.videoId) }.getOrNull()
+                try {
+                    Result.success(repository.getSongDetails(track.videoId))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
             }
             val metadataDeferred = async {
-                runCatching {
-                    repository.getTrackAndArtistMetadata(track.videoId, track.title, track.artist)
-                }.getOrNull()
+                try {
+                    Result.success(
+                        repository.getTrackAndArtistMetadata(track.videoId, track.title, track.artist)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
             }
             val lyricsDeferred = async {
-                runCatching {
-                    repository.getSyncedLyrics(track.title, track.artist, track.videoId)
-                }.getOrNull()
+                try {
+                    Result.success(
+                        repository.getSyncedLyrics(track.title, track.artist, track.videoId)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
             }
 
             // Start playback as soon as stream resolves (do not block on lyrics/metadata)
-            val streamResult = runCatching { streamDeferred.await() }
+            val streamResult = try {
+                Result.success(streamDeferred.await())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
             if (sessionId != playbackSessionCounter.get()) return@launch
 
             streamResult.onSuccess { streamRes ->
@@ -317,7 +529,7 @@ class MusicPlayerController(
                             streamData = streamRes,
                             playbackError = PlaybackError(
                                 code = PlaybackErrorCode.UNAVAILABLE,
-                                message = "No direct full-track audio stream is available for this track right now.",
+                                message = "No playable audio stream was found for this track.",
                                 recoverable = true
                             )
                         )
@@ -339,21 +551,33 @@ class MusicPlayerController(
                     preResolveQueueNeighbors(resolvedQueue, resolvedIndex)
                 }
             }.onFailure { err ->
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: isOnline
+                val uiErr = ErrorMapper.toUiError(
+                    err,
+                    fallbackMessage = "Failed to load audio stream. Tap Retry.",
+                    isOnline = onlineNow
+                )
+                val code = when {
+                    !onlineNow || ErrorMapper.isNetworkCause(err) -> PlaybackErrorCode.NETWORK
+                    ErrorMapper.isTimeoutCause(err) -> PlaybackErrorCode.TIMEOUT
+                    err is AppException.UnavailableContentException -> PlaybackErrorCode.UNAVAILABLE
+                    else -> PlaybackErrorCode.UNKNOWN
+                }
                 _state.update {
                     it.copy(
                         streamLoading = false,
                         isBuffering = false,
                         playbackError = PlaybackError(
-                            code = PlaybackErrorCode.NETWORK,
-                            message = err.localizedMessage ?: "Failed to load audio stream. Tap Retry.",
-                            recoverable = true
+                            code = code,
+                            message = uiErr.message,
+                            recoverable = uiErr.isRetryable
                         )
                     )
                 }
             }
 
             // Apply song details, metadata, and lyrics as they complete
-            val details = songDetailsDeferred.await()
+            val details = songDetailsDeferred.await().getOrNull()
             if (sessionId == playbackSessionCounter.get()) {
                 _progressState.update {
                     it.copy(durationSec = max(it.durationSec, (details?.durationSeconds ?: 0).toDouble()))
@@ -373,23 +597,103 @@ class MusicPlayerController(
                 }
             }
 
-            val meta = metadataDeferred.await()
+            val metaRes = metadataDeferred.await()
             if (sessionId == playbackSessionCounter.get()) {
-                _state.update { it.copy(trackMetadata = meta, metadataLoading = false) }
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                _state.update {
+                    it.copy(
+                        trackMetadata = metaRes.getOrNull(),
+                        metadataLoading = false,
+                        metadataError = metaRes.exceptionOrNull()?.let { err ->
+                            ErrorMapper.toUiError(err, "Unable to load track & artist details.", onlineNow)
+                        }
+                    )
+                }
             }
 
-            val lyrics = lyricsDeferred.await()
+            val lyricsRes = lyricsDeferred.await()
             if (sessionId == playbackSessionCounter.get()) {
-                _state.update { it.copy(lyricsData = lyrics, lyricsLoading = false) }
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                _state.update {
+                    it.copy(
+                        lyricsData = lyricsRes.getOrNull(),
+                        lyricsLoading = false,
+                        lyricsError = lyricsRes.exceptionOrNull()?.let { err ->
+                            ErrorMapper.toUiError(err, "Unable to load lyrics right now.", onlineNow)
+                        }
+                    )
+                }
             }
         }
+    }
+
+    fun retryLyrics() {
+        val track = _state.value.activeTrack ?: return
+        val sessionId = playbackSessionCounter.get()
+        lyricsRetryJob?.cancel()
+        _state.update { it.copy(lyricsLoading = true, lyricsError = null) }
+        lyricsRetryJob = scope.launch {
+            try {
+                val lyrics = repository.getSyncedLyrics(track.title, track.artist, track.videoId)
+                if (sessionId == playbackSessionCounter.get()) {
+                    _state.update { it.copy(lyricsData = lyrics, lyricsLoading = false, lyricsError = null) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (sessionId == playbackSessionCounter.get()) {
+                    val online = networkMonitor?.checkCurrentConnectivity() ?: true
+                    _state.update {
+                        it.copy(
+                            lyricsLoading = false,
+                            lyricsError = ErrorMapper.toUiError(e, "Unable to load lyrics right now.", online)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryMetadata() {
+        val track = _state.value.activeTrack ?: return
+        val sessionId = playbackSessionCounter.get()
+        metadataRetryJob?.cancel()
+        _state.update { it.copy(metadataLoading = true, metadataError = null) }
+        metadataRetryJob = scope.launch {
+            try {
+                val meta = repository.getTrackAndArtistMetadata(track.videoId, track.title, track.artist)
+                if (sessionId == playbackSessionCounter.get()) {
+                    _state.update { it.copy(trackMetadata = meta, metadataLoading = false, metadataError = null) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (sessionId == playbackSessionCounter.get()) {
+                    val online = networkMonitor?.checkCurrentConnectivity() ?: true
+                    _state.update {
+                        it.copy(
+                            metadataLoading = false,
+                            metadataError = ErrorMapper.toUiError(e, "Unable to load track & artist details.", online)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearPlaybackError() {
+        _state.update { it.copy(playbackError = null) }
+    }
+
+    fun clearVolumeControlWarning() {
+        _state.update { it.copy(volumeControlWarning = null) }
     }
 
     private suspend fun resolveStreamWithRetry(
         videoId: String,
         title: String,
         artist: String,
-        maxRetries: Int = 2
+        maxRetries: Int = 1
     ): MusicStreamResponse {
         var lastError: Throwable? = null
         for (attempt in 0..maxRetries) {
@@ -409,7 +713,7 @@ class MusicPlayerController(
                 lastError = e
                 if (attempt == maxRetries) throw e
             }
-            delay(320L * (1L shl attempt))
+            delay(250L)
         }
         throw lastError ?: IllegalStateException("Stream lookup failed.")
     }
@@ -428,6 +732,7 @@ class MusicPlayerController(
                     playResolvedStreamOption(track, streamData, streamIdx, startPositionMs)
                 }
             }
+            connectToMediaService()
             return
         }
 
@@ -437,7 +742,7 @@ class MusicPlayerController(
             .setAlbumTitle(track.album?.name ?: "SD MUSIC")
             .apply {
                 if (track.thumbnail.isNotBlank()) {
-                    setArtworkUri(Uri.parse(track.thumbnail))
+                    runCatching { Uri.parse(track.thumbnail) }.getOrNull()?.let { setArtworkUri(it) }
                 }
             }
             .build()
@@ -450,10 +755,10 @@ class MusicPlayerController(
             .build()
 
         _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, playbackError = null) }
+        controller.volume = 1f
         controller.setMediaItem(mediaItem, startPositionMs)
         controller.prepare()
         controller.play()
-        applyVolumeToController()
     }
 
     private fun preResolveQueueNeighbors(targetQueue: List<QueueTrack>, targetIndex: Int) {
@@ -472,8 +777,12 @@ class MusicPlayerController(
                     if (repeatAll) idx = ((idx % targetQueue.size) + targetQueue.size) % targetQueue.size else continue
                 }
                 val candidate = targetQueue.getOrNull(idx) ?: continue
-                runCatching {
+                try {
                     repository.getAudioStreams(candidate.videoId, candidate.title, candidate.artist)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Best-effort neighbor prefetch
                 }
             }
         }
@@ -491,7 +800,12 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
-        val controller = mediaController ?: return
+        val controller = mediaController
+        if (controller == null) {
+            connectToMediaService()
+            retryCurrentTrack()
+            return
+        }
         if (controller.isPlaying) {
             controller.pause()
         } else {
@@ -511,28 +825,128 @@ class MusicPlayerController(
         _progressState.update { it.copy(currentTimeSec = clamped) }
     }
 
+    private fun getStreamMinVolume(): Int {
+        val am = audioManager ?: return 0
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { am.getStreamMinVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol - 1) }
+                .getOrDefault(0)
+        } else {
+            0
+        }
+    }
+
+    fun syncDeviceVolume(force: Boolean = false) {
+        val am = audioManager ?: return
+        runCatching {
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val minVol = getStreamMinVolume()
+            val range = (maxVol - minVol).coerceAtLeast(1)
+            val currentStep = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(minVol, maxVol)
+            val streamMuted = am.isStreamMute(AudioManager.STREAM_MUSIC) || currentStep <= minVol
+
+            if (!force &&
+                lastSliderTargetStep >= 0 &&
+                currentStep == lastSliderTargetStep &&
+                SystemClock.elapsedRealtime() - lastSliderWriteMs < 350L
+            ) {
+                return
+            }
+
+            val normalized = if (streamMuted) {
+                0f
+            } else {
+                ((currentStep - minVol).toFloat() / range.toFloat()).coerceIn(0f, 1f)
+            }
+            if (!streamMuted && normalized > 0f) {
+                lastNonZeroVolume = normalized
+            }
+
+            _state.update { st ->
+                if (abs(st.volume - normalized) < 0.001f && st.isMuted == streamMuted) {
+                    st
+                } else {
+                    st.copy(volume = normalized, isMuted = streamMuted)
+                }
+            }
+        }
+    }
+
     fun setVolume(nextVolume: Float) {
+        val am = audioManager ?: return
         val clamped = nextVolume.coerceIn(0f, 1f)
-        if (clamped > 0f) lastNonZeroVolume = clamped
-        _state.update { it.copy(volume = clamped, isMuted = clamped == 0f) }
-        applyVolumeToController()
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val minVol = getStreamMinVolume()
+        val range = (maxVol - minVol).coerceAtLeast(1)
+        val targetStep = (minVol + (clamped * range).roundToInt()).coerceIn(minVol, maxVol)
+        val currentStep = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(minVol, maxVol)
+
+        if (clamped > 0f) {
+            lastNonZeroVolume = clamped
+        }
+        lastSliderWriteMs = SystemClock.elapsedRealtime()
+        lastSliderTargetStep = targetStep
+
+        _state.update { it.copy(volume = clamped, isMuted = targetStep <= minVol, volumeControlWarning = null) }
+        mediaController?.volume = 1f
+
+        try {
+            if (targetStep > minVol && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            if (targetStep != currentStep) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+            }
+        } catch (_: SecurityException) {
+            _state.update {
+                it.copy(volumeControlWarning = "Do Not Disturb prevents changing system volume.")
+            }
+            syncDeviceVolume(force = true)
+        }
+    }
+
+    fun onVolumeChangeFinished() {
+        lastSliderTargetStep = -1
+        syncDeviceVolume(force = true)
     }
 
     fun toggleMute() {
-        val st = _state.value
-        if (st.isMuted || st.volume == 0f) {
-            val restored = if (lastNonZeroVolume > 0f) lastNonZeroVolume else 0.9f
-            _state.update { it.copy(isMuted = false, volume = restored) }
-        } else {
-            lastNonZeroVolume = st.volume
-            _state.update { it.copy(isMuted = true) }
-        }
-        applyVolumeToController()
-    }
+        val am = audioManager ?: return
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val minVol = getStreamMinVolume()
+        val range = (maxVol - minVol).coerceAtLeast(1)
+        val currentStep = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(minVol, maxVol)
+        val currentlyMuted = _state.value.isMuted ||
+            am.isStreamMute(AudioManager.STREAM_MUSIC) ||
+            currentStep <= minVol
 
-    private fun applyVolumeToController() {
-        val st = _state.value
-        mediaController?.volume = if (st.isMuted) 0f else st.volume
+        mediaController?.volume = 1f
+        lastSliderTargetStep = -1
+
+        try {
+            if (currentlyMuted) {
+                val restoreNorm = if (lastNonZeroVolume > 0f) lastNonZeroVolume else 0.6f
+                val restoreStep = (minVol + (restoreNorm * range).roundToInt()).coerceIn(minVol + 1, maxVol)
+                if (am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) <= minVol) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, restoreStep, 0)
+                }
+            } else {
+                val currentNorm = ((currentStep - minVol).toFloat() / range.toFloat()).coerceIn(0f, 1f)
+                if (currentNorm > 0f) {
+                    lastNonZeroVolume = currentNorm
+                }
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, minVol, 0)
+            }
+            _state.update { it.copy(volumeControlWarning = null) }
+        } catch (_: SecurityException) {
+            _state.update {
+                it.copy(volumeControlWarning = "Do Not Disturb prevents muting system volume.")
+            }
+        }
+        syncDeviceVolume(force = true)
     }
 
     fun toggleShuffle() {
@@ -583,7 +997,8 @@ class MusicPlayerController(
         val q = st.queue
         if (q.isEmpty()) return
 
-        if (_progressState.value.currentTimeSec > 3.0) {
+        val currentPosMs = mediaController?.currentPosition ?: 0L
+        if (currentPosMs > 3000L || _progressState.value.currentTimeSec > 3.0) {
             seekTo(0.0)
             return
         }
@@ -630,16 +1045,17 @@ class MusicPlayerController(
     fun retryCurrentTrack() {
         val st = _state.value
         val track = st.activeTrack ?: return
+        connectToMediaService()
         loadAndPlayTrack(track, st.queue, st.currentTrackIndex)
     }
 
     fun stopAndDismissPlayer() {
         trackLoadJob?.cancel()
+        lyricsRetryJob?.cancel()
+        metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         pendingPlaybackAction = null
         stopPositionTicker()
-        mediaController?.stop()
-        mediaController?.clearMediaItems()
         _progressState.value = PlaybackProgressState()
         _state.update {
             MusicPlayerUiState(
@@ -650,6 +1066,8 @@ class MusicPlayerController(
                 preferredAudioQualityKbps = it.preferredAudioQualityKbps
             )
         }
+        mediaController?.stop()
+        mediaController?.clearMediaItems()
     }
 
     private fun startPositionTicker() {
@@ -687,12 +1105,28 @@ class MusicPlayerController(
 
     fun release() {
         trackLoadJob?.cancel()
+        lyricsRetryJob?.cancel()
+        metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         pendingPlaybackAction = null
         stopPositionTicker()
+        if (volumeReceiverRegistered) {
+            runCatching { context.unregisterReceiver(volumeBroadcastReceiver) }
+            volumeReceiverRegistered = false
+        }
+        if (volumeObserverRegistered) {
+            runCatching { context.contentResolver.unregisterContentObserver(volumeSettingsObserver) }
+            volumeObserverRegistered = false
+        }
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
         scope.cancel()
+    }
+
+    private companion object {
+        const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
     }
 }

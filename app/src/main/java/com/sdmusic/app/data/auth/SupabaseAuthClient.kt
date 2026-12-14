@@ -3,13 +3,18 @@ package com.sdmusic.app.data.auth
 import android.content.Context
 import android.net.Uri
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sdmusic.app.BuildConfig
+import com.sdmusic.app.core.error.AppException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,10 +22,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-private val Context.authDataStore: DataStore<Preferences> by preferencesDataStore(name = "sd_music_auth_session")
+private val Context.authDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "sd_music_auth_session",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 class SupabaseAuthClient(
     private val context: Context,
@@ -48,7 +59,11 @@ class SupabaseAuthClient(
     }
 
     suspend fun loadSavedSession(): AuthSession? = withContext(Dispatchers.IO) {
-        val prefs = context.authDataStore.data.first()
+        val prefs = context.authDataStore.data
+            .catch { err ->
+                if (err is IOException) emit(emptyPreferences()) else throw err
+            }
+            .first()
         val access = prefs[Keys.ACCESS_TOKEN].orEmpty()
         val refresh = prefs[Keys.REFRESH_TOKEN].orEmpty()
         val uid = prefs[Keys.USER_ID].orEmpty()
@@ -69,7 +84,13 @@ class SupabaseAuthClient(
         )
 
         if (session.isExpired() && refresh.isNotBlank()) {
-            return@withContext runCatching { refreshSession(refresh) }.getOrNull() ?: session
+            return@withContext try {
+                refreshSession(refresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                session
+            }
         }
         session
     }
@@ -85,7 +106,7 @@ class SupabaseAuthClient(
             body = payload
         )
         val session = parseSessionFromJson(responseJson)
-            ?: throw IllegalStateException("Invalid login response from authentication server.")
+            ?: throw AppException.AuthException("Invalid login response from authentication server.")
         persistSession(session)
         session
     }
@@ -126,7 +147,7 @@ class SupabaseAuthClient(
 
     suspend fun updatePassword(newPassword: String): AuthUser = withContext(Dispatchers.IO) {
         val current = loadSavedSession()
-            ?: throw IllegalStateException("Please sign in before changing your password.")
+            ?: throw AppException.AuthException("Please sign in before changing your password.", statusCode = 401)
         val payload = JSONObject().put("password", newPassword)
         val responseJson = executeAuthRequest(
             path = "/auth/v1/user",
@@ -141,10 +162,10 @@ class SupabaseAuthClient(
 
     suspend fun updateDisplayName(fullName: String): AuthUser = withContext(Dispatchers.IO) {
         val current = loadSavedSession()
-            ?: throw IllegalStateException("Please sign in before updating your profile name.")
+            ?: throw AppException.AuthException("Please sign in before updating your profile name.", statusCode = 401)
         val trimmed = fullName.trim().take(60)
         if (trimmed.isBlank()) {
-            throw IllegalArgumentException("Display name cannot be empty.")
+            throw AppException.AuthException("Display name cannot be empty.")
         }
         val payload = JSONObject().put("data", JSONObject().put("full_name", trimmed))
         val responseJson = executeAuthRequest(
@@ -166,7 +187,7 @@ class SupabaseAuthClient(
             body = payload
         )
         val session = parseSessionFromJson(responseJson)
-            ?: throw IllegalStateException("Session refresh failed.")
+            ?: throw AppException.AuthException("Session refresh failed. Please sign in again.", statusCode = 401)
         persistSession(session)
         session
     }
@@ -185,11 +206,30 @@ class SupabaseAuthClient(
                 params[pair.substring(0, idx)] = Uri.decode(pair.substring(idx + 1))
             }
         }
+
+        val oauthError = (params["error"] ?: uri.getQueryParameter("error")).orEmpty().trim()
+        val oauthErrorDesc = (params["error_description"] ?: uri.getQueryParameter("error_description")).orEmpty().trim()
+        if (oauthError.isNotEmpty() || oauthErrorDesc.isNotEmpty()) {
+            val isCancelled = oauthError.equals("access_denied", ignoreCase = true) ||
+                oauthErrorDesc.contains("cancel", ignoreCase = true) ||
+                oauthErrorDesc.contains("denied", ignoreCase = true)
+            val friendlyMsg = if (isCancelled) {
+                "Google sign-in was cancelled. Tap Continue with Google whenever you're ready."
+            } else {
+                oauthErrorDesc.ifBlank { "Google sign-in could not be completed ($oauthError)." }
+            }
+            throw AppException.AuthException(message = friendlyMsg, isCancelled = isCancelled)
+        }
+
         val accessToken = params["access_token"] ?: uri.getQueryParameter("access_token")
         val refreshToken = params["refresh_token"] ?: uri.getQueryParameter("refresh_token").orEmpty()
         val expiresIn = (params["expires_in"] ?: uri.getQueryParameter("expires_in"))?.toLongOrNull() ?: 3600L
 
-        if (accessToken.isNullOrBlank()) return@withContext null
+        if (accessToken.isNullOrBlank()) {
+            throw AppException.AuthException(
+                message = "Sign-in could not be completed because no session token was returned."
+            )
+        }
 
         val userJson = executeAuthRequest(
             path = "/auth/v1/user",
@@ -198,7 +238,7 @@ class SupabaseAuthClient(
             bearerToken = accessToken
         )
         val user = parseUserObject(userJson)
-            ?: throw IllegalStateException("Unable to load user profile from callback token.")
+            ?: throw AppException.AuthException("Unable to load your profile from Google sign-in.")
 
         val session = AuthSession(
             accessToken = accessToken,
@@ -213,16 +253,22 @@ class SupabaseAuthClient(
     suspend fun signOut(): Unit = withContext(Dispatchers.IO) {
         val saved = runCatching { loadSavedSession() }.getOrNull()
         if (saved != null && saved.accessToken.isNotBlank()) {
-            runCatching {
+            try {
                 executeAuthRequest(
                     path = "/auth/v1/logout?scope=local",
                     method = "POST",
                     body = JSONObject(),
                     bearerToken = saved.accessToken
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Always clear local session even if remote logout fails or offline
             }
         }
-        context.authDataStore.edit { it.clear() }
+        runCatching {
+            context.authDataStore.edit { it.clear() }
+        }
     }
 
     private suspend fun persistSession(session: AuthSession) {
@@ -259,20 +305,49 @@ class SupabaseAuthClient(
             "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMediaType))
         }
 
-        httpClient.newCall(builder.build()).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            val parsed = runCatching { if (raw.isNotBlank()) JSONObject(raw) else JSONObject() }
-                .getOrElse { JSONObject() }
+        try {
+            httpClient.newCall(builder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                val parsed = runCatching { if (raw.isNotBlank()) JSONObject(raw) else JSONObject() }
+                    .getOrElse { JSONObject() }
 
-            if (!response.isSuccessful) {
-                val errMsg = parsed.optString("msg")
-                    .ifBlank { parsed.optString("error_description") }
-                    .ifBlank { parsed.optString("message") }
-                    .ifBlank { parsed.optString("error") }
-                    .ifBlank { "Authentication failed (HTTP ${response.code})" }
-                throw IllegalStateException(errMsg)
+                if (!response.isSuccessful) {
+                    val errMsg = parsed.optString("msg")
+                        .ifBlank { parsed.optString("error_description") }
+                        .ifBlank { parsed.optString("message") }
+                        .ifBlank { parsed.optString("error") }
+                        .ifBlank {
+                            when (response.code) {
+                                401 -> "Your session expired. Please sign in again."
+                                429 -> "Too many sign-in attempts. Wait a moment and try again."
+                                in 500..599 -> "Authentication service is temporarily unavailable."
+                                else -> "Authentication failed (HTTP ${response.code})."
+                            }
+                        }
+                    throw AppException.AuthException(
+                        message = errMsg,
+                        statusCode = response.code
+                    )
+                }
+                return parsed
             }
-            return parsed
+        } catch (e: AppException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw AppException.TimeoutException(
+                message = "Authentication request timed out. Please try again.",
+                cause = e
+            )
+        } catch (e: InterruptedIOException) {
+            throw AppException.TimeoutException(
+                message = "Authentication request timed out. Please try again.",
+                cause = e
+            )
+        } catch (e: IOException) {
+            throw AppException.NetworkException(
+                message = "No internet connection. Connect to the internet to manage your account.",
+                cause = e
+            )
         }
     }
 

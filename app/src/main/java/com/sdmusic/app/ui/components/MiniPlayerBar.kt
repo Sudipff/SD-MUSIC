@@ -1,6 +1,20 @@
 package com.sdmusic.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -12,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -19,7 +34,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.pressScale
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 
 @Composable
 fun MiniPlayerBar(
@@ -32,11 +50,13 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val track = playerState.activeTrack ?: return
+    val cardInteraction = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .pressScale(cardInteraction, pressedScale = 0.985f),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 8.dp,
@@ -45,61 +65,121 @@ fun MiniPlayerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenNowPlaying)
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onOpenNowPlaying
+                )
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ArtworkImage(
-                    url = playerState.songDetails?.thumbnail ?: track.thumbnail,
-                    contentDescription = track.title,
-                    modifier = Modifier.size(46.dp),
-                    shape = ArtworkShape.ROUNDED,
-                    decodeSizePx = 160
-                )
+                AnimatedContent(
+                    targetState = track,
+                    contentKey = { it.videoId },
+                    transitionSpec = {
+                        (slideInHorizontally(
+                            animationSpec = tween(260, easing = SdMotion.EmphasizedDecelerate),
+                            initialOffsetX = { it / 4 }
+                        ) + fadeIn(tween(220, easing = SdMotion.StandardEasing))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(200, easing = SdMotion.EmphasizedAccelerate),
+                                targetOffsetX = { -it / 5 }
+                            ) + fadeOut(tween(160, easing = SdMotion.EmphasizedAccelerate)))
+                    },
+                    label = "mini_player_track_transition",
+                    modifier = Modifier.weight(1f)
+                ) { active ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ArtworkImage(
+                            url = if (active.videoId == track.videoId) {
+                                playerState.songDetails?.thumbnail ?: active.thumbnail
+                            } else {
+                                active.thumbnail
+                            },
+                            contentDescription = active.title,
+                            modifier = Modifier.size(46.dp),
+                            shape = ArtworkShape.ROUNDED,
+                            decodeSizePx = 160
+                        )
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = playerState.songDetails?.title ?: track.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (active.videoId == track.videoId) {
+                                    playerState.songDetails?.title ?: active.title
+                                } else {
+                                    active.title
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = active.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
+                val playInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(40.dp)
+                    interactionSource = playInteraction,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressScale(playInteraction, pressedScale = 0.90f)
                 ) {
-                    if (playerState.streamLoading || playerState.isBuffering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playerState.isPlaying) "Pause" else "Play"
-                        )
+                    val iconState = when {
+                        playerState.streamLoading || playerState.isBuffering -> 0
+                        playerState.isPlaying -> 1
+                        else -> 2
+                    }
+                    AnimatedContent(
+                        targetState = iconState,
+                        transitionSpec = {
+                            (fadeIn(tween(160)) + scaleIn(tween(180, easing = SdMotion.EmphasizedDecelerate), 0.78f)) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(tween(120), 0.78f))
+                        },
+                        label = "mini_player_play_state"
+                    ) { state ->
+                        when (state) {
+                            0 -> CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            1 -> Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = "Pause"
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Play"
+                            )
+                        }
                     }
                 }
 
                 if (playerState.queue.size > 1) {
+                    val nextInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = onNext,
-                        modifier = Modifier.size(38.dp)
+                        interactionSource = nextInteraction,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pressScale(nextInteraction, pressedScale = 0.90f)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
@@ -108,9 +188,13 @@ fun MiniPlayerBar(
                     }
                 }
 
+                val closeInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(34.dp)
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressScale(closeInteraction, pressedScale = 0.90f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -121,16 +205,35 @@ fun MiniPlayerBar(
                 }
             }
 
-            MiniPlayerProgressBar(progressStateFlow = progressStateFlow)
+            MiniPlayerProgressBar(
+                progressStateFlow = progressStateFlow,
+                isPlaying = playerState.isPlaying
+            )
         }
     }
 }
 
 @Composable
-private fun MiniPlayerProgressBar(progressStateFlow: StateFlow<PlaybackProgressState>) {
+private fun MiniPlayerProgressBar(
+    progressStateFlow: StateFlow<PlaybackProgressState>,
+    isPlaying: Boolean
+) {
     val progress by progressStateFlow.collectAsState()
+    val raw = progress.progressPercent.coerceIn(0f, 1f)
+    val smoothProgress by animateFloatAsState(
+        targetValue = raw,
+        animationSpec = if (isPlaying && raw > 0.005f) {
+            tween(durationMillis = 240, easing = LinearEasing)
+        } else {
+            snap()
+        },
+        label = "mini_player_progress_120hz"
+    )
+    // Snap cleanly if seeking backwards or starting a new song
+    val displayed = if (abs(raw - smoothProgress) > 0.12f) raw else smoothProgress
+
     LinearProgressIndicator(
-        progress = { progress.progressPercent },
+        progress = { displayed },
         modifier = Modifier
             .fillMaxWidth()
             .height(2.5.dp),

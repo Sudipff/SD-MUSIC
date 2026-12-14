@@ -3,8 +3,10 @@ package com.sdmusic.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,6 +15,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
 import com.sdmusic.app.ui.screens.SdMusicApp
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
@@ -29,13 +32,16 @@ class MainActivity : ComponentActivity() {
             authClient = app.authClient,
             repository = app.musicRepository,
             preferencesRepository = app.preferencesRepository,
-            playerController = app.playerController
+            playerController = app.playerController,
+            networkMonitor = app.networkMonitor
         )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         requestNotificationsIfNeeded()
         handleIncomingAuthIntent(intent)
 
@@ -47,6 +53,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
+        musicViewModel.playerController.syncDeviceVolume(force = true)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handled = super.dispatchKeyEvent(event)
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            window.decorView.post {
+                musicViewModel.playerController.syncDeviceVolume(force = true)
+            }
+        }
+        return handled
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -54,7 +79,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingAuthIntent(intent: Intent?) {
-        val data = intent?.data ?: return
+        val data = runCatching { intent?.data }.getOrNull() ?: return
         if (data.scheme == "sdmusic" && data.host == "auth") {
             musicViewModel.handleAuthCallbackUri(data)
         }

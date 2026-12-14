@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.SupabaseAuthClient
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -22,6 +23,9 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
     lateinit var sharedHttpClient: OkHttpClient
         private set
 
+    lateinit var networkMonitor: NetworkMonitor
+        private set
+
     lateinit var authClient: SupabaseAuthClient
         private set
 
@@ -36,6 +40,8 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+
+        networkMonitor = NetworkMonitor(this)
 
         val httpDispatcher = Dispatcher().apply {
             maxRequests = 40
@@ -63,7 +69,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         authClient = SupabaseAuthClient(this, authHttpClient)
         preferencesRepository = MusicPreferencesRepository(this)
         musicRepository = MusicRepository(MusicApiClient(apiHttpClient))
-        playerController = MusicPlayerController(this, musicRepository)
+        playerController = MusicPlayerController(this, musicRepository, networkMonitor)
     }
 
     override fun newImageLoader(): ImageLoader {

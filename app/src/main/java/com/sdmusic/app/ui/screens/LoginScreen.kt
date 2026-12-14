@@ -1,35 +1,32 @@
 package com.sdmusic.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
-
-private enum class AuthFormMode(val label: String) {
-    SIGN_IN("Sign In"),
-    SIGN_UP("Create Account"),
-    FORGOT_PASSWORD("Reset Password")
-}
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.springTouchScale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,25 +34,10 @@ fun LoginScreen(
     authState: AuthUiState,
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
-    onSignInEmail: (email: String, password: String) -> Unit,
-    onSignUpEmail: (email: String, password: String, fullName: String) -> Unit,
-    onSendResetEmail: (email: String) -> Unit,
     onGoogleSignIn: () -> Unit,
-    onUpdatePassword: (newPassword: String) -> Unit,
     onSignOut: () -> Unit,
-    onClearMessages: () -> Unit
+    onDismissError: () -> Unit = {}
 ) {
-    var mode by remember { mutableStateOf(AuthFormMode.SIGN_IN) }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var fullName by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showChangePassword by remember { mutableStateOf(false) }
-    var localError by remember { mutableStateOf<String?>(null) }
-
     val user = authState.user
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -63,11 +45,18 @@ fun LoginScreen(
             title = {
                 Text(
                     text = if (user != null) "Your Account" else "Sign In to SD MUSIC",
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("login_back_button")
+                ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
             },
@@ -76,13 +65,29 @@ fun LoginScreen(
             )
         )
 
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val isCompact = maxWidth < 360.dp
+            val hPad = if (isCompact) 12.dp else 16.dp
+            val bottomPad = navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
+
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxSize()
+                .imePadding(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
+                start = hPad,
+                end = hPad,
                 top = 16.dp,
-                bottom = if (hasMiniPlayer) 116.dp else 32.dp
+                bottom = bottomPad
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -108,7 +113,7 @@ fun LoginScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "Secure Cloud Authentication",
+                            text = "Google Account Authentication",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -116,10 +121,13 @@ fun LoginScreen(
                 }
             }
 
-            // Status / Error Banner
-            val displayError = localError ?: authState.errorMessage
-            if (!displayError.isNullOrBlank()) {
-                item(key = "auth_error") {
+            // Error Banner
+            item(key = "auth_error") {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !authState.errorMessage.isNullOrBlank(),
+                    enter = SdMotion.expandVerticalSpring(),
+                    exit = SdMotion.shrinkVerticalSpring()
+                ) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
@@ -128,7 +136,7 @@ fun LoginScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -138,18 +146,36 @@ fun LoginScreen(
                                 tint = MaterialTheme.colorScheme.error
                             )
                             Text(
-                                text = displayError,
+                                text = authState.errorMessage.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.weight(1f)
                             )
+                            IconButton(
+                                onClick = onDismissError,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("auth_error_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss sign-in error",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (!authState.statusMessage.isNullOrBlank()) {
-                item(key = "auth_status") {
+            // Status Banner
+            item(key = "auth_status") {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !authState.statusMessage.isNullOrBlank(),
+                    enter = SdMotion.expandVerticalSpring(),
+                    exit = SdMotion.shrinkVerticalSpring()
+                ) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -168,7 +194,7 @@ fun LoginScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = authState.statusMessage,
+                                text = authState.statusMessage.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.weight(1f)
@@ -178,9 +204,13 @@ fun LoginScreen(
                 }
             }
 
-            if (user != null) {
-                // Signed-In Account Card
-                item(key = "signed_in_card") {
+            item(key = "auth_main_card") {
+                AnimatedContent(
+                    targetState = user,
+                    transitionSpec = { SdMotion.contentCrossfade() },
+                    label = "login_account_card"
+                ) { currentUser ->
+            if (currentUser != null) {
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -204,7 +234,7 @@ fun LoginScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = user.displayName.take(1).uppercase(),
+                                            text = currentUser.displayName.take(1).uppercase(),
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -213,71 +243,20 @@ fun LoginScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = user.displayName,
+                                        text = currentUser.displayName,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = user.email,
+                                        text = currentUser.email,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "Signed in via ${user.provider.replaceFirstChar { it.uppercase() }}",
+                                        text = "Signed in via ${currentUser.provider.replaceFirstChar { it.uppercase() }}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
-                                }
-                            }
-
-                            if (user.provider.equals("email", ignoreCase = true)) {
-                                OutlinedButton(
-                                    onClick = { showChangePassword = !showChangePassword },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (showChangePassword) "Hide Password Form" else "Change Password")
-                                }
-                            }
-
-                            if (showChangePassword) {
-                                OutlinedTextField(
-                                    value = newPassword,
-                                    onValueChange = { newPassword = it; localError = null },
-                                    label = { Text("New Password (6+ chars)") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = confirmPassword,
-                                    onValueChange = { confirmPassword = it; localError = null },
-                                    label = { Text("Confirm New Password") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Button(
-                                    onClick = {
-                                        when {
-                                            newPassword.length < 6 -> localError = "Password must be at least 6 characters."
-                                            newPassword != confirmPassword -> localError = "Passwords do not match."
-                                            else -> {
-                                                localError = null
-                                                onUpdatePassword(newPassword)
-                                                newPassword = ""
-                                                confirmPassword = ""
-                                                showChangePassword = false
-                                            }
-                                        }
-                                    },
-                                    enabled = !authState.isLoading,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Update Password", fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -289,37 +268,18 @@ fun LoginScreen(
                                     contentColor = MaterialTheme.colorScheme.onError
                                 ),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .springTouchScale(pressedScale = 0.97f)
+                                    .testTag("sign_out_button")
                             ) {
                                 Text("Sign Out", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                }
             } else {
-                // Mode Selector Chips
-                item(key = "auth_mode_tabs") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AuthFormMode.entries.forEach { tab ->
-                            FilterChip(
-                                selected = mode == tab,
-                                onClick = {
-                                    mode = tab
-                                    localError = null
-                                    onClearMessages()
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Email / Password Form Card
-                item(key = "auth_form") {
+                // Google-only Authentication Card
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -329,87 +289,28 @@ fun LoginScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            if (mode == AuthFormMode.SIGN_UP) {
-                                OutlinedTextField(
-                                    value = fullName,
-                                    onValueChange = { fullName = it; localError = null },
-                                    label = { Text("Full Name") },
-                                    leadingIcon = { Icon(Icons.Rounded.Person, null) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = email,
-                                onValueChange = { email = it; localError = null },
-                                label = { Text("Email Address") },
-                                leadingIcon = { Icon(Icons.Rounded.Email, null) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = if (mode == AuthFormMode.FORGOT_PASSWORD) ImeAction.Done else ImeAction.Next
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                            Text(
+                                text = "Sign in to sync your profile",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
-
-                            if (mode != AuthFormMode.FORGOT_PASSWORD) {
-                                OutlinedTextField(
-                                    value = password,
-                                    onValueChange = { password = it; localError = null },
-                                    label = { Text("Password") },
-                                    leadingIcon = { Icon(Icons.Rounded.Lock, null) },
-                                    trailingIcon = {
-                                        IconButton(onClick = { showPassword = !showPassword }) {
-                                            Icon(
-                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                contentDescription = if (showPassword) "Hide password" else "Show password"
-                                            )
-                                        }
-                                    },
-                                    singleLine = true,
-                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Password,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
+                            Text(
+                                text = "Use your Google account to securely sign in and manage your SD MUSIC profile.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Button(
-                                onClick = {
-                                    val cleanEmail = email.trim()
-                                    when {
-                                        cleanEmail.isBlank() || !cleanEmail.contains("@") -> {
-                                            localError = "Please enter a valid email address."
-                                        }
-                                        mode == AuthFormMode.FORGOT_PASSWORD -> {
-                                            localError = null
-                                            onSendResetEmail(cleanEmail)
-                                        }
-                                        password.length < 6 -> {
-                                            localError = "Password must be at least 6 characters."
-                                        }
-                                        mode == AuthFormMode.SIGN_IN -> {
-                                            localError = null
-                                            onSignInEmail(cleanEmail, password)
-                                        }
-                                        mode == AuthFormMode.SIGN_UP -> {
-                                            localError = null
-                                            onSignUpEmail(cleanEmail, password, fullName.trim())
-                                        }
-                                    }
-                                },
+                                onClick = onGoogleSignIn,
                                 enabled = !authState.isLoading,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(50.dp)
+                                    .heightIn(min = 50.dp)
+                                    .springTouchScale(pressedScale = 0.97f)
+                                    .testTag("continue_with_google_button")
                             ) {
                                 if (authState.isLoading) {
                                     CircularProgressIndicator(
@@ -418,35 +319,21 @@ fun LoginScreen(
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
                                 } else {
-                                    Text(
-                                        text = when (mode) {
-                                            AuthFormMode.SIGN_IN -> "Sign In"
-                                            AuthFormMode.SIGN_UP -> "Create Account"
-                                            AuthFormMode.FORGOT_PASSWORD -> "Send Reset Link"
-                                        },
-                                        fontWeight = FontWeight.Bold
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Continue with Google", fontWeight = FontWeight.Bold)
                                 }
-                            }
-
-                            HorizontalDivider()
-
-                            OutlinedButton(
-                                onClick = onGoogleSignIn,
-                                enabled = !authState.isLoading,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.AccountCircle, null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Continue with Google", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
+            }
                 }
             }
+        }
         }
     }
 }

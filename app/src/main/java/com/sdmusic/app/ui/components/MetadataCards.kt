@@ -1,5 +1,7 @@
 package com.sdmusic.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,7 +20,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.data.model.*
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.springTouchScale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TrackMetadataCard(
     metadata: MusicTrackMetadataResponse?,
@@ -32,11 +38,22 @@ fun TrackMetadataCard(
     onOpenAlbum: (String, String?) -> Unit,
     onOpenLyrics: (() -> Unit)? = null
 ) {
-    if (loading && metadata == null) {
-        MetadataCardLoadingPlaceholder()
-        return
+    val metaStateKey = when {
+        loading && metadata == null -> 0
+        metadata != null -> 1
+        else -> 2
     }
-    val data = metadata ?: return
+    AnimatedContent(
+        targetState = metaStateKey,
+        transitionSpec = { SdMotion.contentCrossfade() },
+        label = "track_metadata_state"
+    ) { state ->
+        if (state == 0) {
+            MetadataCardLoadingPlaceholder()
+            return@AnimatedContent
+        }
+        if (state == 2) return@AnimatedContent
+    val data = metadata ?: return@AnimatedContent
     val track = data.track
     val isCurrent = activeVideoId != null && activeVideoId == track.videoId
 
@@ -62,8 +79,13 @@ fun TrackMetadataCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompact = maxWidth < 340.dp
+            val cardPadding = if (isCompact) 14.dp else 16.dp
+            val artSize = if (isCompact) 60.dp else 68.dp
+
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(cardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -73,7 +95,8 @@ fun TrackMetadataCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Radio,
@@ -86,28 +109,37 @@ fun TrackMetadataCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (track.lyricsAvailable && onOpenLyrics != null) {
                     TextButton(
                         onClick = onOpenLyrics,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
                     ) {
                         Icon(Icons.Rounded.Lyrics, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Lyrics", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Lyrics",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Box(
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(artSize)
+                        .springTouchScale(pressedScale = 0.96f)
                         .clickable { onPlayTrack(trackItem, listOf(trackItem) + data.relatedTracks) }
                 ) {
                     ArtworkImage(
@@ -221,6 +253,7 @@ fun TrackMetadataCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .springTouchScale(pressedScale = 0.985f)
                                     .clickable { onPlayTrack(rel, data.relatedTracks) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -267,15 +300,16 @@ fun TrackMetadataCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = { onPlayTrack(trackItem, listOf(trackItem) + data.relatedTracks) },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Icon(
                         imageVector = if (isCurrent && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -283,33 +317,53 @@ fun TrackMetadataCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isCurrent && isPlaying) "Pause track" else "Play track", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isCurrent && isPlaying) "Pause track" else "Play track",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 OutlinedButton(
                     onClick = { onQueueTrack(trackItem) },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
-                    Icon(Icons.Rounded.QueueMusic, null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Queue", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Queue",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
 
                 val albumBrowse = data.album?.browseId ?: track.album?.browseId
                 if (!albumBrowse.isNullOrBlank()) {
                     TextButton(
                         onClick = { onOpenAlbum(albumBrowse, data.album?.title ?: track.album?.name) },
-                        modifier = Modifier.padding(start = 2.dp)
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
-                        Text("Album", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Album",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
+        }
+    }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArtistMetadataCard(
     metadata: MusicTrackMetadataResponse?,
@@ -333,8 +387,14 @@ fun ArtistMetadataCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompact = maxWidth < 340.dp
+            val cardPadding = if (isCompact) 14.dp else 16.dp
+            val avatarSize = if (isCompact) 56.dp else 64.dp
+            val releaseWidth = if (isCompact) 94.dp else 104.dp
+
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(cardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -344,7 +404,8 @@ fun ArtistMetadataCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Groups,
@@ -357,27 +418,35 @@ fun ArtistMetadataCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TextButton(
                     onClick = { onOpenArtist(artist.browseId, artist.name) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
                 ) {
-                    Text("Full profile", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Full profile",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                     Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(16.dp))
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.clickable { onOpenArtist(artist.browseId, artist.name) }
             ) {
                 ArtworkImage(
                     url = artist.thumbnail,
                     contentDescription = artist.name,
-                    modifier = Modifier.size(64.dp),
+                    modifier = Modifier.size(avatarSize),
                     shape = ArtworkShape.CIRCLE,
                     decodeSizePx = 192
                 )
@@ -407,19 +476,26 @@ fun ArtistMetadataCard(
             val bio = artist.description?.trim().orEmpty()
             if (bio.isNotEmpty()) {
                 val isLong = bio.length > 155
-                Text(
-                    text = if (!bioExpanded && isLong) "${bio.take(152).trimEnd()}..." else bio,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isLong) {
+                Column(
+                    modifier = Modifier.animateContentSize(SdMotion.intSizeSpring()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = if (bioExpanded) "Show less" else "Read more",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { bioExpanded = !bioExpanded }
+                        text = if (!bioExpanded && isLong) "${bio.take(152).trimEnd()}..." else bio,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isLong) {
+                        Text(
+                            text = if (bioExpanded) "Show less" else "Read more",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .springTouchScale(pressedScale = 0.96f)
+                                .clickable { bioExpanded = !bioExpanded }
+                        )
+                    }
                 }
             }
 
@@ -505,7 +581,8 @@ fun ArtistMetadataCard(
                     ) { rel ->
                         Column(
                             modifier = Modifier
-                                .width(104.dp)
+                                .width(releaseWidth)
+                                .springTouchScale(pressedScale = 0.96f)
                                 .clickable(enabled = !rel.browseId.isNullOrBlank()) {
                                     rel.browseId?.let { onOpenAlbum(it, rel.title) }
                                 }
@@ -513,7 +590,7 @@ fun ArtistMetadataCard(
                             ArtworkImage(
                                 url = rel.thumbnail,
                                 contentDescription = rel.title,
-                                modifier = Modifier.size(104.dp),
+                                modifier = Modifier.size(releaseWidth),
                                 shape = ArtworkShape.ROUNDED,
                                 decodeSizePx = 256
                             )
@@ -537,39 +614,60 @@ fun ArtistMetadataCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (artist.topSongs.isNotEmpty()) {
                     Button(
                         onClick = { onPlayTrack(artist.topSongs.first(), artist.topSongs) },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play top songs", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Play top songs",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 OutlinedButton(
                     onClick = { onOpenArtist(artist.browseId, artist.name) },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Icon(Icons.Rounded.Person, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Explore artist", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Explore artist",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
+        }
         }
     }
 }
 
 @Composable
 private fun MetricItem(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
+    Column(modifier = modifier.padding(end = 4.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = value,

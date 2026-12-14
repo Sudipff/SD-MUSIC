@@ -1,6 +1,14 @@
 package com.sdmusic.app.ui.screens
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,14 +18,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +54,8 @@ import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.ui.components.*
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.springTouchScale
 import com.sdmusic.app.ui.theme.SdIndigo
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 
@@ -49,7 +63,7 @@ private val GROUP_TOP_SHAPE = RoundedCornerShape(topStart = 20.dp, topEnd = 20.d
 private val GROUP_BOTTOM_SHAPE = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
 private val GROUP_SINGLE_SHAPE = RoundedCornerShape(20.dp)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeDiscoverScreen(
     uiState: MusicBrowserUiState,
@@ -71,7 +85,8 @@ fun HomeDiscoverScreen(
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
     onOpenNowPlaying: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onRetrySpotlightMetadata: () -> Unit = {}
 ) {
     val activeFilters = remember(prefs.searchSource) {
         if (prefs.searchSource == MusicSearchSource.YTMUSIC) YTMUSIC_FILTERS else YOUTUBE_FILTERS
@@ -94,116 +109,162 @@ fun HomeDiscoverScreen(
             tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                contentAlignment = Alignment.Center
             ) {
-                if (!uiState.isHeaderSearchOpen) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.sd_music_logo),
-                            contentDescription = "SD MUSIC Logo",
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp)),
-                            contentScale = ContentScale.Crop
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "SD MUSIC",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.6.sp
-                            )
-                            Text(
-                                text = prefs.searchSource.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalIconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search music")
-                        }
-                        FilledTonalIconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Music settings")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = uiState.searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            placeholder = {
-                                Text(
-                                    text = if (prefs.searchSource == MusicSearchSource.YTMUSIC) {
-                                        "Search songs, artists, albums..."
-                                    } else {
-                                        "Search YouTube videos, channels..."
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 840.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = uiState.isHeaderSearchOpen,
+                        transitionSpec = { SdMotion.contentCrossfade() },
+                        label = "header_search_toggle"
+                    ) { isSearchOpen ->
+                        if (!isSearchOpen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.sd_music_logo),
+                                    contentDescription = "SD MUSIC Logo",
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp)),
+                                    contentScale = ContentScale.Crop
                                 )
-                            },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                            trailingIcon = {
-                                IconButton(onClick = onCloseSearch) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SD MUSIC",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.6.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = prefs.searchSource.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(null) }),
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalIconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Music settings")
-                        }
-                    }
-
-                    // Autocomplete Suggestions Dropdown
-                    if (uiState.showSuggestions && uiState.suggestions.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            tonalElevation = 6.dp,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                uiState.suggestions.take(6).forEachIndexed { idx, suggestion ->
-                                    Row(
+                                FilledTonalIconButton(
+                                    onClick = onOpenSearch,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .springTouchScale(pressedScale = 0.92f)
+                                ) {
+                                    Icon(Icons.Rounded.Search, contentDescription = "Search music")
+                                }
+                                FilledTonalIconButton(
+                                    onClick = onOpenSettings,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .springTouchScale(pressedScale = 0.92f)
+                                ) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Music settings")
+                                }
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = uiState.searchQuery,
+                                        onValueChange = onSearchQueryChange,
+                                        placeholder = {
+                                            Text(
+                                                text = if (prefs.searchSource == MusicSearchSource.YTMUSIC) {
+                                                    "Search songs, artists, albums..."
+                                                } else {
+                                                    "Search YouTube videos, channels..."
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        singleLine = true,
+                                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                                        trailingIcon = {
+                                            IconButton(onClick = onCloseSearch) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(null) }),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = onOpenSettings,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onSubmitSearch(suggestion) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            .size(48.dp)
+                                            .springTouchScale(pressedScale = 0.92f)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = suggestion,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Icon(Icons.Rounded.Settings, contentDescription = "Music settings")
                                     }
-                                    if (idx < minOf(5, uiState.suggestions.lastIndex)) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                }
+
+                                // Autocomplete Suggestions Dropdown
+                                AnimatedVisibility(
+                                    visible = uiState.showSuggestions && uiState.suggestions.isNotEmpty(),
+                                    enter = SdMotion.expandVerticalSpring(),
+                                    exit = SdMotion.shrinkVerticalSpring()
+                                ) {
+                                    Column {
+                                        Spacer(Modifier.height(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            tonalElevation = 6.dp,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .heightIn(max = 260.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                uiState.suggestions.take(6).forEachIndexed { idx, suggestion ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 48.dp)
+                                                            .clickable { onSubmitSearch(suggestion) }
+                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Search,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Text(
+                                                            text = suggestion,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (idx < minOf(5, uiState.suggestions.lastIndex)) {
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -213,36 +274,46 @@ fun HomeDiscoverScreen(
             }
         }
 
-        // Notice Banner
-        if (!uiState.noticeMessage.isNullOrBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = uiState.noticeMessage,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
-            }
-        }
-
         val isShowingSearch = uiState.submittedQuery.isNotBlank() || uiState.searchLoading
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        if (isShowingSearch) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val isCompact = maxWidth < 360.dp
+            val isWide = maxWidth >= 600.dp
+            val hPad = if (isCompact) 12.dp else 16.dp
+            val shelfCardSize = when {
+                isCompact -> 128.dp
+                isWide -> 164.dp
+                else -> 146.dp
+            }
+            val artistCircleSize = if (isCompact) 78.dp else 92.dp
+            val artistColWidth = if (isCompact) 92.dp else 104.dp
+            val searchBottomPad = navBottomPad + if (playerState.activeTrack != null) 104.dp else 24.dp
+            val feedBottomPad = navBottomPad + if (playerState.activeTrack != null) 104.dp else 28.dp
+
+        AnimatedContent(
+            targetState = isShowingSearch,
+            transitionSpec = { SdMotion.contentCrossfade() },
+            label = "home_search_vs_discover"
+        ) { showSearch ->
+        if (showSearch) {
             // Virtualized Search Results View
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxSize()
+                    .imePadding(),
                 contentPadding = PaddingValues(
-                    start = 14.dp,
-                    end = 14.dp,
+                    start = hPad,
+                    end = hPad,
                     top = 10.dp,
-                    bottom = if (playerState.activeTrack != null) 96.dp else 24.dp
+                    bottom = searchBottomPad
                 )
             ) {
                 item(key = "search_filters_bar", contentType = "filter_bar") {
@@ -280,8 +351,10 @@ fun HomeDiscoverScreen(
                     item(key = "search_error", contentType = "error_banner") {
                         Box(modifier = Modifier.padding(bottom = 12.dp)) {
                             ErrorBannerCard(
-                                message = uiState.searchError,
-                                onRetry = { onSubmitSearch(uiState.submittedQuery) }
+                                error = uiState.searchError,
+                                onRetry = if (uiState.searchError.isRetryable) {
+                                    { onSubmitSearch(uiState.submittedQuery) }
+                                } else null
                             )
                         }
                     }
@@ -298,7 +371,7 @@ fun HomeDiscoverScreen(
                             CircularProgressIndicator()
                         }
                     }
-                } else if (uiState.searchResults.isEmpty()) {
+                } else if (uiState.searchResults.isEmpty() && uiState.searchError == null) {
                     item(key = "search_empty", contentType = "empty_state") {
                         Card(
                             shape = RoundedCornerShape(18.dp),
@@ -346,6 +419,7 @@ fun HomeDiscoverScreen(
                             ).distinct().joinToString(" · ")
                         }
 
+                        Box(modifier = Modifier.animateItem(placementSpec = SdMotion.intOffsetSpring())) {
                         GroupedListRowContainer(
                             isFirst = idx == 0,
                             isLast = idx == uiState.searchResults.lastIndex
@@ -404,6 +478,7 @@ fun HomeDiscoverScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -412,15 +487,17 @@ fun HomeDiscoverScreen(
             PullToRefreshBox(
                 isRefreshing = uiState.isPullRefreshing,
                 onRefresh = onRefreshPrepend,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxSize()
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
+                        start = hPad,
+                        end = hPad,
                         top = 12.dp,
-                        bottom = if (playerState.activeTrack != null) 104.dp else 28.dp
+                        bottom = feedBottomPad
                     )
                 ) {
                     // Mood & Activity Chips
@@ -453,7 +530,7 @@ fun HomeDiscoverScreen(
                         item(key = "home_rec_error", contentType = "error_banner") {
                             Box(modifier = Modifier.padding(bottom = 20.dp)) {
                                 ErrorBannerCard(
-                                    message = uiState.recError,
+                                    error = uiState.recError,
                                     onRetry = onRetryDiscovery
                                 )
                             }
@@ -497,11 +574,17 @@ fun HomeDiscoverScreen(
                                         Text(
                                             text = if (playerState.activeTrack != null) "Now Playing · Track & Artist" else "Spotlight & Track Artist",
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Black
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                         if (playerState.activeTrack != null) {
-                                            TextButton(onClick = onOpenNowPlaying) {
-                                                Text("Open player", fontWeight = FontWeight.Bold)
+                                            TextButton(
+                                                onClick = onOpenNowPlaying,
+                                                modifier = Modifier.heightIn(min = 40.dp)
+                                            ) {
+                                                Text("Open player", fontWeight = FontWeight.Bold, maxLines = 1)
                                             }
                                         }
                                     }
@@ -516,6 +599,19 @@ fun HomeDiscoverScreen(
                                         onQueueTrack = onAddToQueue,
                                         onOpenArtist = onOpenArtist,
                                         onOpenAlbum = onOpenAlbum
+                                    )
+                                }
+                            }
+                        } else if (
+                            playerState.activeTrack == null &&
+                            uiState.discoverSpotlight != null &&
+                            uiState.spotlightMetadataError != null
+                        ) {
+                            item(key = "home_spotlight_meta_error", contentType = "error_banner") {
+                                Box(modifier = Modifier.padding(bottom = 16.dp)) {
+                                    ErrorBannerCard(
+                                        error = uiState.spotlightMetadataError,
+                                        onRetry = onRetrySpotlightMetadata
                                     )
                                 }
                             }
@@ -565,18 +661,24 @@ fun HomeDiscoverScreen(
                         // 4. Song Mixes List (Virtualized header + rows)
                         if (uiState.songMixes.isNotEmpty()) {
                             item(key = "home_mixes_header", contentType = "section_header") {
-                                Row(
+                                    Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
+                                    ) {
                                         Text(
                                             text = if (uiState.selectedMood == "all") "Song mixes" else "$selectedMoodLabel mixes",
                                             style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Black
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         if (selectedLangLabels.isNotEmpty()) {
                                             Text(
@@ -591,22 +693,29 @@ fun HomeDiscoverScreen(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         IconButton(
                                             onClick = onRefreshPrepend,
-                                            enabled = !uiState.isPullRefreshing
+                                            enabled = !uiState.isPullRefreshing,
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Rounded.Refresh, contentDescription = "Fetch new tracks")
                                         }
                                         Button(
                                             onClick = onPlayAllMixes,
                                             shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp)
                                         ) {
                                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Play all", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = "Play all",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
                                 }
@@ -618,7 +727,11 @@ fun HomeDiscoverScreen(
                                 contentType = { _, _ -> "track_row" }
                             ) { idx, item ->
                                 val isLast = idx == uiState.songMixes.lastIndex
-                                Box(modifier = if (isLast) Modifier.padding(bottom = 20.dp) else Modifier) {
+                                Box(
+                                    modifier = Modifier
+                                        .animateItem(placementSpec = SdMotion.intOffsetSpring())
+                                        .then(if (isLast) Modifier.padding(bottom = 20.dp) else Modifier)
+                                ) {
                                     GroupedListRowContainer(
                                         isFirst = idx == 0,
                                         isLast = isLast
@@ -659,7 +772,8 @@ fun HomeDiscoverScreen(
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 modifier = Modifier
-                                                    .width(104.dp)
+                                                    .width(artistColWidth)
+                                                    .springTouchScale(pressedScale = 0.95f)
                                                     .clickable(enabled = !artist.browseId.isNullOrBlank()) {
                                                         artist.browseId?.let { onOpenArtist(it, artist.title) }
                                                     }
@@ -669,7 +783,7 @@ fun HomeDiscoverScreen(
                                                     contentDescription = artist.title,
                                                     shape = ArtworkShape.CIRCLE,
                                                     decodeSizePx = 224,
-                                                    modifier = Modifier.size(92.dp)
+                                                    modifier = Modifier.size(artistCircleSize)
                                                 )
                                                 Spacer(Modifier.height(6.dp))
                                                 Text(
@@ -717,7 +831,8 @@ fun HomeDiscoverScreen(
                                     ) { item ->
                                         Column(
                                             modifier = Modifier
-                                                .width(146.dp)
+                                                .width(shelfCardSize)
+                                                .springTouchScale(pressedScale = 0.96f)
                                                 .clickable { onItemClick(item, shelf.items) }
                                         ) {
                                             ArtworkImage(
@@ -725,7 +840,7 @@ fun HomeDiscoverScreen(
                                                 contentDescription = item.title,
                                                 shape = ArtworkShape.LARGE,
                                                 decodeSizePx = 320,
-                                                modifier = Modifier.size(146.dp)
+                                                modifier = Modifier.size(shelfCardSize)
                                             )
                                             Spacer(Modifier.height(6.dp))
                                             Text(
@@ -764,7 +879,11 @@ fun HomeDiscoverScreen(
                                 contentType = { _, _ -> "track_row" }
                             ) { idx, item ->
                                 val isLast = idx == batch.items.lastIndex
-                                Box(modifier = if (isLast) Modifier.padding(bottom = 20.dp) else Modifier) {
+                                Box(
+                                    modifier = Modifier
+                                        .animateItem(placementSpec = SdMotion.intOffsetSpring())
+                                        .then(if (isLast) Modifier.padding(bottom = 20.dp) else Modifier)
+                                ) {
                                     GroupedListRowContainer(
                                         isFirst = idx == 0,
                                         isLast = isLast
@@ -780,6 +899,17 @@ fun HomeDiscoverScreen(
                                             onOpenAlbum = onOpenAlbum
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        if (uiState.recLoadMoreError != null && !uiState.recLoadingMore) {
+                            item(key = "home_load_more_error", contentType = "error_banner") {
+                                Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                                    ErrorBannerCard(
+                                        error = uiState.recLoadMoreError,
+                                        onRetry = onLoadMore
+                                    )
                                 }
                             }
                         }
@@ -813,6 +943,8 @@ fun HomeDiscoverScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
 }
@@ -858,6 +990,7 @@ private fun GroupedListRowContainer(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FeaturedSpotlightCard(
     spotlight: MusicDiscoverSpotlight,
@@ -888,7 +1021,7 @@ private fun FeaturedSpotlightCard(
             }
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
@@ -898,6 +1031,10 @@ private fun FeaturedSpotlightCard(
                     )
                 )
         ) {
+            val isCompact = maxWidth < 340.dp
+            val spotlightArtSize = if (isCompact) 76.dp else 92.dp
+            val cardPadding = if (isCompact) 14.dp else 18.dp
+
             if (spotlight.track.thumbnail.isNotBlank()) {
                 ArtworkImage(
                     url = spotlight.track.thumbnail,
@@ -916,7 +1053,7 @@ private fun FeaturedSpotlightCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(cardPadding),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
@@ -929,13 +1066,18 @@ private fun FeaturedSpotlightCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFA5B4FC),
-                        letterSpacing = 1.1.sp
+                        letterSpacing = 1.1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     spotlight.track.duration?.let {
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = it,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFCBD5E1)
+                            color = Color(0xFFCBD5E1),
+                            maxLines = 1
                         )
                     }
                 }
@@ -950,7 +1092,7 @@ private fun FeaturedSpotlightCard(
                         shape = ArtworkShape.LARGE,
                         decodeSizePx = 256,
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(spotlightArtSize)
                             .clickable(onClick = onPlay)
                     )
                     Column(
@@ -959,7 +1101,7 @@ private fun FeaturedSpotlightCard(
                     ) {
                         Text(
                             text = spotlight.headline,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = if (isCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Black,
                             color = Color.White,
                             maxLines = 2,
@@ -1000,14 +1142,19 @@ private fun FeaturedSpotlightCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
                         onClick = onPlay,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = Color(0xFF0F172A)
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Icon(
                             imageVector = if (isCurrent && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1017,18 +1164,20 @@ private fun FeaturedSpotlightCard(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (isCurrent && isPlaying) "Pause" else "Play Spotlight",
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
                         )
                     }
                     OutlinedButton(
                         onClick = onPlayNext,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
-                        Icon(Icons.Rounded.PlaylistPlay, null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play next", fontWeight = FontWeight.Bold)
+                        Text("Play next", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
@@ -1056,13 +1205,27 @@ fun TrackListRow(
         ).distinct().joinToString(" · ")
     }
 
+    val rowBg by animateColorAsState(
+        targetValue = if (isCurrent) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(220),
+        label = "track_row_bg"
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(220),
+        label = "track_row_title"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                else Color.Transparent
-            )
+            .heightIn(min = 56.dp)
+            .background(rowBg)
+            .springTouchScale(pressedScale = 0.985f)
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1075,7 +1238,11 @@ fun TrackListRow(
                 decodeSizePx = 160,
                 modifier = Modifier.fillMaxSize()
             )
-            if (isCurrent) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isCurrent,
+                enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.85f),
+                exit = fadeOut(tween(140))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1097,7 +1264,7 @@ fun TrackListRow(
                 text = item.title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1117,39 +1284,5 @@ fun TrackListRow(
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum
         )
-    }
-}
-
-@Composable
-fun ErrorBannerCard(message: String, onRetry: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(Icons.Rounded.ErrorOutline, null, tint = MaterialTheme.colorScheme.error)
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Retry", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            }
-        }
     }
 }

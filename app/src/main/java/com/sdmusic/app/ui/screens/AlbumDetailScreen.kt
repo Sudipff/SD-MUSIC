@@ -1,5 +1,8 @@
 package com.sdmusic.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +14,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,19 +22,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
+import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
+import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.springTouchScale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlbumDetailScreen(
     titleHint: String?,
     albumDetails: MusicAlbumDetails?,
     isLoading: Boolean,
-    error: String?,
+    error: UiError?,
     playerState: MusicPlayerUiState,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -52,7 +60,7 @@ fun AlbumDetailScreen(
                 )
             },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
             },
@@ -61,8 +69,33 @@ fun AlbumDetailScreen(
             )
         )
 
-        when {
-            isLoading && albumDetails == null -> {
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val isCompact = maxWidth < 360.dp
+            val hPad = if (isCompact) 12.dp else 16.dp
+            val heroArtSize = if (isCompact) 88.dp else 116.dp
+            val bottomPad = navBottomPad + if (playerState.activeTrack != null) 112.dp else 28.dp
+
+        val stateKey = when {
+            isLoading && albumDetails == null -> 0
+            error != null && albumDetails == null -> 1
+            albumDetails != null -> 2
+            else -> 3
+        }
+        AnimatedContent(
+            targetState = stateKey,
+            transitionSpec = { SdMotion.contentCrossfade() },
+            label = "album_detail_state"
+        ) { state ->
+        when (state) {
+            0 -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -78,37 +111,18 @@ fun AlbumDetailScreen(
                 }
             }
 
-            error != null && albumDetails == null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = error,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Button(onClick = onRetry) {
-                                Text("Retry")
-                            }
-                        }
-                    }
+            1 -> {
+                if (error != null) {
+                    FullScreenErrorState(
+                        error = error,
+                        onRetry = onRetry,
+                        onBack = onBack
+                    )
                 }
             }
 
-            albumDetails != null -> {
+            2 -> {
+                val details = albumDetails ?: return@AnimatedContent
                 val albumRef = remember(albumDetails.browseId, albumDetails.title) {
                     MusicAlbumRef(albumDetails.title, albumDetails.browseId)
                 }
@@ -123,12 +137,14 @@ fun AlbumDetailScreen(
                 }
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
+                        start = hPad,
+                        end = hPad,
                         top = 12.dp,
-                        bottom = if (playerState.activeTrack != null) 112.dp else 28.dp
+                        bottom = bottomPad
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -143,7 +159,7 @@ fun AlbumDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
+                                    .padding(if (isCompact) 14.dp else 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Row(
@@ -154,7 +170,7 @@ fun AlbumDetailScreen(
                                     ArtworkImage(
                                         url = albumDetails.thumbnail,
                                         contentDescription = albumDetails.title,
-                                        modifier = Modifier.size(116.dp),
+                                        modifier = Modifier.size(heroArtSize),
                                         shape = ArtworkShape.LARGE,
                                         fallbackIconSize = 36.dp,
                                         decodeSizePx = 320
@@ -225,19 +241,23 @@ fun AlbumDetailScreen(
                                     )
                                 }
 
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
                                         onClick = { onPlayTracks(queueTracks, 0) },
                                         enabled = queueTracks.isNotEmpty(),
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .widthIn(min = 140.dp)
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Play Album", fontWeight = FontWeight.Bold)
+                                        Text("Play Album", fontWeight = FontWeight.Bold, maxLines = 1)
                                     }
 
                                     OutlinedButton(
@@ -246,11 +266,12 @@ fun AlbumDetailScreen(
                                             onPlayTracks(shuffled, 0)
                                         },
                                         enabled = queueTracks.size > 1,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Shuffle", fontWeight = FontWeight.SemiBold)
+                                        Text("Shuffle", fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
                                 }
                             }
@@ -282,23 +303,37 @@ fun AlbumDetailScreen(
                             )
                         }
 
-                        Surface(
-                            onClick = { onPlayTracks(queueTracks, index) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isCurrent) {
+                        val rowColor by animateColorAsState(
+                            targetValue = if (isCurrent) {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                             } else {
                                 MaterialTheme.colorScheme.surface
                             },
-                            border = BorderStroke(
-                                1.dp,
-                                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                            )
+                            animationSpec = tween(220),
+                            label = "album_row_bg"
+                        )
+                        val rowBorder by animateColorAsState(
+                            targetValue = if (isCurrent) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                            },
+                            animationSpec = tween(220),
+                            label = "album_row_border"
+                        )
+                        Surface(
+                            onClick = { onPlayTracks(queueTracks, index) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = rowColor,
+                            border = BorderStroke(1.dp, rowBorder),
+                            modifier = Modifier
+                                .animateItem(placementSpec = SdMotion.intOffsetSpring())
+                                .springTouchScale(pressedScale = 0.985f)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -381,6 +416,9 @@ fun AlbumDetailScreen(
                     }
                 }
             }
+            else -> Unit
+        }
+        }
         }
     }
 }

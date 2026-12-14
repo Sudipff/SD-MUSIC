@@ -1,5 +1,7 @@
 package com.sdmusic.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -30,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.SdFuchsia
 import com.sdmusic.app.ui.theme.SdIndigo
 import com.sdmusic.app.ui.theme.SdViolet
@@ -64,6 +68,17 @@ fun ArtworkImage(
     }
 
     var isLoaded by remember(url) { mutableStateOf(false) }
+    val imageAlpha by animateFloatAsState(
+        targetValue = if (isLoaded) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = SdMotion.EmphasizedDecelerate),
+        label = "artwork_alpha"
+    )
+    val imageScale by animateFloatAsState(
+        targetValue = if (isLoaded) 1f else 0.97f,
+        animationSpec = SdMotion.gentleSpring(),
+        label = "artwork_scale"
+    )
+
     val imageRequest = remember(context, url, decodeSizePx) {
         if (url.isNullOrBlank()) null
         else {
@@ -71,7 +86,7 @@ fun ArtworkImage(
                 .data(url)
                 .allowRgb565(true)
                 .precision(Precision.INEXACT)
-                .crossfade(160)
+                .crossfade(180)
                 .apply {
                     if (decodeSizePx > 0) size(decodeSizePx)
                 }
@@ -86,7 +101,7 @@ fun ArtworkImage(
             .background(ARTWORK_CONTAINER_BG),
         contentAlignment = Alignment.Center
     ) {
-        if (imageRequest == null || !isLoaded) {
+        if (imageRequest == null || imageAlpha < 0.99f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -109,7 +124,13 @@ fun ArtworkImage(
                 contentScale = ContentScale.Crop,
                 onSuccess = { isLoaded = true },
                 onError = { isLoaded = false },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = imageAlpha
+                        scaleX = imageScale
+                        scaleY = imageScale
+                    }
             )
         }
     }

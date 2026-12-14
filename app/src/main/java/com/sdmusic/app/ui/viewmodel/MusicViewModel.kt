@@ -5,9 +5,14 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sdmusic.app.core.error.AppException
+import com.sdmusic.app.core.error.ErrorMapper
+import com.sdmusic.app.core.error.UiError
+import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.SupabaseAuthClient
 import com.sdmusic.app.data.model.*
+import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
@@ -15,6 +20,7 @@ import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -34,6 +40,7 @@ sealed interface MusicScreen {
 @Immutable
 data class MusicBrowserUiState(
     val navStack: List<MusicScreen> = listOf(MusicScreen.Home),
+    val isOffline: Boolean = false,
     val selectedMood: String = "all",
     val isHeaderSearchOpen: Boolean = false,
     val searchQuery: String = "",
@@ -41,7 +48,7 @@ data class MusicBrowserUiState(
     val searchFilter: String = "",
     val searchResults: List<MusicSearchItem> = emptyList(),
     val searchLoading: Boolean = false,
-    val searchError: String? = null,
+    val searchError: UiError? = null,
     val suggestions: List<String> = emptyList(),
     val showSuggestions: Boolean = false,
     // Home Discovery
@@ -55,23 +62,25 @@ data class MusicBrowserUiState(
     val recLoadingInitial: Boolean = true,
     val recLoadingMore: Boolean = false,
     val isPullRefreshing: Boolean = false,
-    val recError: String? = null,
+    val recError: UiError? = null,
+    val recLoadMoreError: UiError? = null,
     // Spotlight Hydrated Metadata
     val spotlightMetadata: MusicTrackMetadataResponse? = null,
     val spotlightMetadataLoading: Boolean = false,
-    val spotlightMetadataError: String? = null,
+    val spotlightMetadataError: UiError? = null,
     // Detail Screens
     val albumDetails: MusicAlbumDetails? = null,
     val albumLoading: Boolean = false,
-    val albumError: String? = null,
+    val albumError: UiError? = null,
     val artistDetails: MusicArtistDetails? = null,
     val artistLoading: Boolean = false,
-    val artistError: String? = null,
+    val artistError: UiError? = null,
     val playlistDetails: MusicPlaylistDetails? = null,
     val playlistLoading: Boolean = false,
-    val playlistError: String? = null,
+    val playlistError: UiError? = null,
     // Snackbar / Notice feedback
-    val noticeMessage: String? = null
+    val noticeMessage: String? = null,
+    val noticeIsError: Boolean = false
 ) {
     val currentScreen: MusicScreen
         get() = navStack.lastOrNull() ?: MusicScreen.Home
@@ -81,8 +90,19 @@ class MusicViewModel(
     private val authClient: SupabaseAuthClient,
     private val repository: MusicRepository,
     private val preferencesRepository: MusicPreferencesRepository,
-    val playerController: MusicPlayerController
+    val playerController: MusicPlayerController,
+    private val networkMonitor: NetworkMonitor
 ) : ViewModel() {
+
+    private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        val msg = ErrorMapper.toUserMessage(
+            throwable = throwable,
+            fallbackMessage = "An unexpected error occurred.",
+            isOnline = networkMonitor.checkCurrentConnectivity()
+        )
+        showErrorNotice(msg)
+    }
 
     val preferences: StateFlow<MusicUserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, MusicUserPreferences())
@@ -93,7 +113,9 @@ class MusicViewModel(
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
-    private val _uiState = MutableStateFlow(MusicBrowserUiState())
+    private val _uiState = MutableStateFlow(
+        MusicBrowserUiState(isOffline = !networkMonitor.checkCurrentConnectivity())
+    )
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
     private val seenRecVideoIds = HashSet<String>()
@@ -106,13 +128,50 @@ class MusicViewModel(
     private var noticeJob: Job? = null
     private var lastLoadedFeedKey: String = ""
     private var lastSearchSource: MusicSearchSource? = null
+    private var lastSpotlightTrack: MusicSearchItem? = null
 
     init {
-        viewModelScope.launch {
-            val saved = runCatching { authClient.loadSavedSession() }.getOrNull()
-            _authState.update { it.copy(user = saved?.user, isRestoring = false) }
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val saved = authClient.loadSavedSession()
+                _authState.update { it.copy(user = saved?.user, isRestoring = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _authState.update { it.copy(user = null, isRestoring = false) }
+            }
         }
-        viewModelScope.launch {
+
+        viewModelScope.launch(vmErrorHandler) {
+            var wasOffline = !networkMonitor.checkCurrentConnectivity()
+            networkMonitor.isOnline.collect { online ->
+                _uiState.update { it.copy(isOffline = !online) }
+                if (wasOffline && online) {
+                    val st = _uiState.value
+                    if (st.recError != null && st.songMixes.isEmpty() && !st.recLoadingInitial) {
+                        loadInitialDiscovery(bypassCache = true)
+                    }
+                    if (st.submittedQuery.isNotBlank() && st.searchError != null && st.searchResults.isEmpty()) {
+                        executeSearch(st.submittedQuery, bypassCache = true)
+                    }
+                }
+                wasOffline = !online
+            }
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            playerController.state
+                .map { it.volumeControlWarning }
+                .distinctUntilChanged()
+                .collect { warning ->
+                    if (!warning.isNullOrBlank()) {
+                        showErrorNotice(warning)
+                        playerController.clearVolumeControlWarning()
+                    }
+                }
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
             preferences.collect { prefs ->
                 playerController.updatePreferredAudioQuality(prefs.preferredAudioQuality)
                 val nextKey = "${prefs.searchSource.apiValue}|${_uiState.value.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
@@ -145,8 +204,18 @@ class MusicViewModel(
 
     fun getGoogleOAuthUri(): Uri = authClient.buildGoogleOAuthUri()
 
+    fun reportAuthLaunchFailure(throwable: Throwable) {
+        val msg = ErrorMapper.toUserMessage(
+            throwable = throwable,
+            fallbackMessage = "No browser app found to open Google sign-in.",
+            isOnline = networkMonitor.checkCurrentConnectivity()
+        )
+        _authState.update { it.copy(isLoading = false, errorMessage = msg) }
+        showErrorNotice(msg)
+    }
+
     fun handleAuthCallbackUri(uri: Uri) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val session = authClient.handleAuthCallbackUri(uri)
@@ -160,21 +229,35 @@ class MusicViewModel(
                     }
                     showNotice("Signed in as ${session.user.displayName}")
                 } else {
-                    _authState.update { it.copy(isLoading = false) }
+                    val msg = "Google sign-in could not be completed. Please try again."
+                    _authState.update { it.copy(isLoading = false, errorMessage = msg) }
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AppException.AuthException) {
+                val msg = e.message ?: "Google sign-in failed."
                 _authState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.localizedMessage ?: "Sign-in callback failed."
+                        errorMessage = if (e.isCancelled) null else msg,
+                        statusMessage = if (e.isCancelled) msg else null
                     )
                 }
+                if (e.isCancelled) showNotice(msg) else showErrorNotice(msg)
+            } catch (e: Exception) {
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Sign-in callback failed. Please try again.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
+                showErrorNotice(msg)
             }
         }
     }
 
     fun signInWithEmail(email: String, password: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val session = authClient.signInWithEmail(email, password)
@@ -186,19 +269,21 @@ class MusicViewModel(
                     )
                 }
                 showNotice("Signed in as ${session.user.displayName}")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = e.localizedMessage ?: "Invalid email or password."
-                    )
-                }
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Invalid email or password.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
             }
         }
     }
 
     fun signUpWithEmail(email: String, password: String, fullName: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val (session, message) = authClient.signUpWithEmail(email, password, fullName)
@@ -210,19 +295,21 @@ class MusicViewModel(
                     )
                 }
                 showNotice(message)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = e.localizedMessage ?: "Could not create account."
-                    )
-                }
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Could not create account.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
             }
         }
     }
 
     fun sendPasswordResetEmail(email: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 authClient.sendPasswordResetEmail(email)
@@ -233,19 +320,21 @@ class MusicViewModel(
                     )
                 }
                 showNotice("Password reset email sent")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = e.localizedMessage ?: "Failed to send reset link."
-                    )
-                }
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Failed to send reset link.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
             }
         }
     }
 
     fun updatePassword(newPassword: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val updated = authClient.updatePassword(newPassword)
@@ -257,21 +346,26 @@ class MusicViewModel(
                     )
                 }
                 showNotice("Password updated")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = e.localizedMessage ?: "Failed to update password."
-                    )
-                }
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Failed to update password.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
             }
         }
     }
 
     fun updateDisplayName(newName: String) {
         val trimmed = newName.trim().take(60)
-        if (trimmed.isBlank()) return
-        viewModelScope.launch {
+        if (trimmed.isBlank()) {
+            showErrorNotice("Display name cannot be empty.")
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val updated = authClient.updateDisplayName(trimmed)
@@ -283,31 +377,44 @@ class MusicViewModel(
                     )
                 }
                 showNotice("Profile name updated")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val msg = e.localizedMessage ?: "Could not update display name."
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = msg
-                    )
-                }
-                showNotice(msg)
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Could not update display name.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
+                showErrorNotice(msg)
             }
         }
     }
 
     fun signOut() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
-            runCatching { authClient.signOut() }
-            _authState.update {
-                it.copy(
-                    user = null,
-                    isLoading = false,
-                    statusMessage = "Signed out on this device"
+            try {
+                authClient.signOut()
+                _authState.update {
+                    it.copy(
+                        user = null,
+                        isLoading = false,
+                        statusMessage = "Signed out on this device"
+                    )
+                }
+                showNotice("Signed out")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Could not complete sign out cleanly.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
                 )
+                _authState.update { it.copy(user = null, isLoading = false) }
+                showErrorNotice(msg)
             }
-            showNotice("Signed out")
         }
     }
 
@@ -324,21 +431,29 @@ class MusicViewModel(
     }
 
     fun openAlbum(browseId: String, titleHint: String? = null) {
-        if (browseId.isBlank()) return
-        pushScreen(MusicScreen.Album(browseId, titleHint))
+        val cleanId = browseId.trim()
+        if (!MusicApiClient.isValidBrowseId(cleanId)) {
+            showErrorNotice("Album details are not available for this item.")
+            return
+        }
+        pushScreen(MusicScreen.Album(cleanId, titleHint))
         detailJob?.cancel()
         _uiState.update { it.copy(albumLoading = true, albumError = null, albumDetails = null) }
-        detailJob = viewModelScope.launch {
+        detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val details = repository.getAlbumDetails(browseId)
-                _uiState.update { it.copy(albumDetails = details, albumLoading = false) }
+                val details = repository.getAlbumDetails(cleanId)
+                _uiState.update { it.copy(albumDetails = details, albumLoading = false, albumError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         albumLoading = false,
-                        albumError = e.localizedMessage ?: "Failed to load album."
+                        albumError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Failed to load album tracks.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -346,21 +461,29 @@ class MusicViewModel(
     }
 
     fun openArtist(browseId: String, nameHint: String? = null) {
-        if (browseId.isBlank()) return
-        pushScreen(MusicScreen.Artist(browseId, nameHint))
+        val cleanId = browseId.trim()
+        if (!MusicApiClient.isValidBrowseId(cleanId)) {
+            showErrorNotice("Artist profile is not available for this item.")
+            return
+        }
+        pushScreen(MusicScreen.Artist(cleanId, nameHint))
         detailJob?.cancel()
         _uiState.update { it.copy(artistLoading = true, artistError = null, artistDetails = null) }
-        detailJob = viewModelScope.launch {
+        detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val details = repository.getArtistDetails(browseId)
-                _uiState.update { it.copy(artistDetails = details, artistLoading = false) }
+                val details = repository.getArtistDetails(cleanId)
+                _uiState.update { it.copy(artistDetails = details, artistLoading = false, artistError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         artistLoading = false,
-                        artistError = e.localizedMessage ?: "Failed to load artist."
+                        artistError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Failed to load artist discography.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -368,22 +491,29 @@ class MusicViewModel(
     }
 
     fun openPlaylist(playlistId: String, titleHint: String? = null) {
-        if (playlistId.isBlank()) return
-        val cleanId = playlistId.removePrefix("VL")
+        val cleanId = playlistId.removePrefix("VL").trim()
+        if (!MusicApiClient.isValidPlaylistId(cleanId)) {
+            showErrorNotice("Playlist details are not available for this item.")
+            return
+        }
         pushScreen(MusicScreen.Playlist(cleanId, titleHint))
         detailJob?.cancel()
         _uiState.update { it.copy(playlistLoading = true, playlistError = null, playlistDetails = null) }
-        detailJob = viewModelScope.launch {
+        detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val details = repository.getPlaylistDetails(cleanId)
-                _uiState.update { it.copy(playlistDetails = details, playlistLoading = false) }
+                _uiState.update { it.copy(playlistDetails = details, playlistLoading = false, playlistError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         playlistLoading = false,
-                        playlistError = e.localizedMessage ?: "Failed to load playlist."
+                        playlistError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Failed to load playlist.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -414,51 +544,87 @@ class MusicViewModel(
     // Preferences
     // -------------------------------------------------------------------------
     fun setSearchSource(source: MusicSearchSource) {
-        viewModelScope.launch {
-            preferencesRepository.setSearchSource(source)
-            showNotice("Music source switched to ${source.displayName}")
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setSearchSource(source)
+                showNotice("Music source switched to ${source.displayName}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not save music source preference.")
+            }
         }
     }
 
     fun toggleLanguage(langId: String) {
-        viewModelScope.launch {
-            val current = preferences.value.selectedLanguages
-            val next = if (langId in current) current - langId else (current + langId).take(8)
-            preferencesRepository.setSelectedLanguages(next)
-            val labels = next.map { id ->
-                MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val current = preferences.value.selectedLanguages
+                val next = if (langId in current) current - langId else (current + langId).take(8)
+                preferencesRepository.setSelectedLanguages(next)
+                val labels = next.map { id ->
+                    MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
+                }
+                showNotice(
+                    if (labels.isNotEmpty()) "Prioritizing ${labels.joinToString(", ")} songs"
+                    else "Music languages reset to All Languages"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not update language preference.")
             }
-            showNotice(
-                if (labels.isNotEmpty()) "Prioritizing ${labels.joinToString(", ")} songs"
-                else "Music languages reset to All Languages"
-            )
         }
     }
 
     fun resetLanguages() {
-        viewModelScope.launch {
-            preferencesRepository.setSelectedLanguages(emptyList())
-            showNotice("Music languages reset to All Languages")
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setSelectedLanguages(emptyList())
+                showNotice("Music languages reset to All Languages")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not reset language preferences.")
+            }
         }
     }
 
     fun setPreferredAudioQuality(kbps: Int) {
-        viewModelScope.launch {
-            preferencesRepository.setPreferredAudioQuality(kbps)
-            showNotice("Audio quality set to $kbps kbps")
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setPreferredAudioQuality(kbps)
+                showNotice("Audio quality set to $kbps kbps")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not save audio quality setting.")
+            }
         }
     }
 
     fun setThemeMode(mode: AppThemeMode) {
-        viewModelScope.launch {
-            preferencesRepository.setThemeMode(mode)
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setThemeMode(mode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not save theme preference.")
+            }
         }
     }
 
     fun setAppMode(mode: AppMode) {
-        viewModelScope.launch {
-            preferencesRepository.setAppMode(mode)
-            showNotice("Switched to ${getAppModeLabel(mode)}")
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setAppMode(mode)
+                showNotice("Switched to ${getAppModeLabel(mode)}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not switch app mode.")
+            }
         }
     }
 
@@ -482,11 +648,12 @@ class MusicViewModel(
             it.copy(
                 recLoadingInitial = true,
                 recLoadingMore = false,
-                recError = null
+                recError = null,
+                recLoadMoreError = null
             )
         }
 
-        discoveryJob = viewModelScope.launch {
+        discoveryJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val seedId = if (mood == "all" && prefs.selectedLanguages.isEmpty()) {
                     playerState.value.activeTrack?.videoId
@@ -529,11 +696,11 @@ class MusicViewModel(
                         recNextPage = data.nextPage,
                         recHasMore = data.hasMore,
                         recLoadingInitial = false,
-                        recError = null
+                        recError = null,
+                        recLoadMoreError = null
                     )
                 }
 
-                // Hydrate spotlight metadata card if no active track is currently playing
                 val spotlightTrack = data.spotlight?.track ?: cleanMixes.firstOrNull()
                 if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
                     loadSpotlightMetadata(spotlightTrack)
@@ -544,7 +711,11 @@ class MusicViewModel(
                 _uiState.update {
                     it.copy(
                         recLoadingInitial = false,
-                        recError = e.localizedMessage ?: "Unable to load music discovery feed."
+                        recError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load music discovery feed.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -553,26 +724,44 @@ class MusicViewModel(
 
     private fun loadSpotlightMetadata(track: MusicSearchItem) {
         val vid = track.videoId ?: return
+        lastSpotlightTrack = track
         spotlightMetadataJob?.cancel()
         _uiState.update { it.copy(spotlightMetadataLoading = true, spotlightMetadataError = null) }
-        spotlightMetadataJob = viewModelScope.launch {
+        spotlightMetadataJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val meta = repository.getTrackAndArtistMetadata(
                     videoId = vid,
                     hintTitle = track.title,
                     hintArtist = track.artists.displayNames(track.subtitle)
                 )
-                _uiState.update { it.copy(spotlightMetadata = meta, spotlightMetadataLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        spotlightMetadata = meta,
+                        spotlightMetadataLoading = false,
+                        spotlightMetadataError = null
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         spotlightMetadataLoading = false,
-                        spotlightMetadataError = e.localizedMessage
+                        spotlightMetadataError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load track & artist details.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
+        }
+    }
+
+    fun retrySpotlightMetadata() {
+        val target = lastSpotlightTrack ?: _uiState.value.discoverSpotlight?.track
+        if (target != null) {
+            loadSpotlightMetadata(target)
         }
     }
 
@@ -581,8 +770,8 @@ class MusicViewModel(
         if (st.recLoadingMore || !st.recHasMore || st.recNextPage == null) return
         val prefs = preferences.value
 
-        _uiState.update { it.copy(recLoadingMore = true, recError = null) }
-        viewModelScope.launch {
+        _uiState.update { it.copy(recLoadingMore = true, recLoadMoreError = null) }
+        viewModelScope.launch(vmErrorHandler) {
             try {
                 var currentPage: Int? = st.recNextPage
                 var attempts = 0
@@ -626,7 +815,8 @@ class MusicViewModel(
                     it.copy(
                         recNextPage = latestNextPage,
                         recHasMore = latestHasMore,
-                        recLoadingMore = false
+                        recLoadingMore = false,
+                        recLoadMoreError = null
                     )
                 }
             } catch (e: CancellationException) {
@@ -635,7 +825,11 @@ class MusicViewModel(
                 _uiState.update {
                     it.copy(
                         recLoadingMore = false,
-                        recError = e.localizedMessage ?: "Unable to load more mixes."
+                        recLoadMoreError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load more mixes.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -651,16 +845,24 @@ class MusicViewModel(
         if (st.isPullRefreshing) return
         val prefs = preferences.value
 
-        _uiState.update { it.copy(isPullRefreshing = true, recError = null) }
-        viewModelScope.launch {
+        _uiState.update { it.copy(isPullRefreshing = true, recLoadMoreError = null) }
+        viewModelScope.launch(vmErrorHandler) {
             try {
                 when (val screen = st.currentScreen) {
                     is MusicScreen.Playlist -> {
-                        val currentPlaylist = st.playlistDetails ?: return@launch
+                        val currentPlaylist = st.playlistDetails
+                        if (currentPlaylist == null) {
+                            openPlaylist(screen.playlistId, screen.titleHint)
+                            return@launch
+                        }
                         val existingIds = currentPlaylist.tracks.map { it.videoId }.toSet()
-                        var newTracks = runCatching {
+                        var newTracks = try {
                             repository.getPlaylistDetails(screen.playlistId).tracks.filter { it.videoId !in existingIds }
-                        }.getOrDefault(emptyList())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
 
                         if (newTracks.isEmpty()) {
                             val pageToFetch = pullRefreshPage
@@ -709,6 +911,10 @@ class MusicViewModel(
                     }
 
                     is MusicScreen.Home -> {
+                        if (st.songMixes.isEmpty()) {
+                            loadInitialDiscovery(bypassCache = true)
+                            return@launch
+                        }
                         val existingIds = st.songMixes.mapNotNull { it.videoId }.toSet()
                         var pageToFetch = maxOf(pullRefreshPage, st.recNextPage ?: 1)
                         if (pageToFetch > 40) pageToFetch = 1
@@ -758,7 +964,12 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showNotice(e.localizedMessage ?: "Unable to fetch new music items.")
+                val msg = ErrorMapper.toUserMessage(
+                    e,
+                    fallbackMessage = "Unable to refresh right now.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                showErrorNotice(msg)
             } finally {
                 _uiState.update { it.copy(isPullRefreshing = false) }
             }
@@ -803,15 +1014,21 @@ class MusicViewModel(
             return
         }
 
-        suggestionJob = viewModelScope.launch {
+        suggestionJob = viewModelScope.launch(vmErrorHandler) {
             delay(280L)
-            val list = runCatching { repository.getSuggestions(trimmed) }.getOrDefault(emptyList())
+            val list = try {
+                repository.getSuggestions(trimmed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
             _uiState.update { it.copy(suggestions = list) }
         }
 
         // Live debounced search
         searchJob?.cancel()
-        searchJob = viewModelScope.launch {
+        searchJob = viewModelScope.launch(vmErrorHandler) {
             delay(450L)
             executeSearch(trimmed, keepSuggestionsOpen = true)
         }
@@ -860,17 +1077,21 @@ class MusicViewModel(
             )
         }
 
-        searchJob = viewModelScope.launch {
+        searchJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val res = repository.search(cleanQ, source, filter, bypassCache)
-                _uiState.update { it.copy(searchResults = res.results, searchLoading = false) }
+                _uiState.update { it.copy(searchResults = res.results, searchLoading = false, searchError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         searchLoading = false,
-                        searchError = e.localizedMessage ?: "Search failed. Please try again."
+                        searchError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Search failed. Please try again.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
                     )
                 }
             }
@@ -886,14 +1107,27 @@ class MusicViewModel(
         openPlayerOnPlay: Boolean = true
     ) {
         when (item.type) {
-            MusicItemType.ALBUM -> item.browseId?.let { openAlbum(it, item.title) }
-            MusicItemType.ARTIST -> item.browseId?.let { openArtist(it, item.title) }
+            MusicItemType.ALBUM -> {
+                val bid = item.browseId
+                if (bid.isNullOrBlank()) showErrorNotice("Album details are unavailable.")
+                else openAlbum(bid, item.title)
+            }
+            MusicItemType.ARTIST -> {
+                val bid = item.browseId
+                if (bid.isNullOrBlank()) showErrorNotice("Artist profile is unavailable.")
+                else openArtist(bid, item.title)
+            }
             MusicItemType.PLAYLIST -> {
                 val pid = item.playlistId ?: item.browseId?.removePrefix("VL")
-                pid?.let { openPlaylist(it, item.title) }
+                if (pid.isNullOrBlank()) showErrorNotice("Playlist details are unavailable.")
+                else openPlaylist(pid, item.title)
             }
             MusicItemType.SONG, MusicItemType.VIDEO -> {
-                val track = item.toQueueTrack() ?: return
+                val track = item.toQueueTrack()
+                if (track == null) {
+                    showErrorNotice("This track cannot be played.")
+                    return
+                }
                 if (playerState.value.activeTrack?.videoId == track.videoId) {
                     playerController.togglePlayPause()
                     if (openPlayerOnPlay) openNowPlaying()
@@ -908,30 +1142,54 @@ class MusicViewModel(
     }
 
     fun playTracksQueue(tracks: List<QueueTrack>, startIndex: Int = 0, openPlayer: Boolean = true) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty()) {
+            showErrorNotice("No playable tracks found in this collection.")
+            return
+        }
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         playerController.loadAndPlayTrack(tracks[safeIdx], tracks, safeIdx)
         if (openPlayer) openNowPlaying()
     }
 
     fun playNext(item: MusicSearchItem) {
-        val track = item.toQueueTrack() ?: return
+        val track = item.toQueueTrack()
+        if (track == null) {
+            showErrorNotice("This item cannot be queued.")
+            return
+        }
         playerController.playTrackNext(track)
         showNotice("Playing \"${item.title}\" next")
     }
 
     fun addToQueue(item: MusicSearchItem) {
-        val track = item.toQueueTrack() ?: return
+        val track = item.toQueueTrack()
+        if (track == null) {
+            showErrorNotice("This item cannot be added to the queue.")
+            return
+        }
         playerController.addTrackToQueue(track)
         showNotice("Added \"${item.title}\" to queue")
     }
 
     fun showNotice(message: String) {
+        showNoticeInternal(message = message, isError = false, durationMs = 2400L)
+    }
+
+    fun showErrorNotice(message: String) {
+        showNoticeInternal(message = message, isError = true, durationMs = 4200L)
+    }
+
+    fun dismissNotice() {
         noticeJob?.cancel()
-        _uiState.update { it.copy(noticeMessage = message) }
+        _uiState.update { it.copy(noticeMessage = null, noticeIsError = false) }
+    }
+
+    private fun showNoticeInternal(message: String, isError: Boolean, durationMs: Long) {
+        noticeJob?.cancel()
+        _uiState.update { it.copy(noticeMessage = message, noticeIsError = isError) }
         noticeJob = viewModelScope.launch {
-            delay(2400L)
-            _uiState.update { it.copy(noticeMessage = null) }
+            delay(durationMs)
+            _uiState.update { it.copy(noticeMessage = null, noticeIsError = false) }
         }
     }
 
@@ -939,11 +1197,12 @@ class MusicViewModel(
         private val authClient: SupabaseAuthClient,
         private val repository: MusicRepository,
         private val preferencesRepository: MusicPreferencesRepository,
-        private val playerController: MusicPlayerController
+        private val playerController: MusicPlayerController,
+        private val networkMonitor: NetworkMonitor
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MusicViewModel(authClient, repository, preferencesRepository, playerController) as T
+            return MusicViewModel(authClient, repository, preferencesRepository, playerController, networkMonitor) as T
         }
     }
 }

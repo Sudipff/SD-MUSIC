@@ -1,6 +1,6 @@
 {
-  "name": "Calculator Max",
-  "description": "Calculator Max with Scientific Calculator, EMI Calculator, Wishlist Savings Goal Planner, Notes, and Tasks Manager",
+  "name": "SD MUSIC",
+  "description": "SD MUSIC streaming player with discovery, synced lyrics, artist & album exploration, and background playback",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
