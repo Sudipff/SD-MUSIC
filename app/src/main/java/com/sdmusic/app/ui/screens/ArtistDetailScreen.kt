@@ -1,0 +1,424 @@
+package com.sdmusic.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sdmusic.app.data.model.*
+import com.sdmusic.app.player.MusicPlayerUiState
+import com.sdmusic.app.ui.components.ArtworkImage
+import com.sdmusic.app.ui.components.ArtworkShape
+import com.sdmusic.app.ui.components.TrackOverflowMenuButton
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ArtistDetailScreen(
+    nameHint: String?,
+    artistDetails: MusicArtistDetails?,
+    isLoading: Boolean,
+    error: String?,
+    playerState: MusicPlayerUiState,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
+    onPlayTopSongs: (List<QueueTrack>) -> Unit,
+    onPlayNext: (MusicSearchItem) -> Unit,
+    onAddToQueue: (MusicSearchItem) -> Unit,
+    onOpenAlbum: (String, String?) -> Unit,
+    onOpenArtist: (String, String?) -> Unit
+) {
+    val activeVideoId = playerState.activeTrack?.videoId
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Text(
+                    text = artistDetails?.name ?: nameHint ?: "Artist",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+            )
+        )
+
+        when {
+            isLoading && artistDetails == null -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = "Loading artist discography...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            error != null && artistDetails == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(onClick = onRetry) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+            }
+
+            artistDetails != null -> {
+                val topQueueTracks = remember(artistDetails.topSongs) {
+                    artistDetails.topSongs.mapNotNull { it.toQueueTrack() }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = if (playerState.activeTrack != null) 112.dp else 28.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Artist Header Card
+                    item(key = "artist_header", contentType = "artist_header") {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                            tonalElevation = 2.dp
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    ArtworkImage(
+                                        url = artistDetails.thumbnail,
+                                        contentDescription = artistDetails.name,
+                                        modifier = Modifier.size(92.dp),
+                                        shape = ArtworkShape.CIRCLE,
+                                        fallbackIconSize = 36.dp,
+                                        decodeSizePx = 256
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "ARTIST",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            letterSpacing = 1.sp
+                                        )
+                                        Text(
+                                            text = artistDetails.name,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!artistDetails.subscribers.isNullOrBlank()) {
+                                            Text(
+                                                text = artistDetails.subscribers,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!artistDetails.description.isNullOrBlank()) {
+                                    Text(
+                                        text = artistDetails.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (topQueueTracks.isNotEmpty()) {
+                                    Button(
+                                        onClick = { onPlayTopSongs(topQueueTracks) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Play Top Songs", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Top Songs
+                    if (artistDetails.topSongs.isNotEmpty()) {
+                        item(key = "artist_top_songs_title", contentType = "section_header") {
+                            Text(
+                                text = "Top Songs",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = artistDetails.topSongs,
+                            key = { idx, item -> "top_${item.videoId ?: item.title}_$idx" },
+                            contentType = { _, _ -> "artist_song_row" }
+                        ) { _, song ->
+                            val isCurrent = song.videoId != null && song.videoId == activeVideoId
+                            Surface(
+                                onClick = { onItemClick(song, artistDetails.topSongs) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isCurrent) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ArtworkImage(
+                                        url = song.thumbnail,
+                                        contentDescription = song.title,
+                                        modifier = Modifier.size(48.dp),
+                                        shape = ArtworkShape.ROUNDED,
+                                        decodeSizePx = 160
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = song.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = song.album?.name
+                                                ?: song.artists.displayNames(song.subtitle.ifBlank { artistDetails.name }),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!song.duration.isNullOrBlank()) {
+                                        Text(
+                                            text = song.duration,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TrackOverflowMenuButton(
+                                        item = song,
+                                        onPlayNow = { onItemClick(song, artistDetails.topSongs) },
+                                        onPlayNext = { onPlayNext(song) },
+                                        onAddToQueue = { onAddToQueue(song) },
+                                        onOpenAlbum = onOpenAlbum
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Albums Strip
+                    if (artistDetails.albums.isNotEmpty()) {
+                        item(key = "artist_albums", contentType = "release_strip") {
+                            ArtistReleaseStrip(
+                                title = "Albums",
+                                items = artistDetails.albums,
+                                onOpenAlbum = onOpenAlbum
+                            )
+                        }
+                    }
+
+                    // Singles & EPs Strip
+                    if (artistDetails.singles.isNotEmpty()) {
+                        item(key = "artist_singles", contentType = "release_strip") {
+                            ArtistReleaseStrip(
+                                title = "Singles & EPs",
+                                items = artistDetails.singles,
+                                onOpenAlbum = onOpenAlbum
+                            )
+                        }
+                    }
+
+                    // Similar Artists Strip
+                    if (artistDetails.relatedArtists.isNotEmpty()) {
+                        item(key = "artist_related", contentType = "related_artists") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Fans Also Like",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(
+                                        items = artistDetails.relatedArtists,
+                                        key = { it.browseId ?: it.title },
+                                        contentType = { "related_artist" }
+                                    ) { rel ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(104.dp)
+                                                .clickable(enabled = !rel.browseId.isNullOrBlank()) {
+                                                    rel.browseId?.let { onOpenArtist(it, rel.title) }
+                                                },
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ArtworkImage(
+                                                url = rel.thumbnail,
+                                                contentDescription = rel.title,
+                                                modifier = Modifier.size(88.dp),
+                                                shape = ArtworkShape.CIRCLE,
+                                                fallbackIconSize = 28.dp,
+                                                decodeSizePx = 224
+                                            )
+                                            Text(
+                                                text = rel.title,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistReleaseStrip(
+    title: String,
+    items: List<MusicSearchItem>,
+    onOpenAlbum: (String, String?) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(
+                items = items,
+                key = { it.browseId ?: it.title },
+                contentType = { "release_card" }
+            ) { release ->
+                Surface(
+                    onClick = { release.browseId?.let { onOpenAlbum(it, release.title) } },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                    modifier = Modifier.width(142.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ArtworkImage(
+                            url = release.thumbnail,
+                            contentDescription = release.title,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f),
+                            shape = ArtworkShape.ROUNDED,
+                            decodeSizePx = 300
+                        )
+                        Text(
+                            text = release.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = release.year?.takeIf(String::isNotBlank) ?: release.subtitle.ifBlank { "Release" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
