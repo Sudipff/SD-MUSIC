@@ -1,6 +1,7 @@
 name: Build Android APK
 
 on:
+
   push:
     branches: [ "main" ]
   pull_request:
@@ -33,3 +34,19 @@ jobs:
         with:
           name: app-debug
           path: sd-music-android/app/build/outputs/apk/debug/app-debug.apk
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: app-debug
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: "**/*.apk"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
