@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.ui.motion.SdMotion
-import com.sdmusic.app.ui.motion.springTouchScale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -139,7 +138,6 @@ fun TrackMetadataCard(
                 Box(
                     modifier = Modifier
                         .size(artSize)
-                        .springTouchScale(pressedScale = 0.96f)
                         .clickable { onPlayTrack(trackItem, listOf(trackItem) + data.relatedTracks) }
                 ) {
                     ArtworkImage(
@@ -253,7 +251,6 @@ fun TrackMetadataCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .springTouchScale(pressedScale = 0.985f)
                                     .clickable { onPlayTrack(rel, data.relatedTracks) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -492,7 +489,6 @@ fun ArtistMetadataCard(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .springTouchScale(pressedScale = 0.96f)
                                 .clickable { bioExpanded = !bioExpanded }
                         )
                     }
@@ -582,7 +578,6 @@ fun ArtistMetadataCard(
                         Column(
                             modifier = Modifier
                                 .width(releaseWidth)
-                                .springTouchScale(pressedScale = 0.96f)
                                 .clickable(enabled = !rel.browseId.isNullOrBlank()) {
                                     rel.browseId?.let { onOpenAlbum(it, rel.title) }
                                 }

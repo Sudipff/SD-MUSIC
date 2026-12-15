@@ -1,12 +1,11 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -14,7 +13,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +28,6 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
-import com.sdmusic.app.ui.motion.springTouchScale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -149,7 +146,9 @@ fun PlaylistDetailScreen(
                         .widthIn(max = 760.dp)
                         .fillMaxSize()
                 ) {
+                    val listState = rememberLazyListState()
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = hPad,
@@ -291,15 +290,11 @@ fun PlaylistDetailScreen(
                                 )
                             }
 
-                            val rowBg by animateColorAsState(
-                                targetValue = if (isCurrent) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                animationSpec = tween(220),
-                                label = "playlist_row_bg"
-                            )
+                            val rowBg = if (isCurrent) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
                             Surface(
                                 onClick = { onPlayTracks(queueTracks, index) },
                                 shape = RoundedCornerShape(16.dp),
@@ -308,10 +303,7 @@ fun PlaylistDetailScreen(
                                     1.dp,
                                     if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                     else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                                ),
-                                modifier = Modifier
-                                    .animateItem(placementSpec = SdMotion.intOffsetSpring())
-                                    .springTouchScale(pressedScale = 0.985f)
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier

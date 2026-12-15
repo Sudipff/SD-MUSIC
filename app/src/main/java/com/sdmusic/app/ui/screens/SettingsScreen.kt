@@ -93,6 +93,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -393,7 +394,11 @@ fun SettingsScreen(
                             } else {
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xFF4F46E5),
+                                    color = if (isDark) Color(0x991E1B4B) else Color(0xFFEEF2FF),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isDark) Color(0xFF4338CA) else Color(0xFFC7D2FE)
+                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 44.dp)
                                         .clip(RoundedCornerShape(16.dp))
@@ -407,14 +412,14 @@ fun SettingsScreen(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Login,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5),
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = "Sign In",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White,
+                                            color = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5),
                                             maxLines = 1
                                         )
                                     }
@@ -452,7 +457,7 @@ fun SettingsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // User Identity Hero Card (calcmax-settings-hero-enter: 280ms, 25ms delay, 12dp slide, 0.96 scale)
+                // User Identity Hero Card
                 item(key = "user_identity") {
                     StaggeredSettingsEnter(
                         delayMillis = 25,
@@ -468,79 +473,114 @@ fun SettingsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (avatarUrl.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(84.dp)
-                                        .shadow(6.dp, CircleShape)
-                                        .clip(CircleShape)
-                                        .background(if (isDark) Color(0xCC1E293B) else Color(0xCCFFFFFF))
-                                        .padding(4.dp)
-                                ) {
-                                    ArtworkImage(
-                                        url = avatarUrl,
-                                        contentDescription = displayName,
-                                        shape = ArtworkShape.CIRCLE,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                            Box(contentAlignment = Alignment.Center) {
+                                if (avatarUrl.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .shadow(6.dp, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(if (isDark) Color(0xCC1E293B) else Color(0xCCFFFFFF))
+                                            .padding(4.dp)
+                                    ) {
+                                        ArtworkImage(
+                                            url = avatarUrl,
+                                            contentDescription = displayName,
+                                            shape = ArtworkShape.CIRCLE,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .shadow(6.dp, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFF6366F1), Color(0xFF9333EA))
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = (displayName.firstOrNull() ?: 'U').uppercaseChar().toString(),
+                                            fontSize = 28.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color.White
+                                        )
+                                    }
                                 }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(84.dp)
-                                        .shadow(6.dp, CircleShape)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color(0xFF6366F1), Color(0xFF9333EA))
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = (displayName.firstOrNull() ?: 'U').uppercaseChar().toString(),
-                                        fontSize = 28.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = Color.White
-                                    )
+
+                                if (isSignedIn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .offset(x = 2.dp, y = 2.dp)
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF10B981))
+                                            .border(2.dp, palette.avatarRing, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Verified Cloud Account",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .offset(x = 2.dp, y = 2.dp)
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSignedIn) Color(0xFF10B981) else Color(0xFF94A3B8))
-                                    .border(2.dp, palette.avatarRing, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isSignedIn) Icons.Rounded.Check else Icons.Rounded.Person,
-                                    contentDescription = if (isSignedIn) "Verified Cloud Account" else "Guest Session",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                            Text(
+                                text = displayName,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+
+                            if (!isSignedIn) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0x661E1B4B) else Color(0xFFEEF2FF),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isDark) Color(0xFF4338CA) else Color(0xFFC7D2FE)
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(onClick = onOpenAccount)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Login,
+                                            contentDescription = null,
+                                            tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Sign in to sync data",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+                                        )
+                                    }
+                                }
                             }
                         }
-
-                        Text(
-                            text = displayName,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
                     }
                 }
 
-                // GROUP 1: ACCOUNT DETAILS (calcmax-settings-stagger-1: 50ms delay)
+                // GROUP 1: ACCOUNT DETAILS
                 item(key = "group_account_details") {
                     StaggeredSettingsEnter(
                         delayMillis = 50,
@@ -549,76 +589,78 @@ fun SettingsScreen(
                         initialScale = 1f,
                         easing = EASE_SETTINGS_ENTER
                     ) {
-                    SettingsSectionContainer(title = "ACCOUNT DETAILS", palette = palette) {
-                        // 1. Profile Info Accordion
-                        val profileExpanded = expandedAccount == ExpandedAccountSection.PROFILE_INFO
-                        val profileChevronRotation by animateFloatAsState(
-                            targetValue = if (profileExpanded) 90f else 0f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "profile_chevron"
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    expandedAccount = if (profileExpanded) null else ExpandedAccountSection.PROFILE_INFO
-                                }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        SettingsSectionContainer(title = "ACCOUNT DETAILS", palette = palette) {
+                            val profileExpanded = isSignedIn && expandedAccount == ExpandedAccountSection.PROFILE_INFO
+                            val profileChevronRotation by animateFloatAsState(
+                                targetValue = if (profileExpanded) 90f else 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "profile_chevron"
+                            )
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                GradientIconBadge(
-                                    icon = Icons.Rounded.Person,
-                                    colors = listOf(Color(0xFF0EA5E9), Color(0xFF2563EB))
-                                )
-                                Text(
-                                    text = "Profile Info",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = if (isSignedIn) "Edit" else "Guest",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textMuted
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = Color(0xFF94A3B8),
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .rotate(profileChevronRotation)
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = profileExpanded,
-                            enter = SdMotion.expandVerticalSpring(),
-                            exit = SdMotion.shrinkVerticalSpring()
-                        ) {
-                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(palette.expandedBg)
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .clickable {
+                                        if (isSignedIn) {
+                                            expandedAccount = if (profileExpanded) null else ExpandedAccountSection.PROFILE_INFO
+                                        } else {
+                                            onOpenAccount()
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                if (isSignedIn) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    GradientIconBadge(
+                                        icon = Icons.Rounded.Person,
+                                        colors = listOf(Color(0xFF0EA5E9), Color(0xFF2563EB))
+                                    )
+                                    Text(
+                                        text = "Profile Info",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isSignedIn) "Edit" else "Sign In",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isSignedIn) FontWeight.Medium else FontWeight.Bold,
+                                        color = if (isSignedIn) palette.textMuted else if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .rotate(profileChevronRotation)
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = profileExpanded,
+                                enter = SdMotion.expandVerticalSpring(),
+                                exit = SdMotion.shrinkVerticalSpring()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.expandedBg)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     Text(
                                         text = "Display Name",
                                         fontSize = 13.sp,
@@ -716,125 +758,112 @@ fun SettingsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Sign in to sync data",
-                                            fontSize = 13.5.sp,
-                                            color = palette.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(10.dp))
+                                }
+                            }
+
+                            HorizontalDivider(color = palette.divider)
+
+                            val securityExpanded = expandedAccount == ExpandedAccountSection.SECURITY
+                            val securityChevronRotation by animateFloatAsState(
+                                targetValue = if (securityExpanded) 90f else 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "security_chevron"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        expandedAccount = if (securityExpanded) null else ExpandedAccountSection.SECURITY
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    GradientIconBadge(
+                                        icon = Icons.Rounded.Shield,
+                                        colors = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
+                                        boxSize = 40.dp,
+                                        iconSize = 20.dp
+                                    )
+                                    Text(
+                                        text = "Security & Password",
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isSignedIn) "Encrypted" else "Sign In",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSignedIn) {
+                                            if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+                                        } else {
+                                            if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                        }
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .rotate(securityChevronRotation)
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = securityExpanded,
+                                enter = SdMotion.expandVerticalSpring(),
+                                exit = SdMotion.shrinkVerticalSpring()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.expandedBg)
+                                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                                ) {
+                                    if (!isSignedIn) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
-                                            color = Color(0xFF4F46E5),
+                                            color = if (isDark) Color(0xFF1E293B) else Color.White,
+                                            border = BorderStroke(1.dp, palette.controlBorder),
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .clickable(onClick = onOpenAccount)
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.Login,
                                                     contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp)
+                                                    tint = if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5),
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                                 Text(
-                                                    text = "Sign In",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = Color.White
+                                                    text = "Sign In to Manage Password",
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = palette.textPrimary
                                                 )
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = palette.divider)
-
-                        // 2. Security & Password Accordion
-                        val securityExpanded = expandedAccount == ExpandedAccountSection.SECURITY
-                        val securityChevronRotation by animateFloatAsState(
-                            targetValue = if (securityExpanded) 90f else 0f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "security_chevron"
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    expandedAccount = if (securityExpanded) null else ExpandedAccountSection.SECURITY
-                                }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                GradientIconBadge(
-                                    icon = Icons.Rounded.Shield,
-                                    colors = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
-                                    boxSize = 40.dp,
-                                    iconSize = 20.dp
-                                )
-                                Text(
-                                    text = "Security & Password",
-                                    fontSize = 16.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Encrypted",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = Color(0xFF94A3B8),
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .rotate(securityChevronRotation)
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = securityExpanded,
-                            enter = SdMotion.expandVerticalSpring(),
-                            exit = SdMotion.shrinkVerticalSpring()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(palette.expandedBg)
-                                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                            ) {
-                                if (isSignedIn) {
-                                    if (isEmailPasswordUser) {
+                                    } else if (isEmailPasswordUser) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = if (isDark) Color(0xFF1E293B) else Color.White,
@@ -870,40 +899,23 @@ fun SettingsScreen(
                                             color = palette.textSecondary
                                         )
                                     }
-                                } else {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFF4F46E5),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable(onClick = onOpenAccount)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Login,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "Sign In to Manage Password",
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color.White
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
+                    }
+                }
 
-                        HorizontalDivider(color = palette.divider)
-
-                        // 3. Music Language Selector Accordion
+                // GROUP 2: PREFERENCES (includes Music Language, Music Source, Theme)
+                item(key = "group_preferences") {
+                    StaggeredSettingsEnter(
+                        delayMillis = 90,
+                        durationMillis = 280,
+                        slideY = 14.dp,
+                        initialScale = 1f,
+                        easing = EASE_SETTINGS_ENTER
+                    ) {
+                    SettingsSectionContainer(title = "PREFERENCES", palette = palette) {
+                        // 1. Music Language Selector Accordion
                         val langChevronRotation by animateFloatAsState(
                             targetValue = if (isMusicLanguageExpanded) 180f else 0f,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1065,21 +1077,10 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
-                    }
-                }
 
-                // GROUP 2: PREFERENCES (calcmax-settings-stagger-2: 90ms delay)
-                item(key = "group_preferences") {
-                    StaggeredSettingsEnter(
-                        delayMillis = 90,
-                        durationMillis = 280,
-                        slideY = 14.dp,
-                        initialScale = 1f,
-                        easing = EASE_SETTINGS_ENTER
-                    ) {
-                    SettingsSectionContainer(title = "PREFERENCES", palette = palette) {
-                        // 1. Music Source Switcher
+                        HorizontalDivider(color = palette.divider)
+
+                        // 2. Music Source Switcher
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1693,11 +1694,12 @@ private fun StaggeredSettingsEnter(
 ) {
     val context = LocalContext.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
-    val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    var hasAnimated by rememberSaveable { mutableStateOf(false) }
+    val progress = remember { Animatable(if (reducedMotion || hasAnimated) 1f else 0f) }
     val slidePx = with(LocalDensity.current) { slideY.toPx() }
 
     LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
+        if (reducedMotion || hasAnimated) {
             progress.snapTo(1f)
             return@LaunchedEffect
         }
@@ -1708,6 +1710,7 @@ private fun StaggeredSettingsEnter(
             targetValue = 1f,
             animationSpec = tween(durationMillis = durationMillis, easing = easing)
         )
+        hasAnimated = true
     }
 
     val p = progress.value
@@ -1717,10 +1720,12 @@ private fun StaggeredSettingsEnter(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = p
-                translationY = slidePx * (1f - p)
-                scaleX = scale
-                scaleY = scale
+                if (p < 1f) {
+                    alpha = p
+                    translationY = slidePx * (1f - p)
+                    scaleX = scale
+                    scaleY = scale
+                }
             }
     ) {
         content()

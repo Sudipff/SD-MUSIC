@@ -1037,16 +1037,24 @@ class MusicPlayerController(
             ?: "SD MUSIC"
         val resolvedArtwork = details?.thumbnail?.takeIf { it.isNotBlank() }
             ?: track.thumbnail
+        val resolvedDurationSec = details?.durationSeconds
+            ?: _state.value.streamData?.durationSeconds
+            ?: _progressState.value.durationSec.toInt().takeIf { it > 0 }
 
         return MediaMetadata.Builder()
             .setTitle(resolvedTitle)
             .setDisplayTitle(resolvedTitle)
             .setArtist(resolvedArtist)
+            .setAlbumArtist(resolvedArtist)
             .setSubtitle(resolvedArtist)
             .setAlbumTitle(resolvedAlbum)
             .setIsPlayable(true)
+            .setIsBrowsable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .apply {
+                if (resolvedDurationSec != null && resolvedDurationSec > 0) {
+                    setDurationMs(resolvedDurationSec * 1000L)
+                }
                 if (resolvedArtwork.isNotBlank()) {
                     runCatching { Uri.parse(resolvedArtwork) }.getOrNull()?.let { setArtworkUri(it) }
                 }
@@ -1071,6 +1079,7 @@ class MusicPlayerController(
             .setMediaMetadata(enrichedMetadata)
             .build()
         runCatching { player.replaceMediaItem(currentIdx, updatedItem) }
+        SdMusicPlaybackService.refreshNotification()
     }
 
     private fun startBufferingWatchdog(
@@ -1178,6 +1187,7 @@ class MusicPlayerController(
             _state.update { it.copy(isPlaying = false, isBuffering = false) }
             stopPositionTicker()
             syncPlaybackStateFromController()
+            SdMusicPlaybackService.refreshNotification()
             return
         }
 
@@ -1195,6 +1205,7 @@ class MusicPlayerController(
                 }
                 startPositionTicker()
                 syncPlaybackStateFromController()
+                SdMusicPlaybackService.refreshNotification()
             }
             playbackState == Player.STATE_BUFFERING -> {
                 player.playWhenReady = true
@@ -1208,6 +1219,7 @@ class MusicPlayerController(
                 }
                 startPositionTicker()
                 syncPlaybackStateFromController()
+                SdMusicPlaybackService.refreshNotification()
             }
             playbackState == Player.STATE_ENDED -> {
                 lastSeekTargetSec = 0.0
@@ -1226,6 +1238,7 @@ class MusicPlayerController(
                 }
                 startPositionTicker()
                 syncPlaybackStateFromController()
+                SdMusicPlaybackService.refreshNotification()
             }
             else -> {
                 retryCurrentTrack()
@@ -1392,7 +1405,11 @@ class MusicPlayerController(
         val st = _state.value
         if (st.repeatMode == RepeatMode.ONE) {
             seekTo(0.0)
-            mediaController?.play()
+            currentPlayer()?.apply {
+                playWhenReady = true
+                play()
+            }
+            SdMusicPlaybackService.refreshNotification()
             return
         }
         playNextTrack(fromAutoEnd = true)
@@ -1421,7 +1438,7 @@ class MusicPlayerController(
         val q = st.queue
         if (q.isEmpty()) return
 
-        val currentPosMs = mediaController?.currentPosition ?: 0L
+        val currentPosMs = currentPlayer()?.currentPosition ?: 0L
         if (currentPosMs > 3000L || _progressState.value.currentTimeSec > 3.0) {
             seekTo(0.0)
             return
@@ -1492,7 +1509,12 @@ class MusicPlayerController(
                 repeatMode = it.repeatMode
             )
         }
-        mediaController?.takeIf { it.isConnected }?.let {
+        currentPlayer()?.let {
+            it.playWhenReady = false
+            it.stop()
+            it.clearMediaItems()
+        }
+        mediaController?.takeIf { it.isConnected && it !== currentPlayer() }?.let {
             it.playWhenReady = false
             it.stop()
             it.clearMediaItems()

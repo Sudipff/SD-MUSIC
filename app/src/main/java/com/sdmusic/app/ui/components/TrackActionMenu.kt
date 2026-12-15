@@ -29,55 +29,57 @@ fun TrackOverflowMenuButton(
             contentDescription = "More options for ${item.title}",
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            DropdownMenuItem(
-                text = { Text("Play now") },
-                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
-                onClick = {
-                    expanded = false
-                    onPlayNow()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Play next") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null) },
-                onClick = {
-                    expanded = false
-                    onPlayNext()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Add to queue") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
-                onClick = {
-                    expanded = false
-                    onAddToQueue()
-                }
-            )
-            val artistRef = item.artists.firstOrNull { !it.browseId.isNullOrBlank() }
-            if (artistRef != null && onOpenArtist != null) {
+        if (expanded) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { expanded = false }
+            ) {
                 DropdownMenuItem(
-                    text = { Text("Go to artist") },
-                    leadingIcon = { Icon(Icons.Rounded.Person, null) },
+                    text = { Text("Play now") },
+                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
                     onClick = {
                         expanded = false
-                        onOpenArtist(artistRef.browseId!!, artistRef.name)
+                        onPlayNow()
                     }
                 )
-            }
-            val albumBrowseId = item.album?.browseId
-            if (!albumBrowseId.isNullOrBlank() && onOpenAlbum != null) {
                 DropdownMenuItem(
-                    text = { Text("Go to album") },
-                    leadingIcon = { Icon(Icons.Rounded.Album, null) },
+                    text = { Text("Play next") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null) },
                     onClick = {
                         expanded = false
-                        onOpenAlbum(albumBrowseId, item.album.name)
+                        onPlayNext()
                     }
                 )
+                DropdownMenuItem(
+                    text = { Text("Add to queue") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
+                    onClick = {
+                        expanded = false
+                        onAddToQueue()
+                    }
+                )
+                val artistRef = item.artists.firstOrNull { !it.browseId.isNullOrBlank() }
+                if (artistRef != null && onOpenArtist != null) {
+                    DropdownMenuItem(
+                        text = { Text("Go to artist") },
+                        leadingIcon = { Icon(Icons.Rounded.Person, null) },
+                        onClick = {
+                            expanded = false
+                            onOpenArtist(artistRef.browseId!!, artistRef.name)
+                        }
+                    )
+                }
+                val albumBrowseId = item.album?.browseId
+                if (!albumBrowseId.isNullOrBlank() && onOpenAlbum != null) {
+                    DropdownMenuItem(
+                        text = { Text("Go to album") },
+                        leadingIcon = { Icon(Icons.Rounded.Album, null) },
+                        onClick = {
+                            expanded = false
+                            onOpenAlbum(albumBrowseId, item.album.name)
+                        }
+                    )
+                }
             }
         }
     }

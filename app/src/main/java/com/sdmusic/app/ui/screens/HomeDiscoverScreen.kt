@@ -1,14 +1,7 @@
 package com.sdmusic.app.ui.screens
 
-import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -34,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -303,8 +296,10 @@ fun HomeDiscoverScreen(
             label = "home_search_vs_discover"
         ) { showSearch ->
         if (showSearch) {
+            val searchListState = rememberLazyListState()
             // Virtualized Search Results View
             LazyColumn(
+                state = searchListState,
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
@@ -419,7 +414,6 @@ fun HomeDiscoverScreen(
                             ).distinct().joinToString(" · ")
                         }
 
-                        Box(modifier = Modifier.animateItem(placementSpec = SdMotion.intOffsetSpring())) {
                         GroupedListRowContainer(
                             isFirst = idx == 0,
                             isLast = idx == uiState.searchResults.lastIndex
@@ -478,7 +472,6 @@ fun HomeDiscoverScreen(
                                 }
                             }
                         }
-                        }
                     }
                 }
             }
@@ -491,7 +484,9 @@ fun HomeDiscoverScreen(
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
             ) {
+                val discoverListState = rememberLazyListState()
                 LazyColumn(
+                    state = discoverListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = hPad,
@@ -727,10 +722,9 @@ fun HomeDiscoverScreen(
                                 contentType = { _, _ -> "track_row" }
                             ) { idx, item ->
                                 val isLast = idx == uiState.songMixes.lastIndex
+                                val isCurrent = playerState.activeTrack?.videoId == item.videoId
                                 Box(
-                                    modifier = Modifier
-                                        .animateItem(placementSpec = SdMotion.intOffsetSpring())
-                                        .then(if (isLast) Modifier.padding(bottom = 20.dp) else Modifier)
+                                    modifier = if (isLast) Modifier.padding(bottom = 20.dp) else Modifier
                                 ) {
                                     GroupedListRowContainer(
                                         isFirst = idx == 0,
@@ -738,8 +732,8 @@ fun HomeDiscoverScreen(
                                     ) {
                                         TrackListRow(
                                             item = item,
-                                            isCurrent = playerState.activeTrack?.videoId == item.videoId,
-                                            isPlaying = playerState.isPlaying,
+                                            isCurrent = isCurrent,
+                                            isPlaying = isCurrent && playerState.isPlaying,
                                             onClick = { onItemClick(item, uiState.songMixes) },
                                             onPlayNext = { onPlayNext(item) },
                                             onAddToQueue = { onAddToQueue(item) },
@@ -773,7 +767,6 @@ fun HomeDiscoverScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 modifier = Modifier
                                                     .width(artistColWidth)
-                                                    .springTouchScale(pressedScale = 0.95f)
                                                     .clickable(enabled = !artist.browseId.isNullOrBlank()) {
                                                         artist.browseId?.let { onOpenArtist(it, artist.title) }
                                                     }
@@ -832,7 +825,6 @@ fun HomeDiscoverScreen(
                                         Column(
                                             modifier = Modifier
                                                 .width(shelfCardSize)
-                                                .springTouchScale(pressedScale = 0.96f)
                                                 .clickable { onItemClick(item, shelf.items) }
                                         ) {
                                             ArtworkImage(
@@ -879,10 +871,9 @@ fun HomeDiscoverScreen(
                                 contentType = { _, _ -> "track_row" }
                             ) { idx, item ->
                                 val isLast = idx == batch.items.lastIndex
+                                val isCurrent = playerState.activeTrack?.videoId == item.videoId
                                 Box(
-                                    modifier = Modifier
-                                        .animateItem(placementSpec = SdMotion.intOffsetSpring())
-                                        .then(if (isLast) Modifier.padding(bottom = 20.dp) else Modifier)
+                                    modifier = if (isLast) Modifier.padding(bottom = 20.dp) else Modifier
                                 ) {
                                     GroupedListRowContainer(
                                         isFirst = idx == 0,
@@ -890,8 +881,8 @@ fun HomeDiscoverScreen(
                                     ) {
                                         TrackListRow(
                                             item = item,
-                                            isCurrent = playerState.activeTrack?.videoId == item.videoId,
-                                            isPlaying = playerState.isPlaying,
+                                            isCurrent = isCurrent,
+                                            isPlaying = isCurrent && playerState.isPlaying,
                                             onClick = { onItemClick(item, batch.items) },
                                             onPlayNext = { onPlayNext(item) },
                                             onAddToQueue = { onAddToQueue(item) },
@@ -1039,14 +1030,10 @@ private fun FeaturedSpotlightCard(
                 ArtworkImage(
                     url = spotlight.track.thumbnail,
                     contentDescription = null,
-                    decodeSizePx = 96,
+                    decodeSizePx = 48,
                     modifier = Modifier
                         .matchParentSize()
-                        .alpha(0.22f)
-                        .then(
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(14.dp)
-                            else Modifier
-                        )
+                        .alpha(0.18f)
                 )
             }
 
@@ -1205,27 +1192,22 @@ fun TrackListRow(
         ).distinct().joinToString(" · ")
     }
 
-    val rowBg by animateColorAsState(
-        targetValue = if (isCurrent) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(220),
-        label = "track_row_bg"
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        animationSpec = tween(220),
-        label = "track_row_title"
-    )
+    val rowBg = if (isCurrent) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else {
+        Color.Transparent
+    }
+    val titleColor = if (isCurrent) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .background(rowBg)
-            .springTouchScale(pressedScale = 0.985f)
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1238,11 +1220,7 @@ fun TrackListRow(
                 decodeSizePx = 160,
                 modifier = Modifier.fillMaxSize()
             )
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isCurrent,
-                enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.85f),
-                exit = fadeOut(tween(140))
-            ) {
+            if (isCurrent) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

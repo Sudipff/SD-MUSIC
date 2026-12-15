@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -50,6 +52,7 @@ class SdMusicPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var bitmapExecutor: java.util.concurrent.ExecutorService? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -154,6 +157,7 @@ class SdMusicPlaybackService : MediaSessionService() {
             0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_NOW_PLAYING, true)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -179,6 +183,7 @@ class SdMusicPlaybackService : MediaSessionService() {
                     val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
                         .buildUpon()
                         .add(Player.COMMAND_PLAY_PAUSE)
+                        .add(Player.COMMAND_STOP)
                         .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_TO_NEXT)
                         .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -195,7 +200,25 @@ class SdMusicPlaybackService : MediaSessionService() {
             })
             .build()
 
+        activeService = this
         _activePlayerFlow.value = forwardingPlayer
+    }
+
+    /**
+     * Triggers an immediate MediaNotification UI refresh on the main thread when
+     * track metadata, artwork, or playback state changes.
+     */
+    fun triggerNotificationRefresh() {
+        mainHandler.post {
+            val session = mediaSession ?: return@post
+            val player = session.player
+            if (player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
+                return@post
+            }
+            runCatching {
+                onUpdateNotification(session, player.playWhenReady)
+            }
+        }
     }
 
     private fun ensurePlaybackNotificationChannel() {
@@ -231,6 +254,9 @@ class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeService === this) {
+            activeService = null
+        }
         _activePlayerFlow.value = null
         mediaSession?.run {
             player.release()
@@ -249,36 +275,34 @@ class SdMusicPlaybackService : MediaSessionService() {
     ) : ForwardingPlayer(player) {
 
         override fun getAvailableCommands(): Player.Commands {
-            val hasQueue = delegateProvider()?.hasActiveQueue() == true
             return super.getAvailableCommands().buildUpon().apply {
                 add(COMMAND_PLAY_PAUSE)
+                add(COMMAND_STOP)
                 add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                 add(COMMAND_GET_CURRENT_MEDIA_ITEM)
                 add(COMMAND_GET_METADATA)
-                if (hasQueue) {
-                    add(COMMAND_SEEK_TO_NEXT)
-                    add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    add(COMMAND_SEEK_TO_PREVIOUS)
-                    add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                }
+                add(COMMAND_GET_TIMELINE)
+                add(COMMAND_SEEK_TO_NEXT)
+                add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                add(COMMAND_SEEK_TO_PREVIOUS)
+                add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             }.build()
         }
 
         override fun isCommandAvailable(command: Int): Boolean {
-            if (command == COMMAND_PLAY_PAUSE ||
-                command == COMMAND_GET_CURRENT_MEDIA_ITEM ||
-                command == COMMAND_GET_METADATA
-            ) {
-                return true
+            return when (command) {
+                COMMAND_PLAY_PAUSE,
+                COMMAND_STOP,
+                COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                COMMAND_GET_CURRENT_MEDIA_ITEM,
+                COMMAND_GET_METADATA,
+                COMMAND_GET_TIMELINE,
+                COMMAND_SEEK_TO_NEXT,
+                COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                COMMAND_SEEK_TO_PREVIOUS,
+                COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
+                else -> super.isCommandAvailable(command)
             }
-            if (command == COMMAND_SEEK_TO_NEXT ||
-                command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                command == COMMAND_SEEK_TO_PREVIOUS ||
-                command == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
-            ) {
-                if (delegateProvider()?.hasActiveQueue() == true) return true
-            }
-            return super.isCommandAvailable(command)
         }
 
         override fun hasNextMediaItem(): Boolean {
@@ -326,14 +350,27 @@ class SdMusicPlaybackService : MediaSessionService() {
                 super.play()
             }
         }
+
+        override fun pause() {
+            playWhenReady = false
+            super.pause()
+        }
     }
 
     companion object {
         const val MEDIA_SESSION_ID = "sd_music_media_session"
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
         const val PLAYBACK_NOTIFICATION_ID = 1001
+        const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
+
+        @Volatile
+        private var activeService: SdMusicPlaybackService? = null
 
         private val _activePlayerFlow = MutableStateFlow<Player?>(null)
         val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
+
+        fun refreshNotification() {
+            activeService?.triggerNotificationRefresh()
+        }
     }
 }

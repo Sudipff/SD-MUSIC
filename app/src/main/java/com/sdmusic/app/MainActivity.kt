@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
 import com.sdmusic.app.ui.screens.SdMusicApp
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -44,7 +45,7 @@ class MainActivity : ComponentActivity() {
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         volumeControlStream = AudioManager.STREAM_MUSIC
         requestNotificationsIfNeeded()
-        handleIncomingAuthIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val prefs by musicViewModel.preferences.collectAsStateWithLifecycle()
@@ -78,11 +79,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingAuthIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleIncomingAuthIntent(intent: Intent?) {
-        val data = runCatching { intent?.data }.getOrNull() ?: return
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(SdMusicPlaybackService.EXTRA_OPEN_NOW_PLAYING, false)) {
+            intent.removeExtra(SdMusicPlaybackService.EXTRA_OPEN_NOW_PLAYING)
+            if (musicViewModel.playerState.value.activeTrack != null) {
+                musicViewModel.openNowPlaying()
+            }
+        }
+        val data = runCatching { intent.data }.getOrNull() ?: return
         if (data.scheme == "sdmusic" && data.host == "auth") {
             musicViewModel.handleAuthCallbackUri(data)
         }

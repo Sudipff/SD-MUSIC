@@ -765,11 +765,11 @@ private fun LyricsPanelContent(
     onRetryLyrics: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    val progress by progressStateFlow.collectAsStateWithLifecycle()
+    val progressState = progressStateFlow.collectAsStateWithLifecycle()
     val activeLyricIndex by remember(lyricsData) {
         derivedStateOf {
             if (lyricsData == null || !lyricsData.synced || lyricsData.lines.isEmpty()) -1
-            else findActiveLyricIndexBinary(lyricsData.lines, progress.currentTimeSec)
+            else findActiveLyricIndexBinary(lyricsData.lines, progressState.value.currentTimeSec)
         }
     }
 
@@ -814,29 +814,16 @@ private fun LyricsPanelContent(
                     contentType = { _, _ -> "lyric_line" }
                 ) { idx, line ->
                     val isActive = idx == activeLyricIndex
-                    val rowBg by animateColorAsState(
-                        targetValue = if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = tween(220, easing = SdMotion.StandardEasing),
-                        label = "lyric_row_bg"
-                    )
-                    val lineColor by animateColorAsState(
-                        targetValue = if (isActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = tween(200, easing = SdMotion.StandardEasing),
-                        label = "lyric_line_color"
-                    )
-                    val lineScale by animateFloatAsState(
-                        targetValue = if (isActive) 1.03f else 1f,
-                        animationSpec = SdMotion.spatialSpring(),
-                        label = "lyric_line_scale"
-                    )
+                    val rowBg = if (isActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    } else {
+                        Color.Transparent
+                    }
+                    val lineColor = if (isActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -858,12 +845,7 @@ private fun LyricsPanelContent(
                             text = line.text,
                             style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                             fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                            color = lineColor,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = lineScale
-                                scaleY = lineScale
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                            }
+                            color = lineColor
                         )
                     }
                 }
