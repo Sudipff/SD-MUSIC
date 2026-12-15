@@ -16,6 +16,11 @@ import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.session.MediaController
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
@@ -24,7 +29,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
 
 @Immutable
 sealed interface MusicScreen {
@@ -107,8 +115,19 @@ class MusicViewModel(
     val preferences: StateFlow<MusicUserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, MusicUserPreferences())
 
-    val playerState: StateFlow<MusicPlayerUiState> = playerController.state
-    val progressState: StateFlow<PlaybackProgressState> = playerController.progressState
+    private val _playerState = MutableStateFlow(playerController.state.value)
+    val playerState: StateFlow<MusicPlayerUiState> = _playerState.asStateFlow()
+
+    private val _progressState = MutableStateFlow(playerController.progressState.value)
+    val progressState: StateFlow<PlaybackProgressState> = _progressState.asStateFlow()
+
+    private val _isPlayingState = MutableStateFlow(playerController.state.value.isPlaying)
+    val isPlayingState: StateFlow<Boolean> = _isPlayingState.asStateFlow()
+
+    private val _isBufferingState = MutableStateFlow(
+        playerController.state.value.isBuffering || playerController.state.value.streamLoading
+    )
+    val isBufferingState: StateFlow<Boolean> = _isBufferingState.asStateFlow()
 
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
@@ -126,11 +145,153 @@ class MusicViewModel(
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
     private var noticeJob: Job? = null
+    private var vmProgressJob: Job? = null
+    private var attachedMediaController: MediaController? = null
     private var lastLoadedFeedKey: String = ""
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
 
+    private val media3PlayerListener = object : Player.Listener {
+        private fun isForActiveTrack(player: Player): Boolean {
+            val activeId = _playerState.value.activeTrack?.videoId ?: return false
+            val mediaId = player.currentMediaItem?.mediaId ?: return true
+            return mediaId == activeId
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (!isForActiveTrack(player)) return
+            if (events.containsAny(
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_IS_LOADING_CHANGED,
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION
+                )
+            ) {
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                if (_playerState.value.streamLoading && !isPlaying) return
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                if (playbackState == Player.STATE_ENDED) {
+                    if (_playerState.value.streamLoading || player.mediaItemCount == 0) return
+                    playerController.clearPendingSeekTarget()
+                    _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
+                    stopVmProgressPolling()
+                    return
+                }
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onIsLoadingChanged(isLoading: Boolean) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player)) return
+                syncFromMedia3Player(player)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player) || _playerState.value.streamLoading) return
+                stopVmProgressPolling()
+                _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
+                _isPlayingState.value = false
+                _isBufferingState.value = false
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            attachedMediaController?.takeIf { it.isConnected }?.let { player ->
+                if (!isForActiveTrack(player) || _playerState.value.streamLoading) return
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                    playerController.clearPendingSeekTarget()
+                }
+                val posSec = max(0L, newPosition.positionMs) / 1000.0
+                _progressState.update { it.copy(currentTimeSec = posSec) }
+                syncFromMedia3Player(player)
+            }
+        }
+    }
+
     init {
+        viewModelScope.launch(vmErrorHandler) {
+            playerController.state.collect { controllerState ->
+                val controller = attachedMediaController?.takeIf { it.isConnected }
+                val mergedState = if (controller != null && controllerState.activeTrack != null) {
+                    mergeLiveMedia3State(controllerState, controller)
+                } else {
+                    controllerState
+                }
+                _playerState.value = mergedState
+                _isPlayingState.value = mergedState.isPlaying
+                _isBufferingState.value = mergedState.isBuffering || mergedState.streamLoading
+                if (controller != null && mergedState.activeTrack != null) {
+                    syncProgressAndPollingFromMedia3(controller, mergedState)
+                } else if (mergedState.activeTrack == null) {
+                    stopVmProgressPolling()
+                }
+            }
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            playerController.progressState.collect { controllerProgress ->
+                _progressState.value = controllerProgress
+            }
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            playerController.mediaControllerFlow.collect { controller ->
+                attachedMediaController?.removeListener(media3PlayerListener)
+                attachedMediaController = controller
+                if (controller != null && controller.isConnected) {
+                    controller.addListener(media3PlayerListener)
+                    syncFromMedia3Player(controller)
+                } else {
+                    stopVmProgressPolling()
+                }
+            }
+        }
+
         viewModelScope.launch(vmErrorHandler) {
             try {
                 val saved = authClient.loadSavedSession()
@@ -173,7 +334,6 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             preferences.collect { prefs ->
-                playerController.updatePreferredAudioQuality(prefs.preferredAudioQuality)
                 val nextKey = "${prefs.searchSource.apiValue}|${_uiState.value.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
                 if (nextKey != lastLoadedFeedKey) {
                     loadInitialDiscovery(bypassCache = false)
@@ -188,6 +348,135 @@ class MusicViewModel(
                 }
             }
         }
+    }
+
+    fun syncPlaybackFromMedia3() {
+        playerController.syncPlaybackStateFromController()
+        attachedMediaController?.takeIf { it.isConnected }?.let { syncFromMedia3Player(it) }
+    }
+
+    private fun mergeLiveMedia3State(
+        base: MusicPlayerUiState,
+        player: Player
+    ): MusicPlayerUiState {
+        val activeId = base.activeTrack?.videoId ?: return base
+        val mediaId = player.currentMediaItem?.mediaId
+        if (mediaId != null && mediaId != activeId) return base
+
+        val playbackState = player.playbackState
+        val actualPlaying = player.isPlaying
+        val playWhenReady = player.playWhenReady
+
+        val resolvedBuffering = when {
+            base.streamLoading -> true
+            actualPlaying -> false
+            playbackState == Player.STATE_BUFFERING -> playWhenReady
+            else -> false
+        }
+        val resolvedStreamLoading = if (actualPlaying || playbackState == Player.STATE_READY) {
+            false
+        } else {
+            base.streamLoading
+        }
+        val resolvedPlayableReady = actualPlaying ||
+            playbackState == Player.STATE_READY ||
+            (base.isPlayableReady && playbackState == Player.STATE_BUFFERING)
+        val resolvedError = if (actualPlaying || playbackState == Player.STATE_READY) null else base.playbackError
+
+        return if (
+            base.isPlaying == actualPlaying &&
+            base.isBuffering == resolvedBuffering &&
+            base.streamLoading == resolvedStreamLoading &&
+            base.isPlayableReady == resolvedPlayableReady &&
+            base.playbackError == resolvedError
+        ) {
+            base
+        } else {
+            base.copy(
+                isPlaying = actualPlaying,
+                isBuffering = resolvedBuffering,
+                streamLoading = resolvedStreamLoading,
+                isPlayableReady = resolvedPlayableReady,
+                playbackError = resolvedError
+            )
+        }
+    }
+
+    private fun syncFromMedia3Player(player: Player) {
+        val current = _playerState.value
+        val activeId = current.activeTrack?.videoId ?: return
+        val mediaId = player.currentMediaItem?.mediaId
+        if (mediaId != null && mediaId != activeId) return
+
+        val updated = mergeLiveMedia3State(current, player)
+        if (updated != current) {
+            _playerState.value = updated
+        }
+        _isPlayingState.value = updated.isPlaying
+        _isBufferingState.value = updated.isBuffering || updated.streamLoading
+        syncProgressAndPollingFromMedia3(player, updated)
+    }
+
+    private fun syncProgressAndPollingFromMedia3(
+        player: Player,
+        resolvedState: MusicPlayerUiState
+    ) {
+        val playbackState = player.playbackState
+        val actualPlaying = player.isPlaying
+        val playWhenReady = player.playWhenReady
+
+        if (!resolvedState.streamLoading && (playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)) {
+            val rawPosSec = max(0L, player.currentPosition) / 1000.0
+            val posSec = playerController.resolveEffectivePositionSec(rawPosSec)
+            val durMs = player.duration
+            val prev = _progressState.value
+            val durSec = if (durMs > 0L) max(durMs / 1000.0, prev.durationSec) else prev.durationSec
+            val bufPct = (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
+            if (
+                abs(posSec - prev.currentTimeSec) >= 0.08 ||
+                abs(durSec - prev.durationSec) >= 0.25 ||
+                abs(bufPct - prev.bufferedPercent) >= 0.01f
+            ) {
+                _progressState.value = PlaybackProgressState(
+                    currentTimeSec = posSec,
+                    durationSec = max(durSec, 0.0),
+                    bufferedPercent = bufPct
+                )
+            }
+        }
+
+        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) {
+            startVmProgressPolling()
+        } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || !playWhenReady) {
+            stopVmProgressPolling()
+        }
+    }
+
+    private fun startVmProgressPolling() {
+        if (vmProgressJob?.isActive == true) return
+        vmProgressJob = viewModelScope.launch(vmErrorHandler) {
+            while (isActive) {
+                val controller = attachedMediaController?.takeIf { it.isConnected }
+                if (controller != null) {
+                    syncFromMedia3Player(controller)
+                } else {
+                    break
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    private fun stopVmProgressPolling() {
+        vmProgressJob?.cancel()
+        vmProgressJob = null
+    }
+
+    override fun onCleared() {
+        stopVmProgressPolling()
+        attachedMediaController?.removeListener(media3PlayerListener)
+        attachedMediaController = null
+        super.onCleared()
     }
 
     // -------------------------------------------------------------------------
@@ -586,19 +875,6 @@ class MusicViewModel(
                 throw e
             } catch (_: Exception) {
                 showErrorNotice("Could not reset language preferences.")
-            }
-        }
-    }
-
-    fun setPreferredAudioQuality(kbps: Int) {
-        viewModelScope.launch(vmErrorHandler) {
-            try {
-                preferencesRepository.setPreferredAudioQuality(kbps)
-                showNotice("Audio quality set to $kbps kbps")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                showErrorNotice("Could not save audio quality setting.")
             }
         }
     }

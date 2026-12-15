@@ -23,8 +23,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -55,10 +55,10 @@ private data class NavTransitionState(
 fun SdMusicApp(viewModel: MusicViewModel) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val uiState by viewModel.uiState.collectAsState()
-    val playerState by viewModel.playerState.collectAsState()
-    val prefs by viewModel.preferences.collectAsState()
-    val authState by viewModel.authState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
 
     val canNavigateBack = uiState.navStack.size > 1 ||
@@ -207,7 +207,6 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                             onSetVolume = viewModel.playerController::setVolume,
                             onVolumeChangeFinished = viewModel.playerController::onVolumeChangeFinished,
                             onToggleMute = viewModel.playerController::toggleMute,
-                            onSelectStreamIdx = viewModel.playerController::selectStreamIndex,
                             onRetry = viewModel.playerController::retryCurrentTrack,
                             onDismissError = viewModel.playerController::clearPlaybackError,
                             onRetryLyrics = viewModel.playerController::retryLyrics,
@@ -286,7 +285,6 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                             onSelectSearchSource = viewModel::setSearchSource,
                             onToggleLanguage = viewModel::toggleLanguage,
                             onResetLanguages = viewModel::resetLanguages,
-                            onSelectAudioQuality = viewModel::setPreferredAudioQuality,
                             onSelectThemeMode = viewModel::setThemeMode,
                             onNotify = viewModel::showNotice,
                             onRefreshFeed = {

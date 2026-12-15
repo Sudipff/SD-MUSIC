@@ -124,11 +124,9 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.data.auth.AuthUiState
-import com.sdmusic.app.data.model.AUDIO_QUALITY_KBPS_OPTIONS
 import com.sdmusic.app.data.model.AppThemeMode
 import com.sdmusic.app.data.model.MUSIC_LANGUAGE_OPTIONS
 import com.sdmusic.app.data.model.MusicSearchSource
-import com.sdmusic.app.data.model.formatAudioQualityLabel
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
@@ -222,7 +220,6 @@ fun SettingsScreen(
     onSelectSearchSource: (MusicSearchSource) -> Unit,
     onToggleLanguage: (String) -> Unit,
     onResetLanguages: () -> Unit,
-    onSelectAudioQuality: (Int) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onNotify: (String) -> Unit,
     onRefreshFeed: () -> Unit,
@@ -252,7 +249,6 @@ fun SettingsScreen(
 
     var expandedAccount by remember { mutableStateOf<ExpandedAccountSection?>(null) }
     var isMusicLanguageExpanded by remember { mutableStateOf(false) }
-    var audioQualityMenuExpanded by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
     var editName by remember(displayName) { mutableStateOf(displayName) }
@@ -1163,91 +1159,7 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = palette.divider)
 
-                        // 2. Audio Quality Selector
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                GradientIconBadge(
-                                    icon = Icons.Rounded.Tune,
-                                    colors = listOf(Color(0xFF6366F1), Color(0xFF9333EA))
-                                )
-                                Text(
-                                    text = "Audio Quality",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Box {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = palette.controlBg,
-                                    border = BorderStroke(1.dp, palette.controlBorder),
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { audioQualityMenuExpanded = true }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = formatAudioQualityLabel(prefs.preferredAudioQuality),
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.textPrimary
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = null,
-                                            tint = palette.textMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = audioQualityMenuExpanded,
-                                    onDismissRequest = { audioQualityMenuExpanded = false }
-                                ) {
-                                    AUDIO_QUALITY_KBPS_OPTIONS.forEach { kbps ->
-                                        val label = formatAudioQualityLabel(kbps)
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = label,
-                                                    fontWeight = if (prefs.preferredAudioQuality == kbps) {
-                                                        FontWeight.Bold
-                                                    } else {
-                                                        FontWeight.Medium
-                                                    }
-                                                )
-                                            },
-                                            onClick = {
-                                                audioQualityMenuExpanded = false
-                                                onSelectAudioQuality(kbps)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = palette.divider)
-
-                        // 3. Theme Toggle
+                        // 2. Theme Toggle
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

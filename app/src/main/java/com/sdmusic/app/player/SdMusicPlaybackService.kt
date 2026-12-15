@@ -1,10 +1,10 @@
 package com.sdmusic.app.player
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -16,6 +16,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -62,6 +63,11 @@ class SdMusicPlaybackService : MediaSessionService() {
             .build()
         notificationProvider.setSmallIcon(R.drawable.ic_stat_sd_music)
         setMediaNotificationProvider(notificationProvider)
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                // Gracefully avoid crashing if OS restricts background FGS launch
+            }
+        })
 
         val baseClient = (applicationContext as? SdMusicApplication)?.sharedHttpClient
         val defaultUserAgent =
@@ -100,14 +106,25 @@ class SdMusicPlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 45_000,
+                /* maxBufferMs = */ 60_000,
                 /* bufferForPlaybackMs = */ 1_200,
                 /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
-            .setTargetBufferBytes(8 * 1024 * 1024)
+            .setTargetBufferBytes(C.LENGTH_UNSET)
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(/* backBufferDurationMs = */ 10_000, /* retainBackBufferFromKeyframe = */ false)
             .build()
+
+        // Explicitly disable any audio bitrate cap so ExoPlayer streams full 320 kbps source quality
+        val trackSelector = DefaultTrackSelector(this).apply {
+            setParameters(
+                buildUponParameters()
+                    .setMaxAudioBitrate(Int.MAX_VALUE)
+                    .setMaxAudioChannelCount(Int.MAX_VALUE)
+                    .setForceHighestSupportedBitrate(true)
+                    .setExceedAudioConstraintsIfNecessary(true)
+            )
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -118,6 +135,7 @@ class SdMusicPlaybackService : MediaSessionService() {
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 1))
 
         val exoPlayer = ExoPlayer.Builder(this)
+            .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
@@ -149,6 +167,7 @@ class SdMusicPlaybackService : MediaSessionService() {
         )
 
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
+            .setId(MEDIA_SESSION_ID)
             .setSessionActivity(sessionActivityIntent)
             .setBitmapLoader(bitmapLoader)
             .setCallback(object : MediaSession.Callback {
@@ -164,6 +183,9 @@ class SdMusicPlaybackService : MediaSessionService() {
                         .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                        .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                        .add(Player.COMMAND_GET_METADATA)
+                        .add(Player.COMMAND_GET_TIMELINE)
                         .build()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailablePlayerCommands(playerCommands)
@@ -184,6 +206,7 @@ class SdMusicPlaybackService : MediaSessionService() {
             ).apply {
                 description = getString(R.string.playback_notification_channel_description)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             manager.createNotificationChannel(channel)
         }
@@ -195,7 +218,11 @@ class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (player == null ||
+            !player.playWhenReady ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_ENDED
+        ) {
             stopSelf()
         }
     }
@@ -243,6 +270,9 @@ class SdMusicPlaybackService : MediaSessionService() {
             val hasQueue = delegateProvider()?.hasActiveQueue() == true
             return super.getAvailableCommands().buildUpon().apply {
                 add(COMMAND_PLAY_PAUSE)
+                add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                add(COMMAND_GET_CURRENT_MEDIA_ITEM)
+                add(COMMAND_GET_METADATA)
                 if (hasQueue) {
                     add(COMMAND_SEEK_TO_NEXT)
                     add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -253,7 +283,12 @@ class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun isCommandAvailable(command: Int): Boolean {
-            if (command == COMMAND_PLAY_PAUSE) return true
+            if (command == COMMAND_PLAY_PAUSE ||
+                command == COMMAND_GET_CURRENT_MEDIA_ITEM ||
+                command == COMMAND_GET_METADATA
+            ) {
+                return true
+            }
             if (command == COMMAND_SEEK_TO_NEXT ||
                 command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
                 command == COMMAND_SEEK_TO_PREVIOUS ||
@@ -312,6 +347,7 @@ class SdMusicPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val MEDIA_SESSION_ID = "sd_music_media_session"
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
         const val PLAYBACK_NOTIFICATION_ID = 1001
     }

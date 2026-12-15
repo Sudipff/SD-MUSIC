@@ -13,9 +13,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
 import com.sdmusic.app.ui.screens.SdMusicApp
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingAuthIntent(intent)
 
         setContent {
-            val prefs by musicViewModel.preferences.collectAsState()
+            val prefs by musicViewModel.preferences.collectAsStateWithLifecycle()
             SdMusicTheme(themeMode = prefs.themeMode) {
                 SdMusicApp(viewModel = musicViewModel)
             }
@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         musicViewModel.playerController.syncDeviceVolume(force = true)
+        musicViewModel.syncPlaybackFromMedia3()
     }
 
     @SuppressLint("RestrictedApi")

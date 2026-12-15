@@ -2526,16 +2526,9 @@ class MusicApiClient(
             allStreams.addAll(audiusStreams)
         }
 
-        val sortedStreams = allStreams.distinctBy { it.url }.let { unique ->
-            if (ytDirect.streams.isNotEmpty() && saavnStreams.isNotEmpty()) {
-                // Keep verified primary source streams ordered ahead of secondary fallback source
-                val primarySource = ytDirect.streams.first().source
-                val (primary, secondary) = unique.partition { it.source == primarySource }
-                primary.sortedByDescending { it.bitrate } + secondary.sortedByDescending { it.bitrate }
-            } else {
-                unique.sortedByDescending { it.bitrate }
-            }
-        }
+        val sortedStreams = allStreams
+            .distinctBy { it.url }
+            .sortedByDescending { it.bitrate }
 
         // If every upstream resolution attempt failed with a network/timeout/server error,
         // propagate it so the player surfaces a clear Retry error instead of "Stream unavailable".

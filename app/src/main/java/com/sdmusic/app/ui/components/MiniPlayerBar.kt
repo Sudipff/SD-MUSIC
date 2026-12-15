@@ -24,9 +24,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -218,7 +218,7 @@ private fun MiniPlayerProgressBar(
     progressStateFlow: StateFlow<PlaybackProgressState>,
     isPlaying: Boolean
 ) {
-    val progress by progressStateFlow.collectAsState()
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
     val raw = progress.progressPercent.coerceIn(0f, 1f)
     val smoothProgress by animateFloatAsState(
         targetValue = raw,

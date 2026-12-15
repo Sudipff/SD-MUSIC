@@ -594,7 +594,7 @@ fun HomeDiscoverScreen(
                                         contextLabel = if (playerState.activeTrack != null) "Now Playing" else "Spotlight Track",
                                         activeVideoId = playerState.activeTrack?.videoId,
                                         isPlaying = playerState.isPlaying,
-                                        streamQualityLabel = playerState.activeStreamQualityLabel,
+                                        streamQualityLabel = null,
                                         onPlayTrack = onItemClick,
                                         onQueueTrack = onAddToQueue,
                                         onOpenArtist = onOpenArtist,

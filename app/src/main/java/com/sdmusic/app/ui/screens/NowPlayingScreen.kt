@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +86,6 @@ fun NowPlayingScreen(
     onSetVolume: (Float) -> Unit,
     onVolumeChangeFinished: () -> Unit = {},
     onToggleMute: () -> Unit,
-    onSelectStreamIdx: (Int) -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit = {},
     onRetryLyrics: () -> Unit = {},
@@ -100,7 +100,6 @@ fun NowPlayingScreen(
     val context = LocalContext.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
     var openSheetTab by remember { mutableStateOf<NowPlayingSheetTab?>(null) }
-    var showQualityMenu by remember { mutableStateOf(false) }
 
     val heroArtScale by animateFloatAsState(
         targetValue = if (playerState.isPlaying || reducedMotion) 1f else 0.93f,
@@ -140,7 +139,7 @@ fun NowPlayingScreen(
                     .padding(horizontal = hPad, vertical = vPad),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top Header Row: Back + Title + Live Audio Quality Selector
+                // Top Header Row: Back + Title
                 Row(
                     modifier = Modifier
                         .widthIn(max = if (isLandscapeWide) 920.dp else 560.dp)
@@ -164,49 +163,7 @@ fun NowPlayingScreen(
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
 
-                    val streams = playerState.streamData?.streams.orEmpty()
-                    if (streams.size > 1) {
-                        Box {
-                            OutlinedButton(
-                                onClick = { showQualityMenu = true },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 40.dp)
-                            ) {
-                                Text(
-                                    text = playerState.activeStreamQualityLabel ?: "Auto",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showQualityMenu,
-                                onDismissRequest = { showQualityMenu = false }
-                            ) {
-                                streams.forEachIndexed { idx, opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (opt.bitrate > 0) formatBitrateLabel(opt.bitrate) else opt.audioQuality,
-                                                fontWeight = if (idx == playerState.selectedStreamIdx) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        trailingIcon = if (idx == playerState.selectedStreamIdx) {
-                                            { Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary) }
-                                        } else null,
-                                        onClick = {
-                                            showQualityMenu = false
-                                            onSelectStreamIdx(idx)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.size(48.dp))
-                    }
+                    Spacer(Modifier.size(48.dp))
                 }
 
                 if (isLandscapeWide) {
@@ -477,7 +434,7 @@ fun NowPlayingScreen(
                                     contextLabel = "Now Playing · Track Info",
                                     activeVideoId = track.videoId,
                                     isPlaying = playerState.isPlaying,
-                                    streamQualityLabel = playerState.activeStreamQualityLabel,
+                                    streamQualityLabel = null,
                                     onPlayTrack = { item, list ->
                                         openSheetTab = null
                                         onPlayMetadataTrack(item, list)
@@ -650,7 +607,7 @@ private fun NowPlayingSeekSection(
     streamLoading: Boolean,
     onSeek: (Double) -> Unit
 ) {
-    val progress by progressStateFlow.collectAsState()
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
     var isScrubbing by remember(trackId) { mutableStateOf(false) }
     var scrubPositionSec by remember(trackId) { mutableDoubleStateOf(0.0) }
     var pendingSeekSec by remember(trackId) { mutableStateOf<Double?>(null) }
@@ -771,7 +728,7 @@ private fun LyricsPanelContent(
     onRetryLyrics: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    val progress by progressStateFlow.collectAsState()
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
     val activeLyricIndex by remember(lyricsData) {
         derivedStateOf {
             if (lyricsData == null || !lyricsData.synced || lyricsData.lines.isEmpty()) -1
