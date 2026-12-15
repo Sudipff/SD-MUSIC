@@ -18,6 +18,10 @@ val googleOAuthClientIdProp: String = (project.findProperty("SD_MUSIC_GOOGLE_CLI
     ?: System.getenv("SD_MUSIC_GOOGLE_CLIENT_ID")
     ?: "288399127410-dpbakdbfjuur4j8q2m54d9f5lc3sq6ge.apps.googleusercontent.com"
 
+val musicApiBaseUrlProp: String = ((project.findProperty("SD_MUSIC_API_BASE_URL") as String?)
+    ?: System.getenv("SD_MUSIC_API_BASE_URL")
+    ?: "https://sd-music.sudipdebnathgff1.workers.dev").trimEnd('/')
+
 val ciVersionCode: Int = ((project.findProperty("ANDROID_VERSION_CODE") as String?)
     ?: System.getenv("ANDROID_VERSION_CODE"))
     ?.toIntOrNull()
@@ -57,6 +61,7 @@ android {
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrlProp\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKeyProp\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientIdProp\"")
+        buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrlProp\"")
 
         vectorDrawables {
             useSupportLibrary = true

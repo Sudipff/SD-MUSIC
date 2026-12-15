@@ -1,5 +1,6 @@
 package com.sdmusic.app.data.network
 
+import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.data.model.*
@@ -40,7 +41,8 @@ class MusicApiClient(
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
-        .build()
+        .build(),
+    private val apiBaseUrl: String = BuildConfig.MUSIC_API_BASE_URL.trimEnd('/')
 ) {
     companion object {
         private const val YTM_BASE = "https://music.youtube.com/youtubei/v1"
@@ -74,7 +76,8 @@ class MusicApiClient(
             ".jiosaavn.com",
             "jiosaavn.com",
             ".audius.co",
-            "audius.co"
+            "audius.co",
+            ".workers.dev"
         )
 
         private val YTM_FILTER_PARAMS = mapOf(
@@ -437,6 +440,48 @@ class MusicApiClient(
         } catch (e: IOException) {
             throw AppException.NetworkException(cause = e)
         }
+    }
+
+    private suspend fun fetchWorkerJson(pathAndQuery: String): JSONObject? {
+        if (apiBaseUrl.isBlank()) return null
+        return try {
+            executeGetJson(
+                url = "$apiBaseUrl$pathAndQuery",
+                headers = mapOf("User-Agent" to LRCLIB_USER_AGENT)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseWorkerTrackItems(
+        array: JSONArray?,
+        defaultType: MusicItemType
+    ): List<MusicSearchItem> {
+        val out = mutableListOf<MusicSearchItem>()
+        for (obj in jsonArrayToObjectList(array)) {
+            val vid = obj.optString("videoId", "").trim().takeIf(::isValidVideoId) ?: continue
+            val title = obj.optString("title", "").trim().ifEmpty { "Unknown" }
+            val artist = obj.optString("artist", "").trim().ifEmpty { "Unknown Artist" }
+            val duration = obj.optString("duration", "").trim().takeIf { it.isNotEmpty() }
+            val thumbnail = obj.optString("thumbnail", "").trim()
+                .ifEmpty { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
+            out.add(
+                MusicSearchItem(
+                    type = defaultType,
+                    videoId = vid,
+                    title = title,
+                    subtitle = artist,
+                    artists = listOf(MusicArtistRef(name = artist)),
+                    duration = duration,
+                    durationSeconds = parseDurationToSeconds(duration),
+                    thumbnail = thumbnail
+                )
+            )
+        }
+        return out
     }
 
     private suspend fun postYtmInnertube(endpoint: String, body: JSONObject): JSONObject {
@@ -847,6 +892,25 @@ class MusicApiClient(
             ytmSearchCache.get(cacheKey)?.let { return it.copy(query = cleanQuery) }
         }
 
+        if (cleanFilter.isEmpty() || cleanFilter == "songs" || cleanFilter == "videos") {
+            val filterQuery = if (cleanFilter.isNotEmpty()) "&filter=${encodeUrl(cleanFilter)}" else ""
+            val workerJson = fetchWorkerJson("/api/search?q=${encodeUrl(cleanQuery)}$filterQuery")
+            val workerItems = parseWorkerTrackItems(
+                workerJson?.optJSONArray("results"),
+                if (cleanFilter == "videos") MusicItemType.VIDEO else MusicItemType.SONG
+            )
+            if (workerItems.isNotEmpty()) {
+                val workerResponse = MusicSearchResponse(
+                    query = cleanQuery,
+                    filter = cleanFilter.ifEmpty { "all" },
+                    source = MusicSearchSource.YTMUSIC,
+                    results = workerItems.take(40)
+                )
+                ytmSearchCache.put(cacheKey, workerResponse)
+                return workerResponse
+            }
+        }
+
         val payload = JSONObject().apply {
             put("query", cleanQuery)
             YTM_FILTER_PARAMS[cleanFilter]?.let { put("params", it) }
@@ -965,6 +1029,24 @@ class MusicApiClient(
 
         if (!bypassCache) {
             ytSearchCache.get(cacheKey)?.let { return it.copy(query = cleanQuery) }
+        }
+
+        if (cleanFilter.isEmpty() || cleanFilter == "videos") {
+            val workerJson = fetchWorkerJson("/api/yt_search?q=${encodeUrl(cleanQuery)}")
+            val workerItems = parseWorkerTrackItems(
+                workerJson?.optJSONArray("results"),
+                MusicItemType.VIDEO
+            )
+            if (workerItems.isNotEmpty()) {
+                val workerResponse = MusicSearchResponse(
+                    query = cleanQuery,
+                    filter = cleanFilter.ifEmpty { "all" },
+                    source = MusicSearchSource.YOUTUBE,
+                    results = workerItems.take(40)
+                )
+                ytSearchCache.put(cacheKey, workerResponse)
+                return workerResponse
+            }
         }
 
         val payload = JSONObject().apply {
@@ -1281,7 +1363,8 @@ class MusicApiClient(
         if (!isValidBrowseId(browseId)) {
             throw AppException.UnavailableContentException("Invalid album identifier.")
         }
-        val data = postYtmInnertube("browse", JSONObject().put("browseId", browseId))
+        val data = fetchWorkerJson("/api/albums/${encodeUrl(browseId)}")
+            ?: postYtmInnertube("browse", JSONObject().put("browseId", browseId))
 
         val header = data.optJSONObject("header")?.optJSONObject("musicDetailHeaderRenderer")
             ?: data.optJSONObject("contents")
@@ -1366,7 +1449,8 @@ class MusicApiClient(
         if (!isValidBrowseId(browseId)) {
             throw AppException.UnavailableContentException("Invalid artist identifier.")
         }
-        val data = postYtmInnertube("browse", JSONObject().put("browseId", browseId))
+        val data = fetchWorkerJson("/api/artists/${encodeUrl(browseId)}")
+            ?: postYtmInnertube("browse", JSONObject().put("browseId", browseId))
 
         val header = data.optJSONObject("header")?.optJSONObject("musicImmersiveHeaderRenderer")
             ?: data.optJSONObject("header")?.optJSONObject("musicVisualHeaderRenderer")
@@ -1460,7 +1544,8 @@ class MusicApiClient(
             throw AppException.UnavailableContentException("Invalid playlist identifier.")
         }
         val browseId = "VL$cleanId"
-        val data = postYtmInnertube("browse", JSONObject().put("browseId", browseId))
+        val data = fetchWorkerJson("/api/browse/${encodeUrl(browseId)}")
+            ?: postYtmInnertube("browse", JSONObject().put("browseId", browseId))
 
         val header = data.optJSONObject("header")?.optJSONObject("musicDetailHeaderRenderer")
             ?: data.optJSONObject("header")
@@ -2321,6 +2406,63 @@ class MusicApiClient(
             streamCache.get(videoId)?.let { return@coroutineScope it }
         }
 
+        val workerStreamJson = fetchWorkerJson("/api/stream?id=${encodeUrl(videoId)}")
+        if (workerStreamJson != null) {
+            val workerOptions = mutableListOf<MusicAudioStreamOption>()
+            for (obj in jsonArrayToObjectList(workerStreamJson.optJSONArray("streams"))) {
+                val rawUrl = obj.optString("url", "").trim()
+                if (rawUrl.startsWith("https://")) {
+                    val bitrate = obj.optInt("bitrate", 128000).coerceAtLeast(32000)
+                    val mime = obj.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
+                    workerOptions.add(
+                        MusicAudioStreamOption(
+                            url = rawUrl,
+                            mimeType = mime,
+                            bitrate = bitrate,
+                            audioQuality = formatBitrateLabel(bitrate),
+                            source = StreamSourceType.YOUTUBE,
+                            isFullTrack = true
+                        )
+                    )
+                }
+            }
+            if (workerOptions.isEmpty()) {
+                val primaryUrl = workerStreamJson.optString("streamUrl", "").trim()
+                if (primaryUrl.startsWith("https://")) {
+                    val bitrate = workerStreamJson.optInt("bitrate", 128000).coerceAtLeast(32000)
+                    val mime = workerStreamJson.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
+                    workerOptions.add(
+                        MusicAudioStreamOption(
+                            url = primaryUrl,
+                            mimeType = mime,
+                            bitrate = bitrate,
+                            audioQuality = formatBitrateLabel(bitrate),
+                            source = StreamSourceType.YOUTUBE,
+                            isFullTrack = true
+                        )
+                    )
+                }
+            }
+            if (workerOptions.isNotEmpty()) {
+                val sortedWorker = workerOptions.distinctBy { it.url }.sortedByDescending { it.bitrate }
+                val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
+                val workerResponse = MusicStreamResponse(
+                    videoId = videoId,
+                    title = hintTitle.ifBlank { workerStreamJson.optString("title", "").ifBlank { "Unknown Track" } },
+                    artist = cleanRawArtistHint(hintArtist).ifBlank { workerStreamJson.optString("artist", "") },
+                    durationSeconds = workerDuration,
+                    thumbnail = workerStreamJson.optString("thumbnail", "")
+                        .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                    bestAudioUrl = sortedWorker.first().url,
+                    source = StreamSourceType.YOUTUBE,
+                    isFullTrack = true,
+                    streams = sortedWorker
+                )
+                streamCache.put(videoId, workerResponse)
+                return@coroutineScope workerResponse
+            }
+        }
+
         val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
         val ytDirectDeferred = async {
             resolveDirectYouTubeStreams(videoId, preferAlternateOrder = bypassCache)
@@ -2437,6 +2579,35 @@ class MusicApiClient(
 
         var transientError: Throwable? = null
         var anyNonErrorResponse = false
+
+        // 0. Cloudflare Worker lyrics lookup
+        if (cleanTitle.isNotEmpty()) {
+            val artistQuery = if (cleanArtist.isNotEmpty()) "&artist=${encodeUrl(cleanArtist)}" else ""
+            val workerLyrics = fetchWorkerJson("/api/lyrics?track=${encodeUrl(cleanTitle)}$artistQuery")
+            if (workerLyrics != null) {
+                val syncedStr = workerLyrics.optString("syncedLyrics", "").trim()
+                if (syncedStr.isNotEmpty() && syncedStr != "null") {
+                    return MusicLyricsResponse(
+                        title = cleanTitle,
+                        artist = cleanArtist,
+                        synced = true,
+                        source = LyricsSource.LRCLIB,
+                        lines = parseLrcLyrics(syncedStr),
+                        plainLyrics = workerLyrics.optString("plainLyrics", "").takeUnless { it == "null" }.orEmpty()
+                    )
+                }
+                val plainStr = workerLyrics.optString("plainLyrics", "").trim()
+                if (plainStr.isNotEmpty() && plainStr != "null") {
+                    return MusicLyricsResponse(
+                        title = cleanTitle,
+                        artist = cleanArtist,
+                        synced = false,
+                        source = LyricsSource.LRCLIB,
+                        plainLyrics = plainStr
+                    )
+                }
+            }
+        }
 
         // 1. Exact LRCLIB lookup
         if (cleanTitle.isNotEmpty() && cleanArtist.isNotEmpty()) {
