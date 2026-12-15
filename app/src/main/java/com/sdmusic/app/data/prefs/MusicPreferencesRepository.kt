@@ -9,15 +9,18 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sdmusic.app.data.model.AppMode
 import com.sdmusic.app.data.model.AppThemeMode
 import com.sdmusic.app.data.model.MusicSearchSource
 import com.sdmusic.app.data.model.normalizeAudioQuality
 import com.sdmusic.app.data.model.normalizeMusicLanguages
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -32,7 +35,8 @@ data class MusicUserPreferences(
     val selectedLanguages: List<String> = emptyList(),
     val preferredAudioQuality: Int = 64,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val appMode: AppMode = AppMode.MUSIC
+    val appMode: AppMode = AppMode.MUSIC,
+    val favoriteTrackIds: Set<String> = emptySet()
 )
 
 class MusicPreferencesRepository(private val context: Context) {
@@ -43,6 +47,7 @@ class MusicPreferencesRepository(private val context: Context) {
         val PREFERRED_AUDIO_QUALITY = intPreferencesKey("preferred_audio_quality_v1")
         val THEME_MODE = stringPreferencesKey("theme_mode_v1")
         val APP_MODE = stringPreferencesKey("app_mode_v1")
+        val FAVORITE_TRACK_IDS = stringSetPreferencesKey("favorite_track_ids_v1")
     }
 
     val preferencesFlow: Flow<MusicUserPreferences> = context.musicPrefsDataStore.data
@@ -56,15 +61,19 @@ class MusicPreferencesRepository(private val context: Context) {
             val quality = normalizeAudioQuality(prefs[Keys.PREFERRED_AUDIO_QUALITY] ?: 64)
             val theme = AppThemeMode.fromValue(prefs[Keys.THEME_MODE])
             val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
+            val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
 
             MusicUserPreferences(
                 searchSource = source,
                 selectedLanguages = languages,
                 preferredAudioQuality = quality,
                 themeMode = theme,
-                appMode = appMode
+                appMode = appMode,
+                favoriteTrackIds = favorites
             )
-        }.distinctUntilChanged()
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     suspend fun setSearchSource(source: MusicSearchSource) {
         context.musicPrefsDataStore.edit { prefs ->
@@ -96,5 +105,21 @@ class MusicPreferencesRepository(private val context: Context) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_MODE] = mode.value
         }
+    }
+
+    suspend fun toggleFavoriteTrack(videoId: String): Boolean {
+        var added = false
+        context.musicPrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty().toMutableSet()
+            if (videoId in current) {
+                current.remove(videoId)
+                added = false
+            } else {
+                current.add(videoId)
+                added = true
+            }
+            prefs[Keys.FAVORITE_TRACK_IDS] = current
+        }
+        return added
     }
 }

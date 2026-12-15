@@ -22,6 +22,10 @@ val musicApiBaseUrlProp: String = ((project.findProperty("SD_MUSIC_API_BASE_URL"
     ?: System.getenv("SD_MUSIC_API_BASE_URL")
     ?: "https://sd-music.sudipdebnathgff1.workers.dev").trimEnd('/')
 
+val updateVersionUrlProp: String = ((project.findProperty("SD_MUSIC_UPDATE_VERSION_URL") as String?)
+    ?: System.getenv("SD_MUSIC_UPDATE_VERSION_URL")
+    ?: "$musicApiBaseUrlProp/version.json").trim()
+
 val ciVersionCode: Int = ((project.findProperty("ANDROID_VERSION_CODE") as String?)
     ?: System.getenv("ANDROID_VERSION_CODE"))
     ?.toIntOrNull()
@@ -62,6 +66,7 @@ android {
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKeyProp\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientIdProp\"")
         buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrlProp\"")
+        buildConfigField("String", "UPDATE_VERSION_URL", "\"$updateVersionUrlProp\"")
 
         vectorDrawables {
             useSupportLibrary = true

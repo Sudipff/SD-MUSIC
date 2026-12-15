@@ -323,6 +323,28 @@ data class MusicDiscoverResponse(
     val featuredArtists: List<MusicSearchItem> = emptyList()
 )
 
+sealed interface MusicDiscoverSectionChunk {
+    data class CachedFull(val response: MusicDiscoverResponse) : MusicDiscoverSectionChunk
+    data class SongMixesReady(
+        val songMixes: List<MusicSearchItem>,
+        val nextPage: Int?,
+        val hasMore: Boolean,
+        val nextLoadingLabel: String?
+    ) : MusicDiscoverSectionChunk
+    data class FeaturedArtistsReady(
+        val featuredArtists: List<MusicSearchItem>,
+        val nextLoadingLabel: String?
+    ) : MusicDiscoverSectionChunk
+    data class HomeShelfReady(
+        val shelf: MusicHomeShelf,
+        val nextLoadingLabel: String?
+    ) : MusicDiscoverSectionChunk
+    data class SpotlightReady(
+        val spotlight: MusicDiscoverSpotlight?,
+        val completedResponse: MusicDiscoverResponse
+    ) : MusicDiscoverSectionChunk
+}
+
 @Immutable
 data class MusicTrackMetadataCard(
     val videoId: String,

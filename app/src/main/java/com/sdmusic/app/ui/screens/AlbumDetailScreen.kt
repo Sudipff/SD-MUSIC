@@ -22,12 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.data.model.*
-import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -36,7 +36,8 @@ fun AlbumDetailScreen(
     albumDetails: MusicAlbumDetails?,
     isLoading: Boolean,
     error: UiError?,
-    playerState: MusicPlayerUiState,
+    activeVideoId: String?,
+    isPlaying: Boolean,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
@@ -44,7 +45,6 @@ fun AlbumDetailScreen(
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit
 ) {
-    val activeVideoId = playerState.activeTrack?.videoId
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -75,10 +75,12 @@ fun AlbumDetailScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isCompact = maxWidth < 360.dp
-            val hPad = if (isCompact) 12.dp else 16.dp
-            val heroArtSize = if (isCompact) 88.dp else 116.dp
-            val bottomPad = navBottomPad + if (playerState.activeTrack != null) 112.dp else 28.dp
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val hPad = responsive.horizontalMargin
+            val heroArtSize = responsive.heroArtSize
+            val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
 
         val stateKey = when {
             isLoading && albumDetails == null -> 0
@@ -137,20 +139,20 @@ fun AlbumDetailScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = hPad,
                         end = hPad,
-                        top = 12.dp,
+                        top = 8.dp,
                         bottom = bottomPad
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Album Hero Header
                     item(key = "album_header", contentType = "album_header") {
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                             tonalElevation = 2.dp
@@ -158,8 +160,8 @@ fun AlbumDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(if (isCompact) 14.dp else 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    .padding(responsive.cardPadding),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -332,7 +334,7 @@ fun AlbumDetailScreen(
                                 ) {
                                     if (isCurrent) {
                                         Icon(
-                                            imageVector = if (playerState.isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                                            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                                             contentDescription = "Playing",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp)
@@ -376,7 +378,7 @@ fun AlbumDetailScreen(
                                         }
                                     }
                                     Text(
-                                        text = resolvedArtists.displayNames(),
+                                        text = asSearchItem.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

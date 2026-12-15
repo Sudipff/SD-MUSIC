@@ -10,7 +10,9 @@ import com.sdmusic.app.data.auth.SupabaseAuthClient
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.repository.MusicRepository
+import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.player.MusicPlayerController
+import kotlinx.coroutines.Dispatchers
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -26,17 +28,33 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
     lateinit var networkMonitor: NetworkMonitor
         private set
 
-    lateinit var authClient: SupabaseAuthClient
-        private set
+    val authClient: SupabaseAuthClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val authHttpClient = sharedHttpClient.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .build()
+        SupabaseAuthClient(this, authHttpClient)
+    }
 
-    lateinit var preferencesRepository: MusicPreferencesRepository
-        private set
+    val preferencesRepository: MusicPreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MusicPreferencesRepository(this)
+    }
 
-    lateinit var musicRepository: MusicRepository
-        private set
+    val musicRepository: MusicRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val apiHttpClient = sharedHttpClient.newBuilder()
+            .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
+            .build()
+        MusicRepository(MusicApiClient(apiHttpClient))
+    }
 
-    lateinit var playerController: MusicPlayerController
-        private set
+    val playerController: MusicPlayerController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MusicPlayerController(this, musicRepository, networkMonitor)
+    }
+
+    val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AppUpdateManager(sharedHttpClient)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -55,21 +73,6 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .build()
-
-        val apiHttpClient = sharedHttpClient.newBuilder()
-            .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
-            .build()
-
-        val authHttpClient = sharedHttpClient.newBuilder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .build()
-
-        authClient = SupabaseAuthClient(this, authHttpClient)
-        preferencesRepository = MusicPreferencesRepository(this)
-        musicRepository = MusicRepository(MusicApiClient(apiHttpClient))
-        playerController = MusicPlayerController(this, musicRepository, networkMonitor)
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -80,6 +83,9 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
         return ImageLoader.Builder(this)
             .okHttpClient(imageHttpClient)
+            .fetcherDispatcher(Dispatchers.IO)
+            .decoderDispatcher(Dispatchers.Default)
+            .transformationDispatcher(Dispatchers.Default)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -91,7 +97,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(64L * 1024L * 1024L)
                     .build()
             }
-            .allowRgb565(true)
+            .allowRgb565(false)
             .respectCacheHeaders(false)
             .crossfade(100)
             .build()

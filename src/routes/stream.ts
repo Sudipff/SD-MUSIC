@@ -1,37 +1,69 @@
 import { CORS_HEADERS, errorResponse, jsonResponse } from "../helpers/response.ts";
 import { Router } from "../helpers/router.ts";
-import { getAudioStream, isAllowedProxyUrl, isValidVideoId } from "../services/streaming.ts";
+import {
+  buildUpstreamMediaHeaders,
+  getAudioStream,
+  isAllowedProxyUrl,
+  isValidVideoId,
+  safeLogHost,
+} from "../services/streaming.ts";
 
 const MAX_PROXY_REDIRECTS = 3;
+
+type ProxyFetchResult =
+  | { ok: true; response: Response; finalHost: string }
+  | { ok: false; reason: string; blockedHost: string };
 
 async function fetchAllowlistedWithRedirects(
   initialUrl: string,
   range: string | null,
-): Promise<Response | null> {
+): Promise<ProxyFetchResult> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
-    if (!isAllowedProxyUrl(currentUrl)) return null;
+    if (!isAllowedProxyUrl(currentUrl)) {
+      return {
+        ok: false,
+        reason: "allowlist_blocked",
+        blockedHost: safeLogHost(currentUrl),
+      };
+    }
     const res = await fetch(currentUrl, {
-      headers: range ? { Range: range } : undefined,
+      headers: buildUpstreamMediaHeaders(currentUrl, range),
       redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
-      if (!location) return res;
+      if (!location) {
+        return { ok: true, response: res, finalHost: safeLogHost(currentUrl) };
+      }
       let nextUrl: string;
       try {
         nextUrl = new URL(location, currentUrl).toString();
       } catch {
-        return null;
+        return {
+          ok: false,
+          reason: "invalid_redirect_url",
+          blockedHost: safeLogHost(currentUrl),
+        };
       }
-      if (!isAllowedProxyUrl(nextUrl)) return null;
+      if (!isAllowedProxyUrl(nextUrl)) {
+        return {
+          ok: false,
+          reason: "redirect_host_blocked",
+          blockedHost: safeLogHost(nextUrl),
+        };
+      }
       currentUrl = nextUrl;
       continue;
     }
-    return res;
+    return { ok: true, response: res, finalHost: safeLogHost(currentUrl) };
   }
-  return null;
+  return {
+    ok: false,
+    reason: "too_many_redirects",
+    blockedHost: safeLogHost(currentUrl),
+  };
 }
 
 export function registerStreamRoutes(router: Router) {
@@ -40,20 +72,50 @@ export function registerStreamRoutes(router: Router) {
     if (!id || !isValidVideoId(id)) {
       return errorResponse("Missing or invalid query parameter 'id'", 400);
     }
-    const stream = await getAudioStream(id);
-    return jsonResponse(stream);
+    try {
+      const stream = await getAudioStream(id);
+      return jsonResponse(stream);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Stream lookup failed";
+      console.error(JSON.stringify({
+        event: "api_stream_failed",
+        videoId: id,
+        error: message,
+      }));
+      return errorResponse(message, 502);
+    }
   });
 
   router.get("/api/proxy", async (req, _params, url) => {
     const target = url.searchParams.get("url")?.trim();
     if (!target || !isAllowedProxyUrl(target)) {
+      console.warn(JSON.stringify({
+        event: "proxy_403_allowlist_blocked",
+        targetHost: target ? safeLogHost(target) : "missing",
+      }));
       return errorResponse("URL host is not permitted by proxy allowlist", 403);
     }
 
     const range = req.headers.get("range");
-    const upstream = await fetchAllowlistedWithRedirects(target, range);
-    if (!upstream) {
+    const result = await fetchAllowlistedWithRedirects(target, range);
+    if (!result.ok) {
+      console.warn(JSON.stringify({
+        event: "proxy_403_redirect_blocked",
+        reason: result.reason,
+        blockedHost: result.blockedHost,
+      }));
       return errorResponse("Redirect target is not permitted by proxy allowlist", 403);
+    }
+
+    const { response: upstream, finalHost } = result;
+    if (upstream.status >= 400) {
+      console.warn(JSON.stringify({
+        event: upstream.status === 403 ? "proxy_upstream_403" : "proxy_upstream_error",
+        upstreamStatus: upstream.status,
+        upstreamHost: finalHost,
+        hasRange: Boolean(range),
+        cfRay: req.headers.get("cf-ray") ?? undefined,
+      }));
     }
 
     const headers = new Headers(CORS_HEADERS);

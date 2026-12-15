@@ -3,4 +3,14 @@
     <string name="app_name">SD MUSIC</string>
     <string name="playback_notification_channel_name">SD MUSIC Playback</string>
     <string name="playback_notification_channel_description">Controls for background music playback</string>
+    <string name="update_check_title">Check for Updates</string>
+    <string name="update_checking">Checking Cloudflare...</string>
+    <string name="update_up_to_date">Up to date</string>
+    <string name="update_available_title">Update Available</string>
+    <string name="update_available_body">A newer version of SD MUSIC is ready to install.</string>
+    <string name="update_now_action">Update Now</string>
+    <string name="update_later_action">Later</string>
+    <string name="update_restart_title">Restart to Apply Update</string>
+    <string name="update_restart_body">The update has been triggered. Restart SD MUSIC now to finish applying the latest version.</string>
+    <string name="update_restart_action">Restart App</string>
 </resources>

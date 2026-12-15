@@ -1,5 +1,6 @@
 package com.sdmusic.app.data.network
 
+import android.util.Log
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
@@ -68,9 +69,20 @@ class MusicApiClient(
             RegexOption.IGNORE_CASE
         )
 
+        private const val STREAM_LOG_TAG = "SdMusicStream"
+
         private val ALLOWED_MEDIA_HOST_SUFFIXES = listOf(
             ".googlevideo.com",
             "googlevideo.com",
+            ".piped.kavin.rocks",
+            ".pipedproxy.kavin.rocks",
+            "pipedproxy.kavin.rocks",
+            ".piped.adminforge.de",
+            ".pipedproxy.adminforge.de",
+            "pipedproxy.adminforge.de",
+            ".piped.leptons.xyz",
+            ".pipedproxy.leptons.xyz",
+            "pipedproxy.leptons.xyz",
             ".saavncdn.com",
             "saavncdn.com",
             ".jiosaavn.com",
@@ -318,39 +330,103 @@ class MusicApiClient(
     @Volatile
     private var cachedVisitorData: Pair<String, Long>? = null
 
-    private fun resolveStreamUserAgent(rawUrl: String): String {
-        val parsed = runCatching { URI(rawUrl) }.getOrNull() ?: return USER_AGENT
-        val host = parsed.host?.lowercase().orEmpty()
-        if (!host.endsWith("googlevideo.com")) return USER_AGENT
-        val query = parsed.rawQuery.orEmpty()
-        val cParam = Regex("(?:^|&)c=([^&]+)").find(query)?.groupValues?.getOrNull(1)?.uppercase()
-        return when (cParam) {
-            "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-            "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
-            "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-            "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
-            "MWEB" -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            else -> USER_AGENT
-        }
+    private enum class StreamProbeResult {
+        REACHABLE,
+        BLOCKED,
+        FAILED
     }
 
-    private suspend fun probeStreamReachable(rawUrl: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isSafeMediaUrl(rawUrl)) return@withContext false
-        val req = Request.Builder()
+    private fun safeLogHost(rawUrl: String): String =
+        runCatching { URI(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("invalid-url")
+
+    private fun resolveStreamHeaders(rawUrl: String): Map<String, String> {
+        val headers = linkedMapOf(
+            "User-Agent" to USER_AGENT,
+            "Accept" to "*/*"
+        )
+        val parsed = runCatching { URI(rawUrl) }.getOrNull() ?: return headers
+        val host = parsed.host?.lowercase().orEmpty()
+        if (!host.endsWith("googlevideo.com")) return headers
+        val query = parsed.rawQuery.orEmpty()
+        val cParam = Regex("(?:^|&)c=([^&]+)").find(query)?.groupValues?.getOrNull(1)?.uppercase()
+        when (cParam) {
+            "IOS" -> {
+                headers["User-Agent"] =
+                    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            }
+            "ANDROID" -> {
+                headers["User-Agent"] =
+                    "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+            }
+            "ANDROID_VR" -> {
+                headers["User-Agent"] =
+                    "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            }
+            "ANDROID_MUSIC" -> {
+                headers["User-Agent"] =
+                    "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
+            }
+            "MWEB" -> {
+                headers["User-Agent"] =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+            }
+            "WEB_REMIX" -> {
+                headers["Origin"] = "https://music.youtube.com"
+                headers["Referer"] = "https://music.youtube.com/"
+            }
+            "WEB" -> {
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+            }
+            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
+                headers["User-Agent"] = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+            }
+        }
+        return headers
+    }
+
+    private suspend fun probeStreamStatus(rawUrl: String): StreamProbeResult = withContext(Dispatchers.IO) {
+        if (!isSafeMediaUrl(rawUrl)) return@withContext StreamProbeResult.BLOCKED
+        val reqBuilder = Request.Builder()
             .url(rawUrl)
-            .header("User-Agent", resolveStreamUserAgent(rawUrl))
             .header("Range", "bytes=0-1023")
             .get()
-            .build()
+        for ((k, v) in resolveStreamHeaders(rawUrl)) {
+            reqBuilder.header(k, v)
+        }
         runCatching {
-            probeHttpClient.newCall(req).execute().use { response ->
-                if (!response.isSuccessful) return@use false
-                val body = response.body ?: return@use false
-                val firstByte = body.byteStream().read()
-                firstByte >= 0
+            probeHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                when {
+                    response.code == 403 || response.code == 410 || response.code == 404 -> {
+                        Log.w(
+                            STREAM_LOG_TAG,
+                            "Stream probe rejected HTTP ${response.code} host=${safeLogHost(rawUrl)}"
+                        )
+                        StreamProbeResult.BLOCKED
+                    }
+                    !response.isSuccessful -> {
+                        Log.w(
+                            STREAM_LOG_TAG,
+                            "Stream probe failed HTTP ${response.code} host=${safeLogHost(rawUrl)}"
+                        )
+                        StreamProbeResult.FAILED
+                    }
+                    else -> {
+                        val body = response.body ?: return@use StreamProbeResult.FAILED
+                        val firstByte = body.byteStream().read()
+                        if (firstByte >= 0) StreamProbeResult.REACHABLE else StreamProbeResult.FAILED
+                    }
+                }
             }
-        }.getOrDefault(false)
+        }.getOrDefault(StreamProbeResult.FAILED)
     }
+
+    private suspend fun probeStreamReachable(rawUrl: String): Boolean =
+        probeStreamStatus(rawUrl) == StreamProbeResult.REACHABLE
 
     private fun encodeUrl(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -451,6 +527,12 @@ class MusicApiClient(
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: AppException.HttpStatusException) {
+            Log.w(
+                STREAM_LOG_TAG,
+                "Worker API HTTP ${e.statusCode} path=${pathAndQuery.substringBefore('?')}"
+            )
+            null
         } catch (_: Exception) {
             null
         }
@@ -1937,33 +2019,41 @@ class MusicApiClient(
         var lastError: Throwable? = null
         var fallbackMeta: DirectYtResult? = null
 
+        var transientFallback: DirectYtResult? = null
+
         suspend fun evaluateBatch(configs: List<InnertubeClientConfig>): DirectYtResult? {
             val batchResults = configs.map { cfg -> async { queryClient(cfg) } }.awaitAll()
             for (res in batchResults) {
                 if (res.lastError != null) lastError = res.lastError
                 if (fallbackMeta == null && res.title != null) fallbackMeta = res
                 if (res.streams.isNotEmpty()) {
-                    // Verify top candidate URLs in parallel (filters out 403 / PO-token stalled URLs without sequential delay)
-                    val verified = res.streams
+                    // Verify top candidate URLs in parallel and strictly discard HTTP 403/410/404 links
+                    val probed = res.streams
                         .take(3)
-                        .map { opt -> async { opt to probeStreamReachable(opt.url) } }
+                        .map { opt -> async { opt to probeStreamStatus(opt.url) } }
                         .awaitAll()
-                        .filter { it.second }
+                    val verified = probed
+                        .filter { it.second == StreamProbeResult.REACHABLE }
                         .map { it.first }
                     if (verified.isNotEmpty()) {
                         return res.copy(streams = verified)
-                    } else if (res.streams.isNotEmpty()) {
-                        return res
+                    }
+                    // Keep only non-blocked (e.g., transient timeout) candidates as a last resort
+                    val nonBlocked = probed
+                        .filter { it.second != StreamProbeResult.BLOCKED }
+                        .map { it.first }
+                    if (transientFallback == null && nonBlocked.isNotEmpty()) {
+                        transientFallback = res.copy(streams = nonBlocked)
                     }
                 }
             }
             return null
         }
 
-        val resolvedResult = withTimeoutOrNull(6_000L) {
+        val resolvedResult = withTimeoutOrNull(7_500L) {
             evaluateBatch(primaryClients)?.let { return@withTimeoutOrNull it }
             evaluateBatch(secondaryClients)?.let { return@withTimeoutOrNull it }
-            null
+            transientFallback
         }
         if (resolvedResult != null) return@coroutineScope resolvedResult
 
@@ -2415,7 +2505,7 @@ class MusicApiClient(
             val workerOptions = mutableListOf<MusicAudioStreamOption>()
             for (obj in jsonArrayToObjectList(workerStreamJson.optJSONArray("streams"))) {
                 val rawUrl = obj.optString("url", "").trim()
-                if (rawUrl.startsWith("https://")) {
+                if (isSafeMediaUrl(rawUrl)) {
                     val bitrate = obj.optInt("bitrate", 128000).coerceAtLeast(32000)
                     val mime = obj.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
                     workerOptions.add(
@@ -2432,7 +2522,7 @@ class MusicApiClient(
             }
             if (workerOptions.isEmpty()) {
                 val primaryUrl = workerStreamJson.optString("streamUrl", "").trim()
-                if (primaryUrl.startsWith("https://")) {
+                if (isSafeMediaUrl(primaryUrl)) {
                     val bitrate = workerStreamJson.optInt("bitrate", 128000).coerceAtLeast(32000)
                     val mime = workerStreamJson.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
                     workerOptions.add(
@@ -2449,21 +2539,49 @@ class MusicApiClient(
             }
             if (workerOptions.isNotEmpty()) {
                 val sortedWorker = workerOptions.distinctBy { it.url }.sortedByDescending { it.bitrate }
-                val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
-                val workerResponse = MusicStreamResponse(
-                    videoId = videoId,
-                    title = hintTitle.ifBlank { workerStreamJson.optString("title", "").ifBlank { "Unknown Track" } },
-                    artist = cleanRawArtistHint(hintArtist).ifBlank { workerStreamJson.optString("artist", "") },
-                    durationSeconds = workerDuration,
-                    thumbnail = workerStreamJson.optString("thumbnail", "")
-                        .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
-                    bestAudioUrl = sortedWorker.first().url,
-                    source = StreamSourceType.YOUTUBE,
-                    isFullTrack = true,
-                    streams = sortedWorker
-                )
-                streamCache.put(videoId, workerResponse)
-                return@coroutineScope workerResponse
+                // Probe worker stream URLs before returning/caching to prevent HTTP 403 playback errors
+                val verifiedWorker = sortedWorker.take(2).map { opt ->
+                    async {
+                        val directStatus = probeStreamStatus(opt.url)
+                        when {
+                            directStatus == StreamProbeResult.REACHABLE -> opt
+                            directStatus == StreamProbeResult.BLOCKED &&
+                                apiBaseUrl.isNotBlank() &&
+                                !opt.url.startsWith("$apiBaseUrl/api/proxy") -> {
+                                val proxiedUrl = "$apiBaseUrl/api/proxy?url=${encodeUrl(opt.url)}"
+                                if (probeStreamStatus(proxiedUrl) == StreamProbeResult.REACHABLE) {
+                                    opt.copy(url = proxiedUrl)
+                                } else {
+                                    null
+                                }
+                            }
+                            else -> null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+
+                if (verifiedWorker.isNotEmpty()) {
+                    val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
+                    val workerResponse = MusicStreamResponse(
+                        videoId = videoId,
+                        title = hintTitle.ifBlank { workerStreamJson.optString("title", "").ifBlank { "Unknown Track" } },
+                        artist = cleanRawArtistHint(hintArtist).ifBlank { workerStreamJson.optString("artist", "") },
+                        durationSeconds = workerDuration,
+                        thumbnail = workerStreamJson.optString("thumbnail", "")
+                            .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                        bestAudioUrl = verifiedWorker.first().url,
+                        source = StreamSourceType.YOUTUBE,
+                        isFullTrack = true,
+                        streams = verifiedWorker
+                    )
+                    streamCache.put(videoId, workerResponse)
+                    return@coroutineScope workerResponse
+                } else {
+                    Log.w(
+                        STREAM_LOG_TAG,
+                        "Worker /api/stream URLs failed verification for videoId=$videoId; falling back to direct resolvers"
+                    )
+                }
             }
         }
 
@@ -3163,6 +3281,276 @@ class MusicApiClient(
         )
         discoverCache.put(cacheKey, payload)
         payload
+    }
+
+    /**
+     * Loads the home discovery feed strictly section-by-section from top to bottom:
+     * 1. Song Mixes -> 2. Artists to explore -> 3..6. Category Shelves one-by-one -> 7. Featured Spotlight.
+     * Avoids firing 10+ concurrent requests on startup to keep memory, CPU, and network stable on all devices.
+     */
+    suspend fun loadMusicDiscoveryFeedProgressive(
+        source: MusicSearchSource,
+        seedVideoId: String? = null,
+        seedQuery: String? = null,
+        mood: String = "all",
+        languages: List<String> = emptyList(),
+        bypassCache: Boolean = false,
+        onSection: suspend (MusicDiscoverSectionChunk) -> Unit
+    ) {
+        val moodKey = normalizeMoodKey(mood)
+        val moodCfg = HOME_MOOD_CONFIGS[moodKey] ?: HOME_MOOD_CONFIGS.getValue("all")
+        val selectedLangs = normalizeSelectedLanguages(languages)
+        val langKey = selectedLangs.joinToString(",") { it.id }
+        val validSeed = seedVideoId?.takeIf(::isValidVideoId).orEmpty()
+        val cleanSeedQuery = seedQuery?.trim()?.take(80).orEmpty()
+
+        val cacheKey = "${source.apiValue}|$moodKey|$langKey|0|$validSeed|${cleanSeedQuery.lowercase()}"
+        if (!bypassCache) {
+            discoverCache.get(cacheKey)?.let { cached ->
+                onSection(MusicDiscoverSectionChunk.CachedFull(cached))
+                return
+            }
+        }
+
+        val successfulSearches = AtomicInteger(0)
+        val firstSearchError = AtomicReference<Throwable?>(null)
+
+        suspend fun runSafeSearch(query: String, filterOverride: String? = null): List<MusicSearchItem> {
+            return try {
+                val res = if (source == MusicSearchSource.YOUTUBE) {
+                    searchYouTube(query, filterOverride ?: "videos").results
+                } else {
+                    searchYouTubeMusic(query, filterOverride ?: "songs").results
+                }
+                successfulSearches.incrementAndGet()
+                res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                firstSearchError.compareAndSet(null, e)
+                emptyList()
+            }
+        }
+
+        val primaryLangNames = selectedLangs.take(2).joinToString(" ") { it.label }
+        val preferSingles = moodKey != "podcasts"
+        val usedIds = HashSet<String>()
+
+        // Stage 1: Song Mixes (top playable section first)
+        val mixesSearchQuery = when {
+            cleanSeedQuery.isNotEmpty() -> "${if (primaryLangNames.isNotEmpty()) "$primaryLangNames " else ""}$cleanSeedQuery mix songs"
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") "${moodCfg.label} " else "top trending "}songs mix"
+            else -> moodCfg.mixesQuery
+        }
+
+        val langBatches = mutableListOf<List<MusicSearchItem>>()
+        for (lang in selectedLangs.take(3)) {
+            kotlinx.coroutines.yield()
+            val q = if (moodKey != "all") "${lang.label} ${moodCfg.label} hit songs audio" else "${lang.label} trending hit songs audio"
+            langBatches.add(runSafeSearch(q))
+        }
+        kotlinx.coroutines.yield()
+        val mixesRaw = runSafeSearch(mixesSearchQuery)
+        val seedRelatedRaw = if (validSeed.isNotEmpty() && moodKey == "all" && selectedLangs.isEmpty()) {
+            try {
+                getSongDetails(validSeed).related
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else emptyList()
+
+        if (successfulSearches.get() == 0 && seedRelatedRaw.isEmpty() && firstSearchError.get() != null) {
+            throw firstSearchError.get()!!
+        }
+
+        val interleavedLang = interleaveGroups(langBatches)
+        val orderedSeedAndMix = prioritizeItemsByLanguage(seedRelatedRaw + mixesRaw, selectedLangs)
+        val songMixes = dedupePlayableTracks(interleavedLang + orderedSeedAndMix, usedIds, preferSingleTracks = preferSingles)
+            .take(if (selectedLangs.isNotEmpty()) 10 else 8)
+        songMixes.mapNotNullTo(usedIds) { it.videoId }
+
+        onSection(
+            MusicDiscoverSectionChunk.SongMixesReady(
+                songMixes = songMixes,
+                nextPage = 1,
+                hasMore = true,
+                nextLoadingLabel = "Loading Artists to explore..."
+            )
+        )
+
+        // Stage 2: Artists to explore
+        kotlinx.coroutines.yield()
+        val artistSearchQuery = when {
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") moodCfg.label else "popular"} music artists"
+            moodKey != "all" -> "${moodCfg.label} music artists"
+            else -> "popular music artists singers"
+        }
+        val artistResults = try {
+            searchYouTubeMusic(artistSearchQuery, "artists").results
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val artistCandidates = artistResults.toMutableList()
+        val existingArtistIds = artistCandidates.mapNotNull { it.browseId?.lowercase() }.toMutableSet()
+        for (item in songMixes) {
+            for (art in item.artists) {
+                val bid = art.browseId ?: continue
+                if (art.name.isBlank() || !existingArtistIds.add(bid.lowercase())) continue
+                artistCandidates.add(
+                    MusicSearchItem(
+                        type = MusicItemType.ARTIST,
+                        browseId = bid,
+                        title = art.name,
+                        subtitle = "Artist",
+                        artists = listOf(MusicArtistRef(art.name, bid)),
+                        thumbnail = item.thumbnail
+                    )
+                )
+            }
+        }
+        val featuredArtists = dedupeFeaturedArtists(artistCandidates, 10)
+        onSection(
+            MusicDiscoverSectionChunk.FeaturedArtistsReady(
+                featuredArtists = featuredArtists,
+                nextLoadingLabel = "Loading Speed dial..."
+            )
+        )
+
+        // Stage 3..6: Home Category Shelves one-by-one from top to bottom
+        val loadedShelves = mutableListOf<MusicHomeShelf>()
+        var speedDialItems: List<MusicSearchItem> = emptyList()
+        var listenTogetherRaw: List<MusicSearchItem> = emptyList()
+
+        // Stage 3: Speed dial
+        kotlinx.coroutines.yield()
+        val speedDialQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.speedDialQuery}" else moodCfg.speedDialQuery
+        val speedDialRaw = runSafeSearch(speedDialQuery)
+        speedDialItems = dedupePlayableTracks(
+            prioritizeItemsByLanguage(speedDialRaw + interleavedLang, selectedLangs),
+            usedIds,
+            preferSingleTracks = preferSingles
+        ).take(12)
+        speedDialItems.mapNotNullTo(usedIds) { it.videoId }
+        if (speedDialItems.isNotEmpty()) {
+            val shelf = MusicHomeShelf(MusicHomeShelfId.SPEED_DIAL, "Speed dial", speedDialItems)
+            loadedShelves.add(shelf)
+            onSection(MusicDiscoverSectionChunk.HomeShelfReady(shelf, "Loading Listen together..."))
+        }
+
+        // Stage 4: Listen together
+        kotlinx.coroutines.yield()
+        val listenTogetherQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.listenTogetherQuery}" else moodCfg.listenTogetherQuery
+        listenTogetherRaw = runSafeSearch(listenTogetherQuery)
+        val listenTogether = dedupePlayableTracks(
+            prioritizeItemsByLanguage(listenTogetherRaw, selectedLangs),
+            usedIds,
+            preferSingleTracks = preferSingles
+        ).take(12)
+        listenTogether.mapNotNullTo(usedIds) { it.videoId }
+        if (listenTogether.isNotEmpty()) {
+            val shelf = MusicHomeShelf(MusicHomeShelfId.LISTEN_TOGETHER, "Listen together", listenTogether)
+            loadedShelves.add(shelf)
+            onSection(MusicDiscoverSectionChunk.HomeShelfReady(shelf, "Loading Covers and remixes..."))
+        }
+
+        // Stage 5: Covers and remixes
+        kotlinx.coroutines.yield()
+        val coversQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.coversQuery}" else moodCfg.coversQuery
+        val coversRaw = runSafeSearch(coversQuery)
+        val coversAndRemixes = dedupePlayableTracks(
+            prioritizeItemsByLanguage(coversRaw, selectedLangs),
+            usedIds,
+            preferSingleTracks = preferSingles
+        ).take(12)
+        coversAndRemixes.mapNotNullTo(usedIds) { it.videoId }
+        if (coversAndRemixes.isNotEmpty()) {
+            val shelf = MusicHomeShelf(MusicHomeShelfId.COVERS_REMIXES, "Covers and remixes", coversAndRemixes)
+            loadedShelves.add(shelf)
+            onSection(MusicDiscoverSectionChunk.HomeShelfReady(shelf, "Loading From the community..."))
+        }
+
+        // Stage 6: From the community
+        kotlinx.coroutines.yield()
+        val communityQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.communityQuery}" else moodCfg.communityQuery
+        val communityRaw = runSafeSearch(communityQuery, "playlists")
+        var fromCommunity = dedupeCommunityItems(
+            prioritizeItemsByLanguage(communityRaw, selectedLangs),
+            12
+        )
+        if (fromCommunity.isEmpty()) {
+            fromCommunity = dedupePlayableTracks(
+                prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, selectedLangs),
+                usedIds,
+                preferSingleTracks = preferSingles
+            ).take(10)
+        }
+        if (fromCommunity.isNotEmpty()) {
+            val shelf = MusicHomeShelf(MusicHomeShelfId.FROM_COMMUNITY, "From the community", fromCommunity)
+            loadedShelves.add(shelf)
+            onSection(MusicDiscoverSectionChunk.HomeShelfReady(shelf, "Loading Featured Spotlight..."))
+        }
+
+        // Stage 7: Featured Spotlight (placed at the very bottom)
+        kotlinx.coroutines.yield()
+        val spotlightPool = songMixes + speedDialItems
+        fun isCleanSingleTrack(item: MusicSearchItem): Boolean {
+            val secs = item.durationSeconds ?: 0
+            val reasonableLen = secs == 0 || secs in 90..600
+            return !item.videoId.isNullOrEmpty() && reasonableLen && !COMPILATION_REGEX.containsMatchIn(item.title)
+        }
+        val candidate = spotlightPool.firstOrNull { isCleanSingleTrack(it) && !it.artists.firstOrNull()?.browseId.isNullOrEmpty() }
+            ?: spotlightPool.firstOrNull { isCleanSingleTrack(it) }
+            ?: songMixes.firstOrNull()
+            ?: speedDialItems.firstOrNull()
+
+        val spotlight = candidate?.let { track ->
+            val artistLine = track.artists.displayNames(track.subtitle.ifEmpty { "Featured mix" })
+            val eyebrow = when {
+                selectedLangs.isNotEmpty() -> "${selectedLangs.joinToString(" · ") { it.label }} Spotlight"
+                moodKey != "all" -> "${moodCfg.label} Spotlight"
+                else -> "Featured Spotlight"
+            }
+            MusicDiscoverSpotlight(
+                eyebrow = eyebrow,
+                headline = track.title,
+                description = "$artistLine · ${SPOTLIGHT_DESCRIPTIONS[moodKey] ?: SPOTLIGHT_DESCRIPTIONS.getValue("all")}",
+                track = track,
+                moodLabel = moodCfg.label
+            )
+        }
+
+        val categoryLabel = when {
+            selectedLangs.isNotEmpty() -> "Top ${selectedLangs.joinToString(" & ") { it.label }} mixes"
+            moodKey != "all" -> "${moodCfg.label} mixes"
+            validSeed.isNotEmpty() && seedRelatedRaw.isNotEmpty() -> "Inspired by Your Listening"
+            cleanSeedQuery.isNotEmpty() -> "Because You Explored \"$cleanSeedQuery\""
+            else -> "Song mixes"
+        }
+
+        val completedPayload = MusicDiscoverResponse(
+            source = source,
+            page = 0,
+            hasMore = true,
+            nextPage = 1,
+            categoryLabel = categoryLabel,
+            mood = moodCfg.label,
+            languages = selectedLangs.map { it.id },
+            songMixes = songMixes,
+            homeSections = loadedShelves,
+            trending = speedDialItems,
+            recommendations = songMixes,
+            generatedAt = System.currentTimeMillis(),
+            spotlight = spotlight,
+            quickPicks = dedupePlayableTracks(spotlightPool).take(6),
+            featuredArtists = featuredArtists
+        )
+        discoverCache.put(cacheKey, completedPayload)
+        onSection(MusicDiscoverSectionChunk.SpotlightReady(spotlight, completedPayload))
     }
 
     // -------------------------------------------------------------------------

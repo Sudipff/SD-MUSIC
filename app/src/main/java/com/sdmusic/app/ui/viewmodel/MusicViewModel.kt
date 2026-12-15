@@ -16,24 +16,21 @@ import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.Timeline
-import androidx.media3.session.MediaController
+import com.sdmusic.app.data.update.AppUpdateManager
+import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.data.update.AppUpdateUiState
+import com.sdmusic.app.data.update.AppVersionManifest
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.max
+import kotlinx.coroutines.withContext
 
 @Immutable
 sealed interface MusicScreen {
@@ -69,6 +66,7 @@ data class MusicBrowserUiState(
     val recNextPage: Int? = 0,
     val recHasMore: Boolean = true,
     val recLoadingInitial: Boolean = true,
+    val loadingNextSectionLabel: String? = null,
     val recLoadingMore: Boolean = false,
     val isPullRefreshing: Boolean = false,
     val recError: UiError? = null,
@@ -100,7 +98,8 @@ class MusicViewModel(
     private val repository: MusicRepository,
     private val preferencesRepository: MusicPreferencesRepository,
     val playerController: MusicPlayerController,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val appUpdateManager: AppUpdateManager
 ) : ViewModel() {
 
     private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
@@ -116,26 +115,35 @@ class MusicViewModel(
     val preferences: StateFlow<MusicUserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, MusicUserPreferences())
 
-    private val _playerState = MutableStateFlow(playerController.state.value)
-    val playerState: StateFlow<MusicPlayerUiState> = _playerState.asStateFlow()
+    val themeMode: StateFlow<AppThemeMode> = preferences
+        .map { it.themeMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.SYSTEM)
 
-    private val _progressState = MutableStateFlow(playerController.progressState.value)
-    val progressState: StateFlow<PlaybackProgressState> = _progressState.asStateFlow()
+    val playerState: StateFlow<MusicPlayerUiState> = playerController.state
 
-    private val _isPlayingState = MutableStateFlow(playerController.state.value.isPlaying)
-    val isPlayingState: StateFlow<Boolean> = _isPlayingState.asStateFlow()
+    val progressState: StateFlow<PlaybackProgressState> = playerController.progressState
 
-    private val _isBufferingState = MutableStateFlow(
-        playerController.state.value.isBuffering || playerController.state.value.streamLoading
-    )
-    val isBufferingState: StateFlow<Boolean> = _isBufferingState.asStateFlow()
+    val isPlayingState: StateFlow<Boolean> = playerController.state
+        .map { it.isPlaying }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), playerController.state.value.isPlaying)
+
+    val isBufferingState: StateFlow<Boolean> = playerController.state
+        .map { it.isBuffering || it.streamLoading }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000L),
+            playerController.state.value.isBuffering || playerController.state.value.streamLoading
+        )
 
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
-    private val _uiState = MutableStateFlow(
-        MusicBrowserUiState(isOffline = !networkMonitor.checkCurrentConnectivity())
-    )
+    val updateState: StateFlow<AppUpdateUiState> = appUpdateManager.uiState
+
+    private val _uiState = MutableStateFlow(MusicBrowserUiState())
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
     private val seenRecVideoIds = HashSet<String>()
@@ -146,162 +154,11 @@ class MusicViewModel(
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
     private var noticeJob: Job? = null
-    private var vmProgressJob: Job? = null
-    private var attachedPlayer: Player? = null
     private var lastLoadedFeedKey: String = ""
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
 
-    private fun activeAttachedPlayer(): Player? {
-        val player = attachedPlayer ?: return null
-        return if (player is MediaController && !player.isConnected) null else player
-    }
-
-    private val media3PlayerListener = object : Player.Listener {
-        private fun isForActiveTrack(player: Player): Boolean {
-            val activeId = _playerState.value.activeTrack?.videoId ?: return false
-            val mediaId = player.currentMediaItem?.mediaId
-            if (mediaId.isNullOrEmpty()) return true
-            return mediaId == activeId
-        }
-
-        override fun onEvents(player: Player, events: Player.Events) {
-            if (!isForActiveTrack(player)) return
-            if (events.containsAny(
-                    Player.EVENT_IS_PLAYING_CHANGED,
-                    Player.EVENT_PLAYBACK_STATE_CHANGED,
-                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
-                    Player.EVENT_IS_LOADING_CHANGED,
-                    Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_POSITION_DISCONTINUITY,
-                    Player.EVENT_MEDIA_ITEM_TRANSITION
-                )
-            ) {
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                if (_playerState.value.streamLoading && !isPlaying) return
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                if (playbackState == Player.STATE_ENDED) {
-                    if (_playerState.value.streamLoading || player.mediaItemCount == 0) return
-                    playerController.clearPendingSeekTarget()
-                    _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
-                    _isPlayingState.value = false
-                    _isBufferingState.value = false
-                    stopVmProgressPolling()
-                    return
-                }
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onIsLoadingChanged(isLoading: Boolean) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player)) return
-                syncFromMedia3Player(player)
-            }
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player) || _playerState.value.streamLoading) return
-                stopVmProgressPolling()
-                _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
-                _isPlayingState.value = false
-                _isBufferingState.value = false
-            }
-        }
-
-        override fun onPositionDiscontinuity(
-            oldPosition: Player.PositionInfo,
-            newPosition: Player.PositionInfo,
-            reason: Int
-        ) {
-            activeAttachedPlayer()?.let { player ->
-                if (!isForActiveTrack(player) || _playerState.value.streamLoading) return
-                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
-                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
-                ) {
-                    playerController.clearPendingSeekTarget()
-                }
-                val posSec = max(0L, newPosition.positionMs) / 1000.0
-                _progressState.update { it.copy(currentTimeSec = posSec) }
-                syncFromMedia3Player(player)
-            }
-        }
-    }
-
     init {
-        viewModelScope.launch(vmErrorHandler) {
-            playerController.state.collect { controllerState ->
-                val player = activeAttachedPlayer()
-                val mergedState = if (player != null && controllerState.activeTrack != null) {
-                    mergeLiveMedia3State(controllerState, player)
-                } else {
-                    controllerState
-                }
-                _playerState.value = mergedState
-                _isPlayingState.value = mergedState.isPlaying
-                _isBufferingState.value = mergedState.isBuffering || mergedState.streamLoading
-                if (player != null && mergedState.activeTrack != null) {
-                    syncProgressAndPollingFromMedia3(player, mergedState)
-                } else if (mergedState.activeTrack == null) {
-                    stopVmProgressPolling()
-                }
-            }
-        }
-
-        viewModelScope.launch(vmErrorHandler) {
-            playerController.progressState.collect { controllerProgress ->
-                _progressState.value = controllerProgress
-            }
-        }
-
-        viewModelScope.launch(vmErrorHandler) {
-            playerController.activePlayerFlow.collect { player ->
-                attachedPlayer?.removeListener(media3PlayerListener)
-                attachedPlayer = player
-                val live = activeAttachedPlayer()
-                if (live != null) {
-                    live.addListener(media3PlayerListener)
-                    syncFromMedia3Player(live)
-                } else {
-                    stopVmProgressPolling()
-                }
-            }
-        }
-
         viewModelScope.launch(vmErrorHandler) {
             try {
                 val saved = authClient.loadSavedSession()
@@ -314,7 +171,8 @@ class MusicViewModel(
         }
 
         viewModelScope.launch(vmErrorHandler) {
-            var wasOffline = !networkMonitor.checkCurrentConnectivity()
+            var wasOffline = !withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
+            _uiState.update { it.copy(isOffline = wasOffline) }
             networkMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isOffline = !online) }
                 if (wasOffline && online) {
@@ -343,162 +201,71 @@ class MusicViewModel(
         }
 
         viewModelScope.launch(vmErrorHandler) {
-            preferences.collect { prefs ->
-                val nextKey = "${prefs.searchSource.apiValue}|${_uiState.value.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
-                if (nextKey != lastLoadedFeedKey) {
-                    loadInitialDiscovery(bypassCache = false)
-                }
-                val sourceChanged = lastSearchSource != null && lastSearchSource != prefs.searchSource
-                lastSearchSource = prefs.searchSource
-                if (sourceChanged) {
-                    val submitted = _uiState.value.submittedQuery
-                    if (submitted.isNotBlank()) {
-                        executeSearch(submitted, filterOverride = "")
+            preferences
+                .map { Triple(it.searchSource, it.selectedLanguages, it.preferredAudioQuality) }
+                .distinctUntilChanged()
+                .collect { (searchSource, selectedLanguages, _) ->
+                    val nextKey = "${searchSource.apiValue}|${_uiState.value.selectedMood}|${selectedLanguages.joinToString(",")}"
+                    if (nextKey != lastLoadedFeedKey) {
+                        loadInitialDiscovery(bypassCache = false)
+                    }
+                    val sourceChanged = lastSearchSource != null && lastSearchSource != searchSource
+                    lastSearchSource = searchSource
+                    if (sourceChanged) {
+                        val submitted = _uiState.value.submittedQuery
+                        if (submitted.isNotBlank()) {
+                            executeSearch(submitted, filterOverride = "")
+                        }
                     }
                 }
+        }
+
+        // Check Cloudflare version.json silently on app startup when online (deferred off first frame)
+        viewModelScope.launch(vmErrorHandler) {
+            delay(1_200L)
+            val isOnline = withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
+            if (isOnline) {
+                appUpdateManager.checkForUpdate(isManual = false)
             }
         }
+    }
+
+    fun checkForAppUpdate(isManual: Boolean = true) {
+        if (!networkMonitor.checkCurrentConnectivity()) {
+            if (isManual) showErrorNotice("You're offline. Connect to the internet to check for updates.")
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            when (val result = appUpdateManager.checkForUpdate(isManual = isManual)) {
+                is AppUpdateStatus.UpToDate -> {
+                    if (isManual) showNotice("SD MUSIC v${result.currentVersionName} is up to date.")
+                }
+                is AppUpdateStatus.Error -> {
+                    if (isManual) showErrorNotice(result.message)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun markAppUpdateApplied(manifest: AppVersionManifest) {
+        appUpdateManager.markUpdateApplied(manifest)
+    }
+
+    fun showPendingUpdatePrompt() {
+        appUpdateManager.showPendingPromptIfAny()
+    }
+
+    fun dismissUpdateDialog() {
+        appUpdateManager.dismissUpdateDialog()
+    }
+
+    fun dismissRestartDialog() {
+        appUpdateManager.dismissRestartDialog()
     }
 
     fun syncPlaybackFromMedia3() {
         playerController.syncPlaybackStateFromController()
-        activeAttachedPlayer()?.let { syncFromMedia3Player(it) }
-    }
-
-    private fun mergeLiveMedia3State(
-        base: MusicPlayerUiState,
-        player: Player
-    ): MusicPlayerUiState {
-        val activeId = base.activeTrack?.videoId ?: return base
-        val mediaId = player.currentMediaItem?.mediaId
-        if (!mediaId.isNullOrEmpty() && mediaId != activeId) return base
-
-        val playbackState = player.playbackState
-        val actualPlaying = player.isPlaying
-        val playWhenReady = player.playWhenReady
-
-        val resolvedBuffering = when {
-            base.streamLoading -> true
-            actualPlaying -> false
-            playbackState == Player.STATE_BUFFERING -> playWhenReady
-            else -> false
-        }
-        val resolvedStreamLoading = if (actualPlaying || playbackState == Player.STATE_READY) {
-            false
-        } else {
-            base.streamLoading
-        }
-        val resolvedPlayableReady = actualPlaying ||
-            playbackState == Player.STATE_READY ||
-            (base.isPlayableReady && playbackState == Player.STATE_BUFFERING)
-        val resolvedError = if (actualPlaying || playbackState == Player.STATE_READY) null else base.playbackError
-
-        return if (
-            base.isPlaying == actualPlaying &&
-            base.isBuffering == resolvedBuffering &&
-            base.streamLoading == resolvedStreamLoading &&
-            base.isPlayableReady == resolvedPlayableReady &&
-            base.playbackError == resolvedError
-        ) {
-            base
-        } else {
-            base.copy(
-                isPlaying = actualPlaying,
-                isBuffering = resolvedBuffering,
-                streamLoading = resolvedStreamLoading,
-                isPlayableReady = resolvedPlayableReady,
-                playbackError = resolvedError
-            )
-        }
-    }
-
-    private fun syncFromMedia3Player(player: Player) {
-        val current = _playerState.value
-        val activeId = current.activeTrack?.videoId ?: return
-        val mediaId = player.currentMediaItem?.mediaId
-        if (!mediaId.isNullOrEmpty() && mediaId != activeId) return
-
-        val updated = mergeLiveMedia3State(current, player)
-        if (updated != current) {
-            _playerState.value = updated
-        }
-        _isPlayingState.value = updated.isPlaying
-        _isBufferingState.value = updated.isBuffering || updated.streamLoading
-        syncProgressAndPollingFromMedia3(player, updated)
-    }
-
-    private fun syncProgressAndPollingFromMedia3(
-        player: Player,
-        resolvedState: MusicPlayerUiState
-    ) {
-        val playbackState = player.playbackState
-        val actualPlaying = player.isPlaying
-        val playWhenReady = player.playWhenReady
-
-        if (!resolvedState.streamLoading && (playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)) {
-            val rawPosSec = max(0L, player.currentPosition) / 1000.0
-            val posSec = playerController.resolveEffectivePositionSec(rawPosSec)
-            val durMs = player.duration
-            val prev = _progressState.value
-            val durSec = if (durMs > 0L && durMs != C.TIME_UNSET) {
-                durMs / 1000.0
-            } else {
-                prev.durationSec
-            }
-            val bufferedPosMs = max(0L, player.bufferedPosition)
-            val bufPct = when {
-                durMs > 0L && durMs != C.TIME_UNSET ->
-                    (bufferedPosMs.toDouble() / durMs.toDouble()).toFloat().coerceIn(0f, 1f)
-                else -> (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
-            }
-            if (
-                abs(posSec - prev.currentTimeSec) >= 0.04 ||
-                abs(durSec - prev.durationSec) >= 0.25 ||
-                abs(bufPct - prev.bufferedPercent) >= 0.005f
-            ) {
-                _progressState.value = PlaybackProgressState(
-                    currentTimeSec = posSec,
-                    durationSec = max(durSec, 0.0),
-                    bufferedPercent = bufPct
-                )
-            }
-        }
-
-        val stillBuffering = (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
-            player.isLoading &&
-            player.bufferedPercentage < 100
-        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING) || stillBuffering) {
-            startVmProgressPolling()
-        } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || !playWhenReady) {
-            stopVmProgressPolling()
-        }
-    }
-
-    private fun startVmProgressPolling() {
-        if (vmProgressJob?.isActive == true) return
-        vmProgressJob = viewModelScope.launch(vmErrorHandler) {
-            while (isActive) {
-                val player = activeAttachedPlayer()
-                if (player != null) {
-                    syncFromMedia3Player(player)
-                } else {
-                    break
-                }
-                delay(150L)
-            }
-        }
-    }
-
-    private fun stopVmProgressPolling() {
-        vmProgressJob?.cancel()
-        vmProgressJob = null
-    }
-
-    override fun onCleared() {
-        stopVmProgressPolling()
-        attachedPlayer?.removeListener(media3PlayerListener)
-        attachedPlayer = null
-        super.onCleared()
     }
 
     // -------------------------------------------------------------------------
@@ -926,6 +693,21 @@ class MusicViewModel(
         }
     }
 
+    fun toggleFavoriteTrack(videoId: String, title: String = "") {
+        if (videoId.isBlank()) return
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val added = preferencesRepository.toggleFavoriteTrack(videoId)
+                val label = title.ifBlank { "Track" }
+                showNotice(if (added) "Saved \"$label\" to favorites" else "Removed \"$label\" from favorites")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not update favorite status.")
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Discovery, Mood Chips, Pagination & Pull-to-Refresh Prepend
     // -------------------------------------------------------------------------
@@ -942,12 +724,22 @@ class MusicViewModel(
         lastLoadedFeedKey = feedKey
 
         discoveryJob?.cancel()
+        spotlightMetadataJob?.cancel()
         _uiState.update {
             it.copy(
                 recLoadingInitial = true,
+                loadingNextSectionLabel = "Loading Song mixes...",
                 recLoadingMore = false,
                 recError = null,
-                recLoadMoreError = null
+                recLoadMoreError = null,
+                discoverSpotlight = null,
+                featuredArtists = emptyList(),
+                songMixes = emptyList(),
+                homeSections = emptyList(),
+                recBatches = emptyList(),
+                spotlightMetadata = null,
+                spotlightMetadataLoading = false,
+                spotlightMetadataError = null
             )
         }
 
@@ -957,51 +749,129 @@ class MusicViewModel(
                     playerState.value.activeTrack?.videoId
                 } else null
 
-                val data = repository.getDiscoveryFeed(
+                val seen = HashSet<String>()
+                seenRecVideoIds.clear()
+                pullRefreshPage = 1
+
+                repository.loadDiscoveryFeedProgressive(
                     source = prefs.searchSource,
-                    page = 0,
                     seedVideoId = seedId,
                     mood = mood,
                     languages = prefs.selectedLanguages,
                     bypassCache = bypassCache
-                )
+                ) { chunk ->
+                    when (chunk) {
+                        is MusicDiscoverSectionChunk.CachedFull -> {
+                            val data = chunk.response
+                            val (cleanMixes, cleanSections) = withContext(Dispatchers.Default) {
+                                val mixes = data.songMixes.ifEmpty { data.recommendations }.filter { item ->
+                                    val vid = item.videoId
+                                    vid != null && seen.add(vid)
+                                }
+                                val sections = data.homeSections.map { shelf ->
+                                    shelf.copy(
+                                        items = shelf.items.filter { item ->
+                                            val vid = item.videoId
+                                            if (vid != null) seen.add(vid) else item.title.isNotBlank()
+                                        }
+                                    )
+                                }.filter { it.items.isNotEmpty() }
+                                mixes to sections
+                            }
 
-                val seen = HashSet<String>()
-                val cleanMixes = data.songMixes.ifEmpty { data.recommendations }.filter { item ->
-                    val vid = item.videoId
-                    vid != null && seen.add(vid)
-                }
-                val cleanSections = data.homeSections.map { shelf ->
-                    shelf.copy(
-                        items = shelf.items.filter { item ->
-                            val vid = item.videoId
-                            if (vid != null) seen.add(vid) else item.title.isNotBlank()
+                            seenRecVideoIds.clear()
+                            seenRecVideoIds.addAll(seen)
+
+                            _uiState.update {
+                                it.copy(
+                                    discoverSpotlight = data.spotlight,
+                                    featuredArtists = data.featuredArtists,
+                                    songMixes = cleanMixes,
+                                    homeSections = cleanSections,
+                                    recBatches = emptyList(),
+                                    recNextPage = data.nextPage,
+                                    recHasMore = data.hasMore,
+                                    recLoadingInitial = false,
+                                    loadingNextSectionLabel = null,
+                                    recError = null,
+                                    recLoadMoreError = null
+                                )
+                            }
+
+                            val spotlightTrack = data.spotlight?.track ?: cleanMixes.firstOrNull()
+                            if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
+                                loadSpotlightMetadata(spotlightTrack)
+                            }
                         }
-                    )
-                }.filter { it.items.isNotEmpty() }
 
-                seenRecVideoIds.clear()
-                seenRecVideoIds.addAll(seen)
-                pullRefreshPage = 1
+                        is MusicDiscoverSectionChunk.SongMixesReady -> {
+                            val cleanMixes = withContext(Dispatchers.Default) {
+                                chunk.songMixes.filter { item ->
+                                    val vid = item.videoId
+                                    vid != null && seen.add(vid)
+                                }
+                            }
+                            seenRecVideoIds.addAll(seen)
+                            _uiState.update {
+                                it.copy(
+                                    songMixes = cleanMixes,
+                                    recNextPage = chunk.nextPage,
+                                    recHasMore = chunk.hasMore,
+                                    recLoadingInitial = false,
+                                    loadingNextSectionLabel = chunk.nextLoadingLabel,
+                                    recError = null,
+                                    recLoadMoreError = null
+                                )
+                            }
+                        }
 
-                _uiState.update {
-                    it.copy(
-                        discoverSpotlight = data.spotlight,
-                        featuredArtists = data.featuredArtists,
-                        songMixes = cleanMixes,
-                        homeSections = cleanSections,
-                        recBatches = emptyList(),
-                        recNextPage = data.nextPage,
-                        recHasMore = data.hasMore,
-                        recLoadingInitial = false,
-                        recError = null,
-                        recLoadMoreError = null
-                    )
-                }
+                        is MusicDiscoverSectionChunk.FeaturedArtistsReady -> {
+                            _uiState.update {
+                                it.copy(
+                                    featuredArtists = chunk.featuredArtists,
+                                    loadingNextSectionLabel = chunk.nextLoadingLabel
+                                )
+                            }
+                        }
 
-                val spotlightTrack = data.spotlight?.track ?: cleanMixes.firstOrNull()
-                if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
-                    loadSpotlightMetadata(spotlightTrack)
+                        is MusicDiscoverSectionChunk.HomeShelfReady -> {
+                            val cleanItems = withContext(Dispatchers.Default) {
+                                chunk.shelf.items.filter { item ->
+                                    val vid = item.videoId
+                                    if (vid != null) seen.add(vid) else item.title.isNotBlank()
+                                }
+                            }
+                            seenRecVideoIds.addAll(seen)
+                            if (cleanItems.isNotEmpty()) {
+                                val cleanShelf = chunk.shelf.copy(items = cleanItems)
+                                _uiState.update { st ->
+                                    val updated = st.homeSections.filterNot { it.id == cleanShelf.id } + cleanShelf
+                                    st.copy(
+                                        homeSections = updated,
+                                        loadingNextSectionLabel = chunk.nextLoadingLabel
+                                    )
+                                }
+                            } else {
+                                _uiState.update { st ->
+                                    st.copy(loadingNextSectionLabel = chunk.nextLoadingLabel)
+                                }
+                            }
+                        }
+
+                        is MusicDiscoverSectionChunk.SpotlightReady -> {
+                            _uiState.update { st ->
+                                st.copy(
+                                    discoverSpotlight = chunk.spotlight,
+                                    loadingNextSectionLabel = null
+                                )
+                            }
+                            val spotlightTrack = chunk.spotlight?.track ?: _uiState.value.songMixes.firstOrNull()
+                            if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
+                                delay(220L)
+                                loadSpotlightMetadata(spotlightTrack)
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1009,6 +879,7 @@ class MusicViewModel(
                 _uiState.update {
                     it.copy(
                         recLoadingInitial = false,
+                        loadingNextSectionLabel = null,
                         recError = ErrorMapper.toUiError(
                             e,
                             fallbackMessage = "Unable to load music discovery feed.",
@@ -1153,9 +1024,14 @@ class MusicViewModel(
                             openPlaylist(screen.playlistId, screen.titleHint)
                             return@launch
                         }
-                        val existingIds = currentPlaylist.tracks.map { it.videoId }.toSet()
+                        val existingIds = withContext(Dispatchers.Default) {
+                            currentPlaylist.tracks.map { it.videoId }.toSet()
+                        }
                         var newTracks = try {
-                            repository.getPlaylistDetails(screen.playlistId).tracks.filter { it.videoId !in existingIds }
+                            val fetched = repository.getPlaylistDetails(screen.playlistId).tracks
+                            withContext(Dispatchers.Default) {
+                                fetched.filter { it.videoId !in existingIds }
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1173,20 +1049,22 @@ class MusicViewModel(
                                 languages = prefs.selectedLanguages,
                                 bypassCache = true
                             )
-                            newTracks = fresh.recommendations
-                                .filter { it.videoId != null && it.videoId !in existingIds }
-                                .take(8)
-                                .map { item ->
-                                    MusicAlbumTrack(
-                                        videoId = item.videoId!!,
-                                        title = item.title,
-                                        artists = item.artists,
-                                        duration = item.duration,
-                                        durationSeconds = item.durationSeconds,
-                                        thumbnail = item.thumbnail,
-                                        isExplicit = item.isExplicit
-                                    )
-                                }
+                            newTracks = withContext(Dispatchers.Default) {
+                                fresh.recommendations
+                                    .filter { it.videoId != null && it.videoId !in existingIds }
+                                    .take(8)
+                                    .map { item ->
+                                        MusicAlbumTrack(
+                                            videoId = item.videoId!!,
+                                            title = item.title,
+                                            artists = item.artists,
+                                            duration = item.duration,
+                                            durationSeconds = item.durationSeconds,
+                                            thumbnail = item.thumbnail,
+                                            isExplicit = item.isExplicit
+                                        )
+                                    }
+                            }
                         }
 
                         if (newTracks.isNotEmpty()) {
@@ -1213,29 +1091,37 @@ class MusicViewModel(
                             loadInitialDiscovery(bypassCache = true)
                             return@launch
                         }
-                        val existingIds = st.songMixes.mapNotNull { it.videoId }.toSet()
+                        val existingIds = withContext(Dispatchers.Default) {
+                            st.songMixes.mapNotNull { it.videoId }.toSet()
+                        }
                         var pageToFetch = maxOf(pullRefreshPage, st.recNextPage ?: 1)
                         if (pageToFetch > 40) pageToFetch = 1
                         pullRefreshPage = if (pageToFetch >= 40) 1 else pageToFetch + 1
 
-                        var fresh = repository.getDiscoveryFeed(
+                        val firstResp = repository.getDiscoveryFeed(
                             source = prefs.searchSource,
                             page = pageToFetch,
                             mood = st.selectedMood,
                             languages = prefs.selectedLanguages,
                             bypassCache = true
-                        ).recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                        )
+                        var fresh = withContext(Dispatchers.Default) {
+                            firstResp.recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                        }
 
                         if (fresh.isEmpty()) {
                             val fallbackPage = if (pageToFetch >= 40) 1 else pageToFetch + 1
                             pullRefreshPage = if (fallbackPage >= 40) 1 else fallbackPage + 1
-                            fresh = repository.getDiscoveryFeed(
+                            val secondResp = repository.getDiscoveryFeed(
                                 source = prefs.searchSource,
                                 page = fallbackPage,
                                 mood = st.selectedMood,
                                 languages = prefs.selectedLanguages,
                                 bypassCache = true
-                            ).recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                            )
+                            fresh = withContext(Dispatchers.Default) {
+                                secondResp.recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                            }
                             pageToFetch = fallbackPage
                         }
 
@@ -1431,11 +1317,37 @@ class MusicViewModel(
                     if (openPlayerOnPlay) openNowPlaying()
                     return
                 }
-                val qTracks = contextQueue.mapNotNull { it.toQueueTrack() }.ifEmpty { listOf(track) }
-                val idx = qTracks.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
-                playerController.loadAndPlayTrack(track, qTracks, idx)
-                if (openPlayerOnPlay) openNowPlaying()
+                if (contextQueue.size <= 16) {
+                    val qTracks = contextQueue.mapNotNull { it.toQueueTrack() }.ifEmpty { listOf(track) }
+                    val idx = qTracks.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
+                    playerController.loadAndPlayTrack(track, qTracks, idx)
+                    if (openPlayerOnPlay) openNowPlaying()
+                } else {
+                    viewModelScope.launch(vmErrorHandler) {
+                        val (qTracks, idx) = withContext(Dispatchers.Default) {
+                            val mapped = contextQueue.mapNotNull { it.toQueueTrack() }.ifEmpty { listOf(track) }
+                            val foundIdx = mapped.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
+                            mapped to foundIdx
+                        }
+                        playerController.loadAndPlayTrack(track, qTracks, idx)
+                        if (openPlayerOnPlay) openNowPlaying()
+                    }
+                }
             }
+        }
+    }
+
+    fun playAllSongMixes() {
+        val mixes = _uiState.value.songMixes
+        if (mixes.isEmpty()) {
+            showErrorNotice("No playable tracks found in this collection.")
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            val tracks = withContext(Dispatchers.Default) {
+                mixes.mapNotNull { it.toQueueTrack() }
+            }
+            playTracksQueue(tracks, 0, openPlayer = true)
         }
     }
 
@@ -1496,11 +1408,19 @@ class MusicViewModel(
         private val repository: MusicRepository,
         private val preferencesRepository: MusicPreferencesRepository,
         private val playerController: MusicPlayerController,
-        private val networkMonitor: NetworkMonitor
+        private val networkMonitor: NetworkMonitor,
+        private val appUpdateManager: AppUpdateManager
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MusicViewModel(authClient, repository, preferencesRepository, playerController, networkMonitor) as T
+            return MusicViewModel(
+                authClient = authClient,
+                repository = repository,
+                preferencesRepository = preferencesRepository,
+                playerController = playerController,
+                networkMonitor = networkMonitor,
+                appUpdateManager = appUpdateManager
+            ) as T
         }
     }
 }

@@ -22,12 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.data.model.*
-import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -37,7 +37,7 @@ fun PlaylistDetailScreen(
     isLoading: Boolean,
     isPullRefreshing: Boolean,
     error: UiError?,
-    playerState: MusicPlayerUiState,
+    activeVideoId: String?,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onRefreshPrepend: () -> Unit,
@@ -46,7 +46,6 @@ fun PlaylistDetailScreen(
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit
 ) {
-    val activeVideoId = playerState.activeTrack?.videoId
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -88,10 +87,12 @@ fun PlaylistDetailScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isCompact = maxWidth < 360.dp
-            val hPad = if (isCompact) 12.dp else 16.dp
-            val heroArtSize = if (isCompact) 88.dp else 112.dp
-            val bottomPad = navBottomPad + if (playerState.activeTrack != null) 112.dp else 28.dp
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val hPad = responsive.horizontalMargin
+            val heroArtSize = responsive.heroArtSize
+            val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
 
         val stateKey = when {
             isLoading && playlistDetails == null -> 0
@@ -143,7 +144,7 @@ fun PlaylistDetailScreen(
                     isRefreshing = isPullRefreshing,
                     onRefresh = onRefreshPrepend,
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize()
                 ) {
                     val listState = rememberLazyListState()
@@ -153,14 +154,14 @@ fun PlaylistDetailScreen(
                         contentPadding = PaddingValues(
                             start = hPad,
                             end = hPad,
-                            top = 12.dp,
+                            top = 8.dp,
                             bottom = bottomPad
                         ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item(key = "playlist_header", contentType = "playlist_header") {
                             Surface(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                                 tonalElevation = 2.dp
@@ -168,8 +169,8 @@ fun PlaylistDetailScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(if (isCompact) 14.dp else 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        .padding(responsive.cardPadding),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -330,7 +331,7 @@ fun PlaylistDetailScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = track.artists.displayNames(),
+                                            text = asSearchItem.subtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

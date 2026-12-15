@@ -25,12 +25,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.data.model.*
-import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,7 +39,7 @@ fun ArtistDetailScreen(
     artistDetails: MusicArtistDetails?,
     isLoading: Boolean,
     error: UiError?,
-    playerState: MusicPlayerUiState,
+    activeVideoId: String?,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
@@ -49,7 +49,6 @@ fun ArtistDetailScreen(
     onOpenAlbum: (String, String?) -> Unit,
     onOpenArtist: (String, String?) -> Unit
 ) {
-    val activeVideoId = playerState.activeTrack?.videoId
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -80,11 +79,13 @@ fun ArtistDetailScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isCompact = maxWidth < 360.dp
-            val hPad = if (isCompact) 12.dp else 16.dp
-            val heroAvatarSize = if (isCompact) 76.dp else 92.dp
-            val releaseCardWidth = if (isCompact) 126.dp else 142.dp
-            val bottomPad = navBottomPad + if (playerState.activeTrack != null) 112.dp else 28.dp
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val hPad = responsive.horizontalMargin
+            val heroAvatarSize = responsive.artistCircleSize
+            val releaseCardWidth = responsive.shelfCardSize
+            val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
 
         val stateKey = when {
             isLoading && artistDetails == null -> 0
@@ -134,20 +135,20 @@ fun ArtistDetailScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = hPad,
                         end = hPad,
-                        top = 12.dp,
+                        top = 8.dp,
                         bottom = bottomPad
                     ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(responsive.sectionSpacing)
                 ) {
                     // Artist Header Card
                     item(key = "artist_header", contentType = "artist_header") {
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                             tonalElevation = 2.dp
@@ -155,8 +156,8 @@ fun ArtistDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(if (isCompact) 14.dp else 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    .padding(responsive.cardPadding),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -280,9 +281,12 @@ fun ArtistDetailScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val songSubtitle = remember(song.album?.name, song.artists, song.subtitle, artistDetails.name) {
+                                            song.album?.name
+                                                ?: song.artists.displayNames(song.subtitle.ifBlank { artistDetails.name })
+                                        }
                                         Text(
-                                            text = song.album?.name
-                                                ?: song.artists.displayNames(song.subtitle.ifBlank { artistDetails.name }),
+                                            text = songSubtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

@@ -15,12 +15,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.theme.isSdDarkTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -35,7 +37,8 @@ fun TrackMetadataCard(
     onQueueTrack: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
-    onOpenLyrics: (() -> Unit)? = null
+    onOpenLyrics: (() -> Unit)? = null,
+    glassStyle: Boolean = false
 ) {
     val metaStateKey = when {
         loading && metadata == null -> 0
@@ -72,16 +75,28 @@ fun TrackMetadataCard(
         )
     }
 
+    val isDark = isSdDarkTheme()
+    val cardContainerColor = if (glassStyle) {
+        MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.36f else 0.56f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = if (glassStyle) {
+        Color.White.copy(alpha = if (isDark) 0.24f else 0.78f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    }
+
     Card(
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = BorderStroke(1.dp, cardBorderColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isCompact = maxWidth < 340.dp
-            val cardPadding = if (isCompact) 14.dp else 16.dp
-            val artSize = if (isCompact) 60.dp else 68.dp
+            val cardPadding = if (isCompact) 10.dp else 12.dp
+            val artSize = if (isCompact) 56.dp else 64.dp
 
         Column(
             modifier = Modifier.padding(cardPadding),
@@ -242,7 +257,11 @@ fun TrackMetadataCard(
                 )
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    color = if (glassStyle) {
+                        if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.48f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
@@ -368,7 +387,8 @@ fun ArtistMetadataCard(
     activeVideoId: String?,
     onPlayTrack: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
-    onOpenAlbum: (String, String?) -> Unit
+    onOpenAlbum: (String, String?) -> Unit,
+    glassStyle: Boolean = false
 ) {
     if (loading && metadata == null) {
         MetadataCardLoadingPlaceholder()
@@ -377,17 +397,28 @@ fun ArtistMetadataCard(
     val data = metadata ?: return
     val artist = data.artist ?: return
     var bioExpanded by remember(artist.browseId) { mutableStateOf(false) }
+    val isDark = isSdDarkTheme()
+    val cardContainerColor = if (glassStyle) {
+        MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.36f else 0.56f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = if (glassStyle) {
+        Color.White.copy(alpha = if (isDark) 0.24f else 0.78f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = BorderStroke(1.dp, cardBorderColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isCompact = maxWidth < 340.dp
-            val cardPadding = if (isCompact) 14.dp else 16.dp
-            val avatarSize = if (isCompact) 56.dp else 64.dp
+            val cardPadding = if (isCompact) 10.dp else 12.dp
+            val avatarSize = if (isCompact) 52.dp else 60.dp
             val releaseWidth = if (isCompact) 94.dp else 104.dp
 
         Column(

@@ -44,6 +44,26 @@ class MusicRepository(
         )
     }
 
+    suspend fun loadDiscoveryFeedProgressive(
+        source: MusicSearchSource,
+        seedVideoId: String? = null,
+        seedQuery: String? = null,
+        mood: String = "all",
+        languages: List<String> = emptyList(),
+        bypassCache: Boolean = false,
+        onSection: suspend (MusicDiscoverSectionChunk) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        api.loadMusicDiscoveryFeedProgressive(
+            source = source,
+            seedVideoId = seedVideoId,
+            seedQuery = seedQuery,
+            mood = mood,
+            languages = languages,
+            bypassCache = bypassCache,
+            onSection = onSection
+        )
+    }
+
     suspend fun getSongDetails(videoId: String): MusicSongDetails = withContext(Dispatchers.IO) {
         api.getSongDetails(videoId)
     }

@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
 import com.sdmusic.app.ui.screens.SdMusicApp
@@ -35,7 +36,8 @@ class MainActivity : ComponentActivity() {
             repository = app.musicRepository,
             preferencesRepository = app.preferencesRepository,
             playerController = app.playerController,
-            networkMonitor = app.networkMonitor
+            networkMonitor = app.networkMonitor,
+            appUpdateManager = app.appUpdateManager
         )
     }
 
@@ -48,8 +50,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            val prefs by musicViewModel.preferences.collectAsStateWithLifecycle()
-            SdMusicTheme(themeMode = prefs.themeMode) {
+            val themeMode by musicViewModel.themeMode.collectAsStateWithLifecycle()
+            SdMusicTheme(themeMode = themeMode) {
                 SdMusicApp(viewModel = musicViewModel)
             }
         }
@@ -60,6 +62,9 @@ class MainActivity : ComponentActivity() {
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         musicViewModel.playerController.syncDeviceVolume(force = true)
         musicViewModel.syncPlaybackFromMedia3()
+        if (musicViewModel.updateState.value.status is AppUpdateStatus.ReadyToRestart) {
+            musicViewModel.showPendingUpdatePrompt()
+        }
     }
 
     @SuppressLint("RestrictedApi")

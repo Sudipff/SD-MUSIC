@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -166,6 +167,8 @@ class MusicPlayerController(
 
     private val volumeSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
+            val path = uri?.toString()
+            if (path != null && !path.contains("volume", ignoreCase = true)) return
             syncDeviceVolume(force = false)
         }
     }
@@ -194,27 +197,6 @@ class MusicPlayerController(
             }
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isEventForCurrentTrack()) return
-            if (_state.value.streamLoading && !isPlaying) return
-            syncPlaybackStateFromController()
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (!isEventForCurrentTrack()) return
-            syncPlaybackStateFromController()
-        }
-
-        override fun onIsLoadingChanged(isLoading: Boolean) {
-            if (!isEventForCurrentTrack()) return
-            syncPlaybackStateFromController()
-        }
-
-        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            if (!isEventForCurrentTrack()) return
-            syncPlaybackStateFromController()
-        }
-
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -228,7 +210,6 @@ class MusicPlayerController(
                 lastSeekTargetSec = null
             }
             _progressState.update { it.copy(currentTimeSec = posSec) }
-            syncPlaybackStateFromController()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -240,9 +221,7 @@ class MusicPlayerController(
                 _state.update { it.copy(isPlaying = false, isBuffering = false) }
                 stopPositionTicker()
                 handleTrackEnded()
-                return
             }
-            syncPlaybackStateFromController()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -256,6 +235,10 @@ class MusicPlayerController(
             val failedOption = streams.getOrNull(_state.value.selectedStreamIdx)
 
             if (failedOption != null && (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error))) {
+                Log.w(
+                    "SdMusicStream",
+                    "Playback error HTTP ${httpCode ?: "timeout"} videoId=${activeTrack?.videoId} source=${failedOption.source}; attempting fallback/refresh"
+                )
                 failedStreamSources.add(failedOption.source)
             }
 
@@ -510,6 +493,18 @@ class MusicPlayerController(
 
     override fun hasActiveQueue(): Boolean = _state.value.queue.isNotEmpty() || _state.value.activeTrack != null
 
+    override fun isTransitioningTrack(): Boolean {
+        val st = _state.value
+        return st.activeTrack != null && st.streamLoading
+    }
+
+    override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean {
+        val st = _state.value
+        val activeId = st.activeTrack?.videoId ?: return false
+        if (st.streamLoading) return false
+        return currentMediaId.isNullOrEmpty() || currentMediaId != activeId || st.playbackError != null
+    }
+
     override fun skipToNextFromSession() {
         scope.launch { playNextTrack() }
     }
@@ -526,6 +521,7 @@ class MusicPlayerController(
         val player = currentPlayer() ?: return
         val st = _state.value
         val activeId = st.activeTrack?.videoId ?: return
+        if (st.streamLoading) return
         val mediaId = player.currentMediaItem?.mediaId
         if (!mediaId.isNullOrEmpty() && mediaId != activeId) return
 
@@ -666,12 +662,6 @@ class MusicPlayerController(
         hasAttemptedExpiredUrlRefresh = false
         lastSeekTargetSec = null
 
-        // Halt previous item cleanly so delayed player events from the old track cannot affect the new one
-        mediaController?.takeIf { it.isConnected }?.let { controller ->
-            controller.playWhenReady = false
-            controller.stop()
-            controller.clearMediaItems()
-        }
         stopPositionTicker()
 
         _progressState.value = PlaybackProgressState(
@@ -680,6 +670,8 @@ class MusicPlayerController(
             bufferedPercent = 0f
         )
 
+        // Update UI state FIRST so SdMusicPlaybackService.isTransitioningTrack() is immediately true
+        // before pausing old audio, keeping the MediaSession & foreground notification continuously active.
         _state.update {
             it.copy(
                 queue = resolvedQueue,
@@ -700,6 +692,17 @@ class MusicPlayerController(
                 streamData = null,
                 lyricsData = null
             )
+        }
+
+        // Silence and pause previous audio WITHOUT calling stop() or clearMediaItems(), so ExoPlayer
+        // never drops to STATE_IDLE / 0 items and the MediaSession + notification never flicker or stop.
+        val activePlayer = currentPlayer()
+        if (activePlayer != null) {
+            activePlayer.volume = 0f
+            activePlayer.pause()
+            updateTransitioningMediaSessionMetadata(track)
+        } else {
+            connectToMediaService()
         }
 
         trackLoadJob = scope.launch {
@@ -774,6 +777,7 @@ class MusicPlayerController(
                             )
                         )
                     }
+                    SdMusicPlaybackService.refreshNotification()
                 } else {
                     val chosenIdx = 0
                     attemptedFallbackStreamIndices.add(chosenIdx)
@@ -814,6 +818,7 @@ class MusicPlayerController(
                         )
                     )
                 }
+                SdMusicPlaybackService.refreshNotification()
             }
 
             // Apply song details, metadata, and lyrics as they complete
@@ -822,17 +827,20 @@ class MusicPlayerController(
                 _progressState.update {
                     it.copy(durationSec = max(it.durationSec, (details?.durationSeconds ?: 0).toDouble()))
                 }
-                _state.update { state ->
-                    val updatedQueue = if (state.queue.size <= 1 && !details?.related.isNullOrEmpty()) {
+                val currentQueue = _state.value.queue
+                val expandedQueue = if (currentQueue.size <= 1 && !details?.related.isNullOrEmpty()) {
+                    withContext(Dispatchers.Default) {
                         val relatedTracks = details!!.related.mapNotNull { it.toQueueTrack() }
-                        (state.queue + relatedTracks).distinctBy { it.videoId }
-                    } else {
-                        state.queue
+                        (currentQueue + relatedTracks).distinctBy { it.videoId }
                     }
+                } else {
+                    null
+                }
+                _state.update { state ->
                     state.copy(
                         songDetails = details,
                         songLoading = false,
-                        queue = updatedQueue
+                        queue = if (expandedQueue != null && state.queue.size <= 1) expandedQueue else state.queue
                     )
                 }
                 if (details != null) {
@@ -970,8 +978,8 @@ class MusicPlayerController(
     ) {
         val option = streamData.streams.getOrNull(streamIdx) ?: return
         val sessionId = playbackSessionCounter.get()
-        val controller = mediaController?.takeIf { it.isConnected }
-        if (controller == null) {
+        val player = currentPlayer()
+        if (player == null) {
             pendingPlaybackAction = {
                 if (_state.value.activeTrack?.videoId == track.videoId && sessionId == playbackSessionCounter.get()) {
                     playResolvedStreamOption(track, streamData, streamIdx, startPositionMs)
@@ -981,7 +989,7 @@ class MusicPlayerController(
             controllerConnectTimeoutJob?.cancel()
             controllerConnectTimeoutJob = scope.launch {
                 delay(7_000L)
-                if (sessionId == playbackSessionCounter.get() && mediaController?.isConnected != true) {
+                if (sessionId == playbackSessionCounter.get() && currentPlayer() == null) {
                     pendingPlaybackAction = null
                     _state.update {
                         it.copy(
@@ -995,6 +1003,7 @@ class MusicPlayerController(
                             )
                         )
                     }
+                    SdMusicPlaybackService.refreshNotification()
                 }
             }
             return
@@ -1017,10 +1026,11 @@ class MusicPlayerController(
         val mediaItem = mediaItemBuilder.build()
 
         _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, isPlayableReady = false, playbackError = null) }
-        controller.volume = 1f
-        controller.setMediaItem(mediaItem, startPositionMs)
-        controller.playWhenReady = true
-        controller.prepare()
+        player.volume = 1f
+        player.setMediaItem(mediaItem, startPositionMs)
+        player.playWhenReady = true
+        player.prepare()
+        SdMusicPlaybackService.refreshNotification()
         startPositionTicker()
         startBufferingWatchdog(track, streamData, streamIdx, startPositionMs, sessionId)
     }
@@ -1060,6 +1070,27 @@ class MusicPlayerController(
                 }
             }
             .build()
+    }
+
+    /**
+     * Immediately updates the MediaSession notification's metadata to the incoming track while its
+     * stream URL is resolving, preserving the existing ExoPlayer localConfiguration/mediaId so the
+     * MediaSession stays active without flickering or triggering stale track events.
+     */
+    private fun updateTransitioningMediaSessionMetadata(nextTrack: QueueTrack) {
+        val player = SdMusicPlaybackService.activePlayerFlow.value ?: return
+        val currentItem = player.currentMediaItem ?: return
+        if (currentItem.localConfiguration == null) return
+        val currentIdx = player.currentMediaItemIndex
+        if (currentIdx < 0 || currentIdx >= player.mediaItemCount) return
+        val nextMetadata = buildTrackMediaMetadata(nextTrack, details = null)
+        if (currentItem.mediaMetadata != nextMetadata) {
+            val updatedItem = currentItem.buildUpon()
+                .setMediaMetadata(nextMetadata)
+                .build()
+            runCatching { player.replaceMediaItem(currentIdx, updatedItem) }
+        }
+        SdMusicPlaybackService.refreshNotification()
     }
 
     private fun updateActiveMediaSessionMetadata(
@@ -1166,13 +1197,20 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
-        if (_state.value.streamLoading) return
+        val st = _state.value
+        if (st.streamLoading) return
         val player = currentPlayer()
         if (player == null) {
             connectToMediaService()
-            if (_state.value.activeTrack != null) {
+            if (st.activeTrack != null) {
                 retryCurrentTrack()
             }
+            return
+        }
+
+        val activeId = st.activeTrack?.videoId
+        if (activeId != null && player.currentMediaItem?.mediaId != activeId) {
+            retryCurrentTrack()
             return
         }
 
@@ -1526,7 +1564,7 @@ class MusicPlayerController(
         positionTickerJob = scope.launch {
             while (isActive) {
                 syncPlaybackStateFromController()
-                delay(150L)
+                delay(200L)
             }
         }
     }

@@ -1,0 +1,1066 @@
+package com.sdmusic.app.ui.theme
+
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import coil.size.Size as CoilSize
+import coil.transform.Transformation
+import kotlin.math.roundToInt
+
+/**
+ * Lightweight 2-pass box blur transformation used only on Android 8-11 (API < 31)
+ * where Jetpack Compose's GPU Modifier.blur is a no-op.
+ */
+private class FastBoxBlurTransformation(private val radius: Int = 6) : Transformation {
+    override val cacheKey: String = "sd_fast_box_blur_$radius"
+
+    override suspend fun transform(input: Bitmap, size: CoilSize): Bitmap {
+        val src = if (input.config == Bitmap.Config.ARGB_8888 && input.isMutable) {
+            input
+        } else {
+            input.copy(Bitmap.Config.ARGB_8888, true) ?: return input
+        }
+        val w = src.width
+        val h = src.height
+        if (w <= 2 || h <= 2 || radius < 1) return src
+
+        val r = radius.coerceAtMost(minOf(w, h) / 2)
+        val pixels = IntArray(w * h)
+        val temp = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        repeat(2) {
+            // Horizontal pass
+            for (y in 0 until h) {
+                val rowOffset = y * w
+                for (x in 0 until w) {
+                    var aSum = 0
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    val xStart = maxOf(0, x - r)
+                    val xEnd = minOf(w - 1, x + r)
+                    val count = xEnd - xStart + 1
+                    for (ix in xStart..xEnd) {
+                        val c = pixels[rowOffset + ix]
+                        aSum += (c ushr 24) and 0xFF
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                    }
+                    temp[rowOffset + x] =
+                        ((aSum / count) shl 24) or
+                            ((rSum / count) shl 16) or
+                            ((gSum / count) shl 8) or
+                            (bSum / count)
+                }
+            }
+            // Vertical pass
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    var aSum = 0
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    val yStart = maxOf(0, y - r)
+                    val yEnd = minOf(h - 1, y + r)
+                    val count = yEnd - yStart + 1
+                    for (iy in yStart..yEnd) {
+                        val c = temp[iy * w + x]
+                        aSum += (c ushr 24) and 0xFF
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                    }
+                    pixels[y * w + x] =
+                        ((aSum / count) shl 24) or
+                            ((rSum / count) shl 16) or
+                            ((gSum / count) shl 8) or
+                            (bSum / count)
+                }
+            }
+        }
+
+        src.setPixels(pixels, 0, w, 0, 0, w, h)
+        return src
+    }
+}
+
+/**
+ * Shared state linking a scrolling/content backdrop source to one or more frosted-glass overlays
+ * (e.g. sticky top header and floating bottom mini-player) for real-time GPU backdrop blur on API 31+.
+ */
+@Stable
+class BackdropBlurState internal constructor(
+    internal val graphicsLayer: GraphicsLayer
+) {
+    internal var sourceOriginInWindow: Offset = Offset.Unspecified
+    internal var sourceSizePx: IntSize = IntSize.Zero
+    internal var hasRecorded: Boolean = false
+    internal var isRecording: Boolean = false
+    internal var sourceVersion: Long = 0L
+    private val targetInvalidators = LinkedHashSet<() -> Unit>()
+
+    internal fun registerTarget(invalidator: () -> Unit) {
+        targetInvalidators.add(invalidator)
+    }
+
+    internal fun unregisterTarget(invalidator: () -> Unit) {
+        targetInvalidators.remove(invalidator)
+    }
+
+    internal fun notifySourceDrawn() {
+        if (targetInvalidators.isEmpty()) return
+        for (invalidate in targetInvalidators) {
+            invalidate()
+        }
+    }
+}
+
+@Composable
+fun rememberBackdropBlurState(): BackdropBlurState {
+    val graphicsLayer = rememberGraphicsLayer()
+    return remember(graphicsLayer) { BackdropBlurState(graphicsLayer) }
+}
+
+/**
+ * Marks a sibling content container as the live backdrop source for frosted-glass overlays.
+ * On Android 12+ (API 31+), records its draw pass into a GPU GraphicsLayer and notifies attached
+ * blur targets without causing recompositions. On API < 31, acts as a zero-overhead pass-through.
+ */
+fun Modifier.backdropBlurSource(
+    state: BackdropBlurState,
+    backgroundColor: Color = Color.Unspecified
+): Modifier = this.then(BackdropBlurSourceElement(state, backgroundColor))
+
+private data class BackdropBlurSourceElement(
+    val state: BackdropBlurState,
+    val backgroundColor: Color
+) : ModifierNodeElement<BackdropBlurSourceNode>() {
+    override fun create(): BackdropBlurSourceNode = BackdropBlurSourceNode(state, backgroundColor)
+
+    override fun update(node: BackdropBlurSourceNode) {
+        if (node.state !== state) {
+            node.state.hasRecorded = false
+            node.state = state
+        }
+        node.backgroundColor = backgroundColor
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "backdropBlurSource"
+    }
+}
+
+private object BackdropBlurCoordinator {
+    var activeRecordDepth: Int = 0
+}
+
+private class BackdropBlurSourceNode(
+    var state: BackdropBlurState,
+    var backgroundColor: Color
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+
+    private var suppressNextNestedNotify: Boolean = false
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        val nextOrigin = coordinates.positionInWindow()
+        val nextSize = coordinates.size
+        if (nextOrigin != state.sourceOriginInWindow || nextSize != state.sourceSizePx) {
+            state.sourceOriginInWindow = nextOrigin
+            state.sourceSizePx = nextSize
+            state.sourceVersion++
+            state.notifySourceDrawn()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            drawContent()
+            return
+        }
+        val w = size.width.roundToInt()
+        val h = size.height.roundToInt()
+        if (w <= 0 || h <= 0 || state.isRecording) {
+            drawContent()
+            return
+        }
+
+        val targetSize = IntSize(w, h)
+        val isNestedInOuterSource = BackdropBlurCoordinator.activeRecordDepth > 0
+        state.sourceSizePx = targetSize
+        state.isRecording = true
+        BackdropBlurCoordinator.activeRecordDepth++
+        try {
+            // IMPORTANT: Call DrawScope's GraphicsLayer.record(size) member extension (NOT the
+            // 4-arg GraphicsLayer.record(density, layoutDirection, size, block)) so Compose swaps
+            // this ContentDrawScope's canvas to the layer before executing drawContent().
+            state.graphicsLayer.record(size = targetSize) {
+                if (backgroundColor != Color.Unspecified) {
+                    drawRect(color = backgroundColor)
+                }
+                this@draw.drawContent()
+            }
+            state.hasRecorded = true
+            state.sourceVersion++
+        } finally {
+            state.isRecording = false
+            BackdropBlurCoordinator.activeRecordDepth--
+        }
+
+        drawLayer(state.graphicsLayer)
+
+        if (!isNestedInOuterSource) {
+            suppressNextNestedNotify = false
+            state.notifySourceDrawn()
+        } else if (!suppressNextNestedNotify) {
+            suppressNextNestedNotify = true
+            state.notifySourceDrawn()
+        } else {
+            suppressNextNestedNotify = false
+        }
+    }
+
+    override fun onDetach() {
+        state.hasRecorded = false
+        suppressNextNestedNotify = false
+    }
+}
+
+private fun Modifier.backdropBlurTarget(
+    state: BackdropBlurState,
+    blurRadius: Dp,
+    fallbackBackgroundColor: Color
+): Modifier = composed {
+    val targetLayer = rememberGraphicsLayer()
+    this.then(
+        BackdropBlurTargetElement(
+            state = state,
+            targetLayer = targetLayer,
+            blurRadius = blurRadius,
+            fallbackBackgroundColor = fallbackBackgroundColor
+        )
+    )
+}
+
+private data class BackdropBlurTargetElement(
+    val state: BackdropBlurState,
+    val targetLayer: GraphicsLayer,
+    val blurRadius: Dp,
+    val fallbackBackgroundColor: Color
+) : ModifierNodeElement<BackdropBlurTargetNode>() {
+    override fun create(): BackdropBlurTargetNode = BackdropBlurTargetNode(
+        state = state,
+        targetLayer = targetLayer,
+        blurRadius = blurRadius,
+        fallbackBackgroundColor = fallbackBackgroundColor
+    )
+
+    override fun update(node: BackdropBlurTargetNode) {
+        node.updateParams(state, targetLayer, blurRadius, fallbackBackgroundColor)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "backdropBlurTarget"
+        properties["blurRadius"] = blurRadius
+    }
+}
+
+private class BackdropBlurTargetNode(
+    private var state: BackdropBlurState,
+    private var targetLayer: GraphicsLayer,
+    private var blurRadius: Dp,
+    private var fallbackBackgroundColor: Color
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+
+    private var targetOriginInWindow: Offset = Offset.Unspecified
+    private var lastEffectRadiusPx: Float = -1f
+    private var lastBlurredVersion: Long = -1L
+    private var lastBlurredDx: Float = Float.NaN
+    private var lastBlurredDy: Float = Float.NaN
+    private var lastBlurredScaledW: Int = -1
+    private var lastBlurredScaledH: Int = -1
+    private var lastBlurredFallbackColor: Color = Color.Unspecified
+    private val invalidator: () -> Unit = {
+        if (isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    fun updateParams(
+        newState: BackdropBlurState,
+        newTargetLayer: GraphicsLayer,
+        newBlurRadius: Dp,
+        newFallbackBackgroundColor: Color
+    ) {
+        var needsInvalidate = false
+        if (state !== newState) {
+            if (isAttached) {
+                state.unregisterTarget(invalidator)
+                newState.registerTarget(invalidator)
+            }
+            state = newState
+            lastBlurredVersion = -1L
+            needsInvalidate = true
+        }
+        if (targetLayer !== newTargetLayer) {
+            targetLayer = newTargetLayer
+            lastEffectRadiusPx = -1f
+            lastBlurredVersion = -1L
+            needsInvalidate = true
+        }
+        if (blurRadius != newBlurRadius) {
+            blurRadius = newBlurRadius
+            needsInvalidate = true
+        }
+        if (fallbackBackgroundColor != newFallbackBackgroundColor) {
+            fallbackBackgroundColor = newFallbackBackgroundColor
+            lastBlurredVersion = -1L
+            needsInvalidate = true
+        }
+        if (needsInvalidate && isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    override fun onAttach() {
+        state.registerTarget(invalidator)
+    }
+
+    override fun onDetach() {
+        state.unregisterTarget(invalidator)
+        lastBlurredVersion = -1L
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        val pos = coordinates.positionInWindow()
+        if (pos != targetOriginInWindow) {
+            targetOriginInWindow = pos
+            if (isAttached) {
+                invalidateDraw()
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val srcOrigin = state.sourceOriginInWindow
+        val tgtOrigin = targetOriginInWindow
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            state.hasRecorded &&
+            !state.isRecording &&
+            srcOrigin.isSpecified &&
+            tgtOrigin.isSpecified &&
+            size.width > 1f &&
+            size.height > 1f &&
+            blurRadius > 0.dp
+        ) {
+            val radiusPx = blurRadius.toPx().coerceAtLeast(1f)
+            val downsample = 0.5f
+            val dx = srcOrigin.x - tgtOrigin.x
+            val dy = srcOrigin.y - tgtOrigin.y
+
+            val maxPad = (radiusPx * 1.15f).coerceAtMost(96f)
+            val padLeft = maxPad.coerceAtMost(maxOf(0f, -dx))
+            val padTop = maxPad.coerceAtMost(maxOf(0f, -dy))
+            val padRight = maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.width + dx) - size.width))
+            val padBottom = maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.height + dy) - size.height))
+
+            val scaledW = ((size.width + padLeft + padRight) * downsample).roundToInt().coerceAtLeast(1)
+            val scaledH = ((size.height + padTop + padBottom) * downsample).roundToInt().coerceAtLeast(1)
+            val effectRadiusPx = (radiusPx * downsample).coerceIn(1f, 80f)
+
+            val effectChanged = effectRadiusPx != lastEffectRadiusPx
+            if (effectChanged) {
+                targetLayer.renderEffect = BlurEffect(effectRadiusPx, effectRadiusPx, TileMode.Clamp)
+                targetLayer.clip = true
+                lastEffectRadiusPx = effectRadiusPx
+            }
+
+            val currentVersion = state.sourceVersion
+            val needsRecord = effectChanged ||
+                currentVersion != lastBlurredVersion ||
+                dx != lastBlurredDx ||
+                dy != lastBlurredDy ||
+                scaledW != lastBlurredScaledW ||
+                scaledH != lastBlurredScaledH ||
+                fallbackBackgroundColor != lastBlurredFallbackColor
+
+            if (needsRecord) {
+                targetLayer.record(size = IntSize(scaledW, scaledH)) {
+                    if (fallbackBackgroundColor != Color.Unspecified) {
+                        drawRect(color = fallbackBackgroundColor)
+                    }
+                    scale(scaleX = downsample, scaleY = downsample, pivot = Offset.Zero) {
+                        translate(left = dx + padLeft, top = dy + padTop) {
+                            drawLayer(state.graphicsLayer)
+                        }
+                    }
+                }
+                lastBlurredVersion = currentVersion
+                lastBlurredDx = dx
+                lastBlurredDy = dy
+                lastBlurredScaledW = scaledW
+                lastBlurredScaledH = scaledH
+                lastBlurredFallbackColor = fallbackBackgroundColor
+            }
+
+            clipRect {
+                translate(left = -padLeft, top = -padTop) {
+                    scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
+                        drawLayer(targetLayer)
+                    }
+                }
+            }
+        }
+        drawContent()
+    }
+}
+
+@Composable
+fun isSdDarkTheme(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+/**
+ * Reusable glossy glassmorphism container with:
+ * - Optional real-time GPU frosted backdrop blur (API 31+) with graceful fallback
+ * - Translucent frosted vertical depth gradient
+ * - Subtle ambient primary/secondary color sheen
+ * - Top glossy specular reflection band + luminous glass catchlight
+ * - Crisp diagonal luminous glass rim border
+ */
+@Composable
+fun GlossyGlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(24.dp),
+    shadowElevation: Dp = 10.dp,
+    frostedAlpha: Float = 0.72f,
+    specularStrength: Float = 1f,
+    accentTint: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    backdropBlurState: BackdropBlurState? = null,
+    blurRadius: Dp = 0.dp,
+    forceDarkGlass: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val isDark = forceDarkGlass || isSdDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val glassSurface = if (forceDarkGlass) Color(0xFF161A26) else scheme.surface
+    val glassBackground = if (forceDarkGlass) Color(0xFF0A0E18) else scheme.background
+    val useLiveBlur = backdropBlurState != null && blurRadius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val effectiveFrostedAlpha = if (backdropBlurState != null && !useLiveBlur) {
+        (frostedAlpha + 0.24f).coerceIn(0.68f, 0.88f)
+    } else {
+        frostedAlpha
+    }
+
+    val baseFillBrush = remember(isDark, glassSurface, glassBackground, accentTint, effectiveFrostedAlpha) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.96f).coerceIn(0.18f, 0.95f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.80f).coerceIn(0.16f, 0.92f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 1.02f).coerceIn(0.22f, 0.96f))
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = (effectiveFrostedAlpha + 0.14f).coerceIn(0.32f, 0.94f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha + 0.03f).coerceIn(0.28f, 0.90f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha + 0.08f).coerceIn(0.32f, 0.92f))
+                )
+            )
+        }
+    }
+
+    val specularGlossBrush = remember(isDark, specularStrength, accentTint) {
+        val topAlpha = (if (isDark) 0.22f else 0.66f) * specularStrength
+        val midAlpha = (if (isDark) 0.07f else 0.22f) * specularStrength
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = topAlpha.coerceIn(0f, 0.88f)),
+                0.35f to Color.White.copy(alpha = midAlpha.coerceIn(0f, 0.44f)),
+                0.68f to accentTint.copy(alpha = if (isDark) 0.06f else 0.04f),
+                1.0f to Color.White.copy(alpha = if (isDark) 0.04f else 0.12f)
+            )
+        )
+    }
+
+    val rimBorderBrush = remember(isDark, specularStrength, accentTint, scheme.outline) {
+        if (isDark) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = (0.38f * specularStrength).coerceIn(0.16f, 0.60f)),
+                    accentTint.copy(alpha = 0.26f),
+                    Color.White.copy(alpha = 0.14f)
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.94f),
+                    accentTint.copy(alpha = 0.22f),
+                    scheme.outline.copy(alpha = 0.36f)
+                )
+            )
+        }
+    }
+
+    val ambientShadow = if (isDark) Color.Black.copy(alpha = 0.55f) else accentTint.copy(alpha = 0.18f)
+    val catchlightBrush = remember(isDark, specularStrength) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = (if (isDark) 0.28f else 0.78f) * specularStrength.coerceAtMost(1.5f)),
+                Color.Transparent
+            )
+        )
+    }
+    val radialAccentColors = remember(accentTint, isDark) {
+        listOf(
+            accentTint.copy(alpha = if (isDark) 0.16f else 0.09f),
+            Color.Transparent
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = shadowElevation,
+                shape = shape,
+                ambientColor = ambientShadow,
+                spotColor = ambientShadow
+            )
+            .clip(shape)
+            .then(
+                if (useLiveBlur) {
+                    Modifier.backdropBlurTarget(
+                        state = backdropBlurState!!,
+                        blurRadius = blurRadius,
+                        fallbackBackgroundColor = scheme.background
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .background(baseFillBrush)
+            .drawBehind {
+                drawRect(brush = specularGlossBrush)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = radialAccentColors,
+                        center = Offset(size.width * 0.18f, 0f),
+                        radius = maxOf(size.width, size.height) * 0.85f
+                    )
+                )
+                // Crisp overhead glass catchlight sheen along top rim
+                drawLine(
+                    brush = catchlightBrush,
+                    start = Offset(0f, 1.dp.toPx()),
+                    end = Offset(size.width, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .border(width = 1.dp, brush = rimBorderBrush, shape = shape)
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
+    }
+}
+
+/**
+ * Glossy frosted glass icon button maintaining a 48.dp accessible touch target,
+ * with optional real-time GPU backdrop blur (API 31+) and luminous glass specular sheen.
+ */
+@Composable
+fun GlassIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    shape: Shape = CircleShape,
+    selected: Boolean = false,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    backdropBlurState: BackdropBlurState? = null,
+    blurRadius: Dp = 0.dp,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val isDark = isSdDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val useLiveBlur = backdropBlurState != null && blurRadius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val bgBrush = remember(isDark, selected, useLiveBlur, scheme.primary, scheme.secondary, scheme.surface) {
+        if (selected) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    scheme.primary.copy(alpha = 0.92f),
+                    scheme.secondary.copy(alpha = 0.85f)
+                )
+            )
+        } else if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (useLiveBlur) 0.22f else 0.18f),
+                    Color.White.copy(alpha = if (useLiveBlur) 0.09f else 0.08f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (useLiveBlur) 0.68f else 0.78f),
+                    scheme.surface.copy(alpha = if (useLiveBlur) 0.42f else 0.52f)
+                )
+            )
+        }
+    }
+
+    val borderBrush = remember(isDark, selected, scheme.primary, scheme.outline) {
+        if (selected) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.62f),
+                    scheme.primary.copy(alpha = 0.44f)
+                )
+            )
+        } else if (isDark) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.42f),
+                    scheme.primary.copy(alpha = 0.20f),
+                    Color.White.copy(alpha = 0.12f)
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.95f),
+                    scheme.primary.copy(alpha = 0.18f),
+                    scheme.outline.copy(alpha = 0.35f)
+                )
+            )
+        }
+    }
+
+    val iconColor = if (selected) scheme.onPrimary else scheme.onSurface
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (useLiveBlur) {
+                    Modifier.backdropBlurTarget(
+                        state = backdropBlurState!!,
+                        blurRadius = blurRadius,
+                        fallbackBackgroundColor = scheme.background
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .background(bgBrush)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isDark) 0.22f else 0.55f),
+                            Color.Transparent
+                        ),
+                        center = Offset(this.size.width * 0.30f, this.size.height * 0.18f),
+                        radius = this.size.minDimension * 0.65f
+                    )
+                )
+            }
+            .border(1.dp, borderBrush, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        CompositionLocalProvider(LocalContentColor provides iconColor) {
+            content()
+        }
+    }
+}
+
+/**
+ * Frosted glossy glass filter pill with GPU-blurred ambient glow, translucent glass body,
+ * overhead specular reflection, and luminous rim border.
+ */
+@Composable
+fun GlassFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(999.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val isDark = isSdDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val ambientGlowBrush = remember(selected, isDark, scheme.primary, scheme.secondary, scheme.tertiary) {
+        if (selected) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    scheme.primary.copy(alpha = 0.85f),
+                    scheme.secondary.copy(alpha = 0.78f),
+                    scheme.tertiary.copy(alpha = 0.65f)
+                )
+            )
+        } else if (isDark) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    scheme.primary.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.12f),
+                    scheme.secondary.copy(alpha = 0.20f)
+                )
+            )
+        } else {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    scheme.primary.copy(alpha = 0.16f),
+                    Color.White.copy(alpha = 0.55f),
+                    scheme.secondary.copy(alpha = 0.14f)
+                )
+            )
+        }
+    }
+
+    val glassFillBrush = remember(selected, isDark, scheme.primary, scheme.secondary, scheme.surface) {
+        if (selected) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    scheme.primary.copy(alpha = 0.80f),
+                    scheme.secondary.copy(alpha = 0.72f)
+                )
+            )
+        } else if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.18f),
+                    scheme.surface.copy(alpha = 0.44f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.82f),
+                    scheme.surface.copy(alpha = 0.56f)
+                )
+            )
+        }
+    }
+
+    val rimBrush = remember(selected, isDark, scheme.primary, scheme.outline) {
+        if (selected) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.72f),
+                    scheme.primary.copy(alpha = 0.45f),
+                    Color.White.copy(alpha = 0.35f)
+                )
+            )
+        } else if (isDark) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.36f),
+                    scheme.primary.copy(alpha = 0.22f),
+                    Color.White.copy(alpha = 0.12f)
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.96f),
+                    scheme.primary.copy(alpha = 0.22f),
+                    scheme.outline.copy(alpha = 0.38f)
+                )
+            )
+        }
+    }
+
+    val textColor = if (selected) scheme.onPrimary else scheme.onSurface
+
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = if (selected) 8.dp else 4.dp,
+                shape = shape,
+                ambientColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.22f),
+                spotColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.22f)
+            )
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        // Blurred ambient glass light underneath the frosted pill surface
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(
+                    if (supportsNativeBlur) {
+                        Modifier.blur(
+                            radius = 14.dp,
+                            edgeTreatment = BlurredEdgeTreatment.Rectangle
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .background(ambientGlowBrush)
+        )
+        // Frosted glass sheen + catchlight + crisp border
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(glassFillBrush)
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = if (selected) 0.32f else if (isDark) 0.20f else 0.58f),
+                                0.45f to Color.White.copy(alpha = 0.04f),
+                                1.0f to Color.Transparent
+                            )
+                        )
+                    )
+                }
+                .border(1.dp, rimBrush, shape)
+        )
+        CompositionLocalProvider(LocalContentColor provides textColor) {
+            content()
+        }
+    }
+}
+
+/**
+ * Full-bleed smoothly crossfading blurred album art background with adaptive
+ * glassmorphism scrims for guaranteed foreground legibility across Light & Dark themes.
+ */
+@Composable
+fun BlurredAlbumBackdrop(
+    artworkUrl: String?,
+    modifier: Modifier = Modifier,
+    blurRadius: Dp = 38.dp,
+    scrimAlphaMultiplier: Float = 1f,
+    useAmbientHalo: Boolean = true,
+    forceImmersiveDark: Boolean = false
+) {
+    val context = LocalContext.current
+    val isDark = forceImmersiveDark || isSdDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val fallbackBrush = remember(isDark, forceImmersiveDark, scheme.background, scheme.primary, scheme.secondary) {
+        if (forceImmersiveDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF2B2830),
+                    Color(0xFF1D1B22),
+                    Color(0xFF141318)
+                )
+            )
+        } else if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    SdIndigo.copy(alpha = 0.32f),
+                    scheme.surface,
+                    scheme.background
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    scheme.primaryContainer.copy(alpha = 0.72f),
+                    scheme.surface,
+                    scheme.background
+                )
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(fallbackBrush)
+    ) {
+        AnimatedContent(
+            targetState = artworkUrl.orEmpty(),
+            transitionSpec = {
+                fadeIn(tween(durationMillis = 450)) togetherWith fadeOut(tween(durationMillis = 450))
+            },
+            label = "blurred_album_backdrop_crossfade",
+            modifier = Modifier.fillMaxSize()
+        ) { url ->
+            if (url.isNotBlank()) {
+                val request = remember(context, url, supportsNativeBlur) {
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .diskCacheKey(url)
+                        .memoryCacheKey("${url}_backdrop_${if (supportsNativeBlur) "gpu" else "sw"}")
+                        .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
+                        .size(if (supportsNativeBlur) 180 else 72)
+                        .apply {
+                            if (!supportsNativeBlur) {
+                                allowHardware(false)
+                                transformations(FastBoxBlurTransformation(radius = 8))
+                            } else {
+                                allowRgb565(true)
+                            }
+                        }
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            // Overscale slightly so blurred edges stay edge-to-edge without empty margins
+                            scaleX = 1.24f
+                            scaleY = 1.24f
+                        }
+                        .then(
+                            if (supportsNativeBlur) {
+                                Modifier.blur(
+                                    radius = blurRadius,
+                                    edgeTreatment = BlurredEdgeTreatment.Unbounded
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+            }
+        }
+
+        // Atmospheric tonal veil so album art colors shine through while keeping foreground crisp
+        val scrimBrush = remember(isDark, forceImmersiveDark, scheme.background, scheme.surface, scrimAlphaMultiplier) {
+            if (forceImmersiveDark) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Black.copy(alpha = (0.24f * scrimAlphaMultiplier).coerceIn(0.10f, 0.80f)),
+                        0.45f to Color.Black.copy(alpha = (0.34f * scrimAlphaMultiplier).coerceIn(0.15f, 0.85f)),
+                        0.78f to Color.Black.copy(alpha = (0.46f * scrimAlphaMultiplier).coerceIn(0.20f, 0.90f)),
+                        1.0f to Color.Black.copy(alpha = (0.56f * scrimAlphaMultiplier).coerceIn(0.25f, 0.94f))
+                    )
+                )
+            } else if (isDark) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xFF060A14).copy(alpha = (0.48f * scrimAlphaMultiplier).coerceIn(0.2f, 0.90f)),
+                        0.42f to Color(0xFF0A1022).copy(alpha = (0.54f * scrimAlphaMultiplier).coerceIn(0.2f, 0.90f)),
+                        0.76f to Color(0xFF060A14).copy(alpha = (0.76f * scrimAlphaMultiplier).coerceIn(0.3f, 0.95f)),
+                        1.0f to Color(0xFF04070F).copy(alpha = (0.88f * scrimAlphaMultiplier).coerceIn(0.4f, 0.97f))
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = (0.52f * scrimAlphaMultiplier).coerceIn(0.25f, 0.90f)),
+                        0.45f to scheme.surface.copy(alpha = (0.64f * scrimAlphaMultiplier).coerceIn(0.30f, 0.92f)),
+                        0.82f to scheme.background.copy(alpha = (0.80f * scrimAlphaMultiplier).coerceIn(0.40f, 0.95f)),
+                        1.0f to scheme.background.copy(alpha = (0.90f * scrimAlphaMultiplier).coerceIn(0.50f, 0.97f))
+                    )
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimBrush)
+        )
+
+        if (useAmbientHalo) {
+            val haloColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.35f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(haloColor, Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.28f),
+                                radius = minOf(size.width, size.height) * 0.72f
+                            )
+                        )
+                    }
+            )
+        }
+    }
+}

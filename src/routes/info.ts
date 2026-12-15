@@ -1,8 +1,38 @@
-import { errorResponse, jsonResponse } from "../helpers/response.ts";
-import { Router } from "../helpers/router.ts";
+import { CORS_HEADERS, errorResponse, jsonResponse } from "../helpers/response.ts";
+import { Router, type WorkerEnv } from "../helpers/router.ts";
 import { getLyrics } from "../services/lyrics.ts";
 
+function buildVersionResponse(env: WorkerEnv): Response {
+  const parsedCode = Number.parseInt(env.APP_VERSION_CODE ?? "1", 10);
+  const versionCode = Number.isFinite(parsedCode) && parsedCode > 0 ? parsedCode : 1;
+  const versionName = (env.APP_VERSION_NAME ?? "1.0.0").trim() || "1.0.0";
+  const updateUrl = (env.APP_UPDATE_URL ?? "").trim();
+  const releaseNotes = (env.APP_RELEASE_NOTES ?? "").trim();
+  const mandatory = (env.APP_UPDATE_MANDATORY ?? "").trim().toLowerCase() === "true";
+
+  return new Response(
+    JSON.stringify({
+      versionCode,
+      versionName,
+      updateUrl,
+      releaseNotes,
+      mandatory,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store, max-age=0",
+        ...CORS_HEADERS,
+      },
+    }
+  );
+}
+
 export function registerInfoRoutes(router: Router) {
+  router.get("/version.json", (_req, _params, _url, env) => buildVersionResponse(env));
+  router.get("/api/version", (_req, _params, _url, env) => buildVersionResponse(env));
+
   router.get("/api/lyrics", async (_req, _params, url) => {
     const track = url.searchParams.get("track")?.trim();
     const artist = url.searchParams.get("artist")?.trim() ?? "";

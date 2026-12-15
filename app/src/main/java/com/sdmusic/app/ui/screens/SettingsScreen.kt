@@ -73,11 +73,14 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -87,6 +90,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,11 +106,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -123,16 +130,21 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.sdmusic.app.BuildConfig
+import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.model.AppThemeMode
 import com.sdmusic.app.data.model.MUSIC_LANGUAGE_OPTIONS
 import com.sdmusic.app.data.model.MusicSearchSource
 import com.sdmusic.app.data.prefs.MusicUserPreferences
+import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.springTouchScale
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import kotlinx.coroutines.delay
 
 private const val DEVELOPER_LOGO_URL =
@@ -141,6 +153,7 @@ private const val DEVELOPER_LOGO_URL =
 private val EASE_VIEW_FADE = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val EASE_SETTINGS_ENTER = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
+@Immutable
 private data class SettingsPalette(
     val isDark: Boolean,
     val pageBg: Color,
@@ -213,6 +226,7 @@ private enum class ExpandedAccountSection { PROFILE_INFO, SECURITY }
 fun SettingsScreen(
     prefs: MusicUserPreferences,
     authState: AuthUiState,
+    updateState: AppUpdateUiState = AppUpdateUiState(),
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -222,6 +236,7 @@ fun SettingsScreen(
     onToggleLanguage: (String) -> Unit,
     onResetLanguages: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     onNotify: (String) -> Unit,
     onRefreshFeed: () -> Unit,
     onNotifyError: (String) -> Unit = onNotify
@@ -322,9 +337,9 @@ fun SettingsScreen(
                     ) {
                         Row(
                             modifier = Modifier
-                                .widthIn(max = 760.dp)
+                                .widthIn(max = 880.dp)
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -440,13 +455,16 @@ fun SettingsScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val isCompact = maxWidth < 360.dp
-                val hPad = if (isCompact) 12.dp else 14.dp
-                val bottomPad = navBottomPad + if (hasMiniPlayer) 108.dp else 44.dp
+                val responsive = remember(maxWidth, maxHeight) {
+                    calculateResponsiveSpec(maxWidth, maxHeight)
+                }
+                val isCompact = responsive.isNarrow
+                val hPad = responsive.horizontalMargin
+                val bottomPad = navBottomPad + if (hasMiniPlayer) 96.dp else 36.dp
 
             LazyColumn(
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = responsive.contentMaxWidth.coerceAtMost(880.dp))
                     .fillMaxSize()
                     .imePadding(),
                 contentPadding = PaddingValues(
@@ -455,7 +473,7 @@ fun SettingsScreen(
                     top = 6.dp,
                     bottom = bottomPad
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(responsive.sectionSpacing)
             ) {
                 // User Identity Hero Card
                 item(key = "user_identity") {
@@ -1254,6 +1272,86 @@ fun SettingsScreen(
                             )
                         }
 
+                        HorizontalDivider(color = palette.divider)
+
+                        // Check for Updates (Cloudflare version.json)
+                        val isCheckingUpdates = updateState.status is AppUpdateStatus.Checking
+                        val updateSubtitle = when (val st = updateState.status) {
+                            is AppUpdateStatus.Checking -> stringResource(R.string.update_checking)
+                            is AppUpdateStatus.UpToDate -> stringResource(R.string.update_up_to_date)
+                            is AppUpdateStatus.Available -> "v${st.manifest.versionName} available"
+                            is AppUpdateStatus.ReadyToRestart -> "Restart to finish applying v${st.manifest.versionName}"
+                            is AppUpdateStatus.Error -> st.message
+                            AppUpdateStatus.Idle -> "Check Cloudflare for latest version"
+                        }
+                        val updateTrailingLabel = when (updateState.status) {
+                            is AppUpdateStatus.Available -> "Update"
+                            is AppUpdateStatus.ReadyToRestart -> "Restart"
+                            is AppUpdateStatus.UpToDate -> "Check"
+                            is AppUpdateStatus.Error -> "Retry"
+                            AppUpdateStatus.Idle -> "Check"
+                            AppUpdateStatus.Checking -> ""
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable(enabled = !isCheckingUpdates, onClick = onCheckForUpdates)
+                                .testTag("settings_check_updates_row")
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                GradientIconBadge(
+                                    icon = if (updateState.status is AppUpdateStatus.ReadyToRestart) {
+                                        Icons.Rounded.RestartAlt
+                                    } else {
+                                        Icons.Rounded.SystemUpdate
+                                    },
+                                    colors = listOf(Color(0xFF06B6D4), Color(0xFF2563EB))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.update_check_title),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = updateSubtitle,
+                                        fontSize = 12.5.sp,
+                                        color = when (updateState.status) {
+                                            is AppUpdateStatus.Available,
+                                            is AppUpdateStatus.ReadyToRestart -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                            else -> palette.textMuted
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isCheckingUpdates) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text(
+                                    text = updateTrailingLabel,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                )
+                            }
+                        }
+
                         // Developer Mode Entry (7-tap unlock)
                         AnimatedVisibility(
                             visible = isDeveloperMode,
@@ -1340,14 +1438,21 @@ fun SettingsScreen(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
+                                val developerImageRequest = remember(context) {
+                                    ImageRequest.Builder(context)
                                         .data(DEVELOPER_LOGO_URL)
+                                        .allowRgb565(false)
+                                        .precision(Precision.EXACT)
+                                        .size(512)
                                         .crossfade(160)
-                                        .build(),
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = developerImageRequest,
                                     contentDescription = "Sudip Debnath",
                                     contentScale = ContentScale.Crop,
                                     alignment = Alignment.Center,
+                                    filterQuality = FilterQuality.High,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

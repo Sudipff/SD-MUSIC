@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -38,6 +39,8 @@ import java.util.concurrent.TimeUnit
 interface PlaybackActionDelegate {
     fun hasActiveTrack(): Boolean
     fun hasActiveQueue(): Boolean
+    fun isTransitioningTrack(): Boolean
+    fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
     fun resumeOrRetryFromSession()
@@ -84,23 +87,48 @@ class SdMusicPlaybackService : MediaSessionService() {
             .addInterceptor { chain ->
                 val req = chain.request()
                 val host = req.url.host.lowercase()
+                val reqBuilder = req.newBuilder()
+                    .header("Accept", "*/*")
                 val ua = if (host.endsWith("googlevideo.com")) {
                     when (req.url.queryParameter("c")?.uppercase()) {
                         "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
                         "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
                         "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
                         "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
-                        "MWEB" -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        "MWEB" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }
+                        "WEB_REMIX" -> {
+                            reqBuilder.header("Origin", "https://music.youtube.com")
+                            reqBuilder.header("Referer", "https://music.youtube.com/")
+                            defaultUserAgent
+                        }
+                        "WEB" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            defaultUserAgent
+                        }
+                        "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+                        }
                         else -> defaultUserAgent
                     }
                 } else {
                     defaultUserAgent
                 }
-                chain.proceed(
-                    req.newBuilder()
+                val response = chain.proceed(
+                    reqBuilder
                         .header("User-Agent", ua)
                         .build()
                 )
+                if (response.code == 403 || response.code == 410) {
+                    Log.w("SdMusicStream", "ExoPlayer HTTP ${response.code} host=$host")
+                }
+                response
             }
             .build()
 
@@ -204,19 +232,31 @@ class SdMusicPlaybackService : MediaSessionService() {
         _activePlayerFlow.value = forwardingPlayer
     }
 
+    private fun playbackDelegate(): PlaybackActionDelegate? {
+        return (applicationContext as? SdMusicApplication)?.playerController
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
+        super.onUpdateNotification(session, startInForegroundRequired || isTransitioning)
+    }
+
     /**
      * Triggers an immediate MediaNotification UI refresh on the main thread when
      * track metadata, artwork, or playback state changes.
      */
+    @OptIn(UnstableApi::class)
     fun triggerNotificationRefresh() {
         mainHandler.post {
             val session = mediaSession ?: return@post
             val player = session.player
-            if (player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
+            val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
+            if (!isTransitioning && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
                 return@post
             }
             runCatching {
-                onUpdateNotification(session, player.playWhenReady)
+                onUpdateNotification(session, player.playWhenReady || isTransitioning)
             }
         }
     }
@@ -244,10 +284,13 @@ class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null ||
-            !player.playWhenReady ||
-            player.mediaItemCount == 0 ||
-            player.playbackState == Player.STATE_ENDED
+        val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
+        if (!isTransitioning && (
+                player == null ||
+                    !player.playWhenReady ||
+                    player.mediaItemCount == 0 ||
+                    player.playbackState == Player.STATE_ENDED
+                )
         ) {
             stopSelf()
         }
@@ -339,9 +382,25 @@ class SdMusicPlaybackService : MediaSessionService() {
             seekToPrevious()
         }
 
+        override fun getPlaybackState(): Int {
+            if (delegateProvider()?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
+                return STATE_BUFFERING
+            }
+            return super.getPlaybackState()
+        }
+
+        override fun getPlayWhenReady(): Boolean {
+            if (delegateProvider()?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
+                return true
+            }
+            return super.getPlayWhenReady()
+        }
+
         override fun play() {
             val delegate = delegateProvider()
-            if (playbackState == STATE_IDLE && mediaItemCount == 0 && delegate?.hasActiveTrack() == true) {
+            if (delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
+                delegate.resumeOrRetryFromSession()
+            } else if (playbackState == STATE_IDLE && mediaItemCount == 0 && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
             } else if (playbackState == STATE_ENDED) {
                 seekTo(0L)

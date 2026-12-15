@@ -43,11 +43,27 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    const pathname = new URL(req.url).pathname;
     try {
       const res = await router.handle(req, env);
-      return res ?? errorResponse("Route not found", 404);
+      const finalRes = res ?? errorResponse("Route not found", 404);
+      if (finalRes.status === 403) {
+        console.warn(JSON.stringify({
+          event: "worker_http_403",
+          method: req.method,
+          pathname,
+          cfRay: req.headers.get("cf-ray") ?? undefined,
+        }));
+      }
+      return finalRes;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Internal Server Error";
+      console.error(JSON.stringify({
+        event: "worker_unhandled_error",
+        method: req.method,
+        pathname,
+        error: message,
+      }));
       return errorResponse(message, 500);
     }
   },
