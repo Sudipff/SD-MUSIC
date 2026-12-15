@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services")
 }
 
 val supabaseUrlProp: String = (project.findProperty("SD_MUSIC_SUPABASE_URL") as String?)
@@ -151,6 +152,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
+
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
 
     debugImplementation(libs.androidx.ui.tooling)
 }
