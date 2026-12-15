@@ -1,18 +1,24 @@
-name: Build Android APK
+name: Build Android App
 
 on:
-
   push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Semantic Versioning
+        id: semver
+        uses: paulhatch/semantic-version@v5.4
+        with:
+          tag_prefix: "v"
+          major_pattern: "(MAJOR)"
+          minor_pattern: "(MINOR)"
+          format: "${major}.${minor}.${patch}-${inc}"
 
       - name: Set up JDK
         uses: actions/setup-java@v4
