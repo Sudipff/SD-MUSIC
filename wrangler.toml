@@ -1,0 +1,8 @@
+name = "sd-music-api"
+main = "main.ts"
+compatibility_date = "2026-12-14"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
