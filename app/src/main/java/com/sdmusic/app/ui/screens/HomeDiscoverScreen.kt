@@ -282,9 +282,14 @@ fun HomeDiscoverScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
-                                if (selectedLangLabels.isNotEmpty()) {
+                                val mixSubtitle = when {
+                                    uiState.selectedMood == "all" && !uiState.tasteSummary.isNullOrBlank() -> uiState.tasteSummary
+                                    selectedLangLabels.isNotEmpty() -> "Prioritized: ${selectedLangLabels.joinToString(", ")}"
+                                    else -> null
+                                }
+                                if (mixSubtitle != null) {
                                     Text(
-                                        text = "Prioritized: ${selectedLangLabels.joinToString(", ")}",
+                                        text = mixSubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

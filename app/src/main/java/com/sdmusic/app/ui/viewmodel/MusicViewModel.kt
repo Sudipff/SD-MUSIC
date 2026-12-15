@@ -18,6 +18,8 @@ import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
+import com.sdmusic.app.data.personalization.UserTasteAnalyzer
+import com.sdmusic.app.data.personalization.UserTasteProfile
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
@@ -71,6 +73,7 @@ data class MusicBrowserUiState(
     val featuredArtists: List<MusicSearchItem> = emptyList(),
     val songMixes: List<MusicSearchItem> = emptyList(),
     val homeSections: List<MusicHomeShelf> = emptyList(),
+    val tasteSummary: String? = null,
     val recBatches: List<RecommendationBatch> = emptyList(),
     val recNextPage: Int? = 0,
     val recHasMore: Boolean = true,
@@ -174,6 +177,7 @@ class MusicViewModel(
     private var spotlightMetadataJob: Job? = null
     private var noticeJob: Job? = null
     private var lastLoadedFeedKey: String = ""
+    private var lastLoadedTasteSignature: String = ""
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
     private var likedTracksListenerJob: Job? = null
@@ -186,6 +190,7 @@ class MusicViewModel(
             viewModelScope.launch(vmErrorHandler) {
                 val session = authClient.currentSession()
                 userLibraryRepository.recordHistory(startedTrack, session)
+                refreshPersonalizationInPlace()
             }
         }
         playerController.isLyricsDeleted = { videoId ->
@@ -246,6 +251,7 @@ class MusicViewModel(
         }
 
         viewModelScope.launch(vmErrorHandler) {
+            initialLibraryLoadJob.join()
             preferences
                 .map { Triple(it.searchSource, it.selectedLanguages, it.preferredAudioQuality) }
                 .distinctUntilChanged()
@@ -459,6 +465,14 @@ class MusicViewModel(
                 .collect { remoteLiked ->
                     userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
                     preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
+                    val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                    _uiState.update { it.copy(tasteSummary = nextProfile.summarySubtitle) }
+                    if (nextProfile.hasPersonalization &&
+                        nextProfile.signature != lastLoadedTasteSignature &&
+                        lastLoadedFeedKey.isNotEmpty()
+                    ) {
+                        loadInitialDiscovery(bypassCache = false)
+                    }
                 }
         }
     }
@@ -697,6 +711,39 @@ class MusicViewModel(
         loadInitialDiscovery(bypassCache = false)
     }
 
+    private fun buildCurrentTasteProfile(): UserTasteProfile =
+        UserTasteAnalyzer.buildProfile(
+            libraryState = userLibraryRepository.state.value,
+            selectedLanguages = preferences.value.selectedLanguages,
+            activeTrack = playerState.value.activeTrack
+        )
+
+    private fun refreshPersonalizationInPlace() {
+        viewModelScope.launch(vmErrorHandler) {
+            val profile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+            val currentState = _uiState.value
+            if (currentState.songMixes.isEmpty() && currentState.homeSections.isEmpty()) {
+                _uiState.update { it.copy(tasteSummary = profile.summarySubtitle) }
+                return@launch
+            }
+            val (rankedMixes, rankedSections) = withContext(Dispatchers.Default) {
+                val mixes = UserTasteAnalyzer.rankAndDiversify(currentState.songMixes, profile)
+                val sections = currentState.homeSections.map { shelf ->
+                    if (shelf.id == MusicHomeShelfId.FROM_COMMUNITY) shelf
+                    else shelf.copy(items = UserTasteAnalyzer.rankAndDiversify(shelf.items, profile))
+                }
+                mixes to sections
+            }
+            _uiState.update {
+                it.copy(
+                    tasteSummary = profile.summarySubtitle,
+                    songMixes = rankedMixes,
+                    homeSections = rankedSections
+                )
+            }
+        }
+    }
+
     fun loadInitialDiscovery(bypassCache: Boolean = false) {
         val prefs = preferences.value
         val mood = _uiState.value.selectedMood
@@ -708,7 +755,7 @@ class MusicViewModel(
         _uiState.update {
             it.copy(
                 recLoadingInitial = true,
-                loadingNextSectionLabel = "Loading Song mixes...",
+                loadingNextSectionLabel = "Personalizing your music feed...",
                 recLoadingMore = false,
                 recError = null,
                 recLoadMoreError = null,
@@ -725,8 +772,13 @@ class MusicViewModel(
 
         discoveryJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val seedId = if (mood == "all" && prefs.selectedLanguages.isEmpty()) {
-                    playerState.value.activeTrack?.videoId
+                initialLibraryLoadJob.join()
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                lastLoadedTasteSignature = tasteProfile.signature
+                _uiState.update { it.copy(tasteSummary = tasteProfile.summarySubtitle) }
+
+                val seedId = if (mood == "all") {
+                    playerState.value.activeTrack?.videoId ?: tasteProfile.seedVideoIds.firstOrNull()
                 } else null
 
                 val seen = HashSet<String>()
@@ -738,6 +790,7 @@ class MusicViewModel(
                     seedVideoId = seedId,
                     mood = mood,
                     languages = prefs.selectedLanguages,
+                    tasteProfile = tasteProfile,
                     bypassCache = bypassCache
                 ) { chunk ->
                     when (chunk) {
@@ -928,13 +981,15 @@ class MusicViewModel(
                 var latestNextPage: Int? = st.recNextPage
                 var latestHasMore = st.recHasMore
 
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                 while (currentPage != null && attempts < 2 && !appended) {
                     attempts++
                     val data = repository.getDiscoveryFeed(
                         source = prefs.searchSource,
                         page = currentPage,
                         mood = st.selectedMood,
-                        languages = prefs.selectedLanguages
+                        languages = prefs.selectedLanguages,
+                        tasteProfile = tasteProfile
                     )
                     val fresh = data.recommendations.filter { item ->
                         val vid = item.videoId
@@ -1064,7 +1119,10 @@ class MusicViewModel(
                     }
 
                     is MusicScreen.Home -> {
-                        if (st.songMixes.isEmpty()) {
+                        val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                        val tasteShifted = tasteProfile.hasPersonalization &&
+                            tasteProfile.signature != lastLoadedTasteSignature
+                        if (st.songMixes.isEmpty() || tasteShifted) {
                             loadInitialDiscovery(bypassCache = true)
                             return@launch
                         }
@@ -1080,6 +1138,7 @@ class MusicViewModel(
                             page = pageToFetch,
                             mood = st.selectedMood,
                             languages = prefs.selectedLanguages,
+                            tasteProfile = tasteProfile,
                             bypassCache = true
                         )
                         var fresh = withContext(Dispatchers.Default) {
@@ -1094,6 +1153,7 @@ class MusicViewModel(
                                 page = fallbackPage,
                                 mood = st.selectedMood,
                                 languages = prefs.selectedLanguages,
+                                tasteProfile = tasteProfile,
                                 bypassCache = true
                             )
                             fresh = withContext(Dispatchers.Default) {
@@ -1411,6 +1471,7 @@ class MusicViewModel(
                 preferencesRepository.toggleFavoriteTrack(track.videoId)
             }
             val uid = authClient.currentUser()?.id?.takeIf { it.isNotBlank() }
+            refreshPersonalizationInPlace()
             if (uid != null) {
                 val cloudResult = if (added) {
                     firestoreLikedTracksRepository.saveLikedTrack(uid, track)
@@ -1437,6 +1498,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             val added = userLibraryRepository.toggleDislike(track, session)
+            refreshPersonalizationInPlace()
             if (added) {
                 showNotice("Disliked \"${track.title}\" — recommended less often")
                 if (playerState.value.activeTrack?.videoId == track.videoId) {

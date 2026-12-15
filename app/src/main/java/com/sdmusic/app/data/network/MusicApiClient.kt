@@ -5,6 +5,8 @@ import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.data.model.*
+import com.sdmusic.app.data.personalization.UserTasteAnalyzer
+import com.sdmusic.app.data.personalization.UserTasteProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -3008,6 +3010,7 @@ class MusicApiClient(
         seedQuery: String? = null,
         mood: String = "all",
         languages: List<String> = emptyList(),
+        tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false
     ): MusicRecommendationsResponse = coroutineScope {
         val safePage = max(0, min(MAX_RECOMMENDATION_PAGES, page))
@@ -3015,10 +3018,17 @@ class MusicApiClient(
         val cleanSeedQuery = seedQuery?.trim()?.take(80).orEmpty()
         val moodKey = normalizeMoodKey(mood)
         val moodCfg = HOME_MOOD_CONFIGS[moodKey] ?: HOME_MOOD_CONFIGS.getValue("all")
-        val selectedLangs = normalizeSelectedLanguages(languages)
-        val langKey = selectedLangs.joinToString(",") { it.id }
+        val explicitLangs = normalizeSelectedLanguages(languages)
+        val effectiveLangs = if (explicitLangs.isNotEmpty()) {
+            explicitLangs
+        } else {
+            normalizeSelectedLanguages(tasteProfile?.topLanguages.orEmpty())
+        }
+        val langKey = effectiveLangs.joinToString(",") { it.id }
+        val tasteKey = tasteProfile?.signature.orEmpty()
+        val excludedDisliked = tasteProfile?.dislikedVideoIds.orEmpty()
 
-        val cacheKey = "${source.apiValue}|$moodKey|$langKey|$safePage|${if (safePage == 0) validSeed else ""}|${if (safePage == 0) cleanSeedQuery.lowercase() else ""}"
+        val cacheKey = "${source.apiValue}|$moodKey|$langKey|$safePage|$tasteKey|${if (safePage == 0) validSeed else ""}|${if (safePage == 0) cleanSeedQuery.lowercase() else ""}"
         if (!bypassCache) {
             recommendationCache.get(cacheKey)?.let { return@coroutineScope it }
         }
@@ -3050,10 +3060,14 @@ class MusicApiClient(
         val categoryLabel: String
 
         if (safePage == 0) {
-            val primaryLangNames = selectedLangs.take(2).joinToString(" ") { it.label }
+            val primaryLangNames = effectiveLangs.take(2).joinToString(" ") { it.label }
+            val primaryStyleTerms = tasteProfile?.topStyles?.firstOrNull()?.searchTerms.orEmpty()
             val mixesSearchQuery = when {
                 cleanSeedQuery.isNotEmpty() -> "${if (primaryLangNames.isNotEmpty()) "$primaryLangNames " else ""}$cleanSeedQuery mix songs"
-                primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") "${moodCfg.label} " else "top trending "}songs mix"
+                moodKey != "all" && primaryLangNames.isNotEmpty() -> "$primaryLangNames ${moodCfg.label} hit songs mix"
+                primaryLangNames.isNotEmpty() && primaryStyleTerms.isNotEmpty() -> "$primaryLangNames $primaryStyleTerms"
+                primaryLangNames.isNotEmpty() -> "$primaryLangNames top trending songs mix"
+                primaryStyleTerms.isNotEmpty() && moodKey == "all" -> "$primaryStyleTerms mix"
                 else -> moodCfg.mixesQuery
             }
             val speedDialQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.speedDialQuery}" else moodCfg.speedDialQuery
@@ -3061,21 +3075,44 @@ class MusicApiClient(
             val coversQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.coversQuery}" else moodCfg.coversQuery
             val communityQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.communityQuery}" else moodCfg.communityQuery
 
-            val perLangDeferred = selectedLangs.take(4).map { lang ->
+            val tasteQueries = if (moodKey == "all") {
+                tasteProfile?.personalizedQueries.orEmpty().take(2)
+            } else {
+                tasteProfile?.topArtists.orEmpty().take(1).map { artist ->
+                    "$artist ${moodCfg.label} songs"
+                }
+            }
+            val tasteQueryDeferred = tasteQueries.map { q -> async { runSearch(q) } }
+
+            val perLangDeferred = effectiveLangs.take(3).map { lang ->
                 async {
-                    val q = if (moodKey != "all") "${lang.label} ${moodCfg.label} hit songs audio" else "${lang.label} trending hit songs audio"
+                    val q = when {
+                        moodKey != "all" -> "${lang.label} ${moodCfg.label} hit songs audio"
+                        primaryStyleTerms.isNotEmpty() -> "${lang.label} $primaryStyleTerms"
+                        else -> "${lang.label} trending hit songs audio"
+                    }
                     runSearch(q)
                 }
             }
             val mixesDef = async { runSearch(mixesSearchQuery) }
+
+            val seedCandidates = buildList {
+                if (validSeed.isNotEmpty()) add(validSeed)
+                tasteProfile?.seedVideoIds.orEmpty().forEach { id ->
+                    if (isValidVideoId(id) && id !in this) add(id)
+                }
+            }.take(2)
+
             val seedRelatedDef = async {
-                if (validSeed.isNotEmpty() && moodKey == "all" && selectedLangs.isEmpty()) {
-                    try {
-                        getSongDetails(validSeed).related
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
+                if (seedCandidates.isNotEmpty() && moodKey == "all") {
+                    seedCandidates.flatMap { sid ->
+                        try {
+                            getSongDetails(sid).related
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
                     }
                 } else emptyList()
             }
@@ -3084,6 +3121,7 @@ class MusicApiClient(
             val coversDef = async { runSearch(coversQuery) }
             val communityDef = async { runSearch(communityQuery, "playlists") }
 
+            val tasteBatches = tasteQueryDeferred.awaitAll()
             val langBatches = perLangDeferred.awaitAll()
             val mixesRaw = mixesDef.await()
             val seedRelatedRaw = seedRelatedDef.await()
@@ -3092,49 +3130,67 @@ class MusicApiClient(
             val coversRaw = coversDef.await()
             val communityRaw = communityDef.await()
 
-            if (successfulSearches.get() == 0 && firstSearchError.get() != null) {
+            if (successfulSearches.get() == 0 && seedRelatedRaw.isEmpty() && firstSearchError.get() != null) {
                 throw firstSearchError.get()!!
             }
 
-            val usedIds = HashSet<String>()
+            val usedIds = HashSet<String>(excludedDisliked)
+            val interleavedTaste = interleaveGroups(tasteBatches)
             val interleavedLang = interleaveGroups(langBatches)
-            val orderedSeedAndMix = prioritizeItemsByLanguage(seedRelatedRaw + mixesRaw, selectedLangs)
+            val orderedSeedAndMix = prioritizeItemsByLanguage(seedRelatedRaw + interleavedTaste + mixesRaw, effectiveLangs)
 
             val preferSingles = moodKey != "podcasts"
-            songMixes = dedupePlayableTracks(interleavedLang + orderedSeedAndMix, usedIds, preferSingleTracks = preferSingles)
-                .take(if (selectedLangs.isNotEmpty()) 10 else 8)
-            songMixes.mapNotNullTo(usedIds) { it.videoId }
-
-            val speedDial = dedupePlayableTracks(
-                prioritizeItemsByLanguage(speedDialRaw + interleavedLang, selectedLangs),
+            val dedupedMixCandidates = dedupePlayableTracks(
+                orderedSeedAndMix + interleavedLang,
                 usedIds,
                 preferSingleTracks = preferSingles
+            )
+            songMixes = UserTasteAnalyzer.rankAndDiversify(dedupedMixCandidates, tasteProfile)
+                .take(if (effectiveLangs.isNotEmpty() || tasteProfile?.hasPersonalization == true) 10 else 8)
+            songMixes.mapNotNullTo(usedIds) { it.videoId }
+
+            val speedDial = UserTasteAnalyzer.rankAndDiversify(
+                dedupePlayableTracks(
+                    prioritizeItemsByLanguage(speedDialRaw + interleavedTaste + interleavedLang, effectiveLangs),
+                    usedIds,
+                    preferSingleTracks = preferSingles
+                ),
+                tasteProfile
             ).take(12)
             speedDial.mapNotNullTo(usedIds) { it.videoId }
 
-            val listenTogether = dedupePlayableTracks(
-                prioritizeItemsByLanguage(listenTogetherRaw, selectedLangs),
-                usedIds,
-                preferSingleTracks = preferSingles
+            val listenTogether = UserTasteAnalyzer.rankAndDiversify(
+                dedupePlayableTracks(
+                    prioritizeItemsByLanguage(listenTogetherRaw, effectiveLangs),
+                    usedIds,
+                    preferSingleTracks = preferSingles
+                ),
+                tasteProfile
             ).take(12)
             listenTogether.mapNotNullTo(usedIds) { it.videoId }
 
-            val coversAndRemixes = dedupePlayableTracks(
-                prioritizeItemsByLanguage(coversRaw, selectedLangs),
-                usedIds,
-                preferSingleTracks = preferSingles
+            val coversAndRemixes = UserTasteAnalyzer.rankAndDiversify(
+                dedupePlayableTracks(
+                    prioritizeItemsByLanguage(coversRaw, effectiveLangs),
+                    usedIds,
+                    preferSingleTracks = preferSingles
+                ),
+                tasteProfile
             ).take(12)
             coversAndRemixes.mapNotNullTo(usedIds) { it.videoId }
 
             var fromCommunity = dedupeCommunityItems(
-                prioritizeItemsByLanguage(communityRaw, selectedLangs),
+                prioritizeItemsByLanguage(communityRaw, effectiveLangs),
                 12
             )
             if (fromCommunity.isEmpty()) {
-                fromCommunity = dedupePlayableTracks(
-                    prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, selectedLangs),
-                    usedIds,
-                    preferSingleTracks = preferSingles
+                fromCommunity = UserTasteAnalyzer.rankAndDiversify(
+                    dedupePlayableTracks(
+                        prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, effectiveLangs),
+                        usedIds,
+                        preferSingleTracks = preferSingles
+                    ),
+                    tasteProfile
                 ).take(10)
             }
 
@@ -3148,7 +3204,8 @@ class MusicApiClient(
             trending = speedDial
             recommendations = songMixes
             categoryLabel = when {
-                selectedLangs.isNotEmpty() -> "Top ${selectedLangs.joinToString(" & ") { it.label }} mixes"
+                tasteProfile?.summarySubtitle != null && moodKey == "all" -> tasteProfile.summarySubtitle
+                effectiveLangs.isNotEmpty() -> "Top ${effectiveLangs.joinToString(" & ") { it.label }} mixes"
                 moodKey != "all" -> "${moodCfg.label} mixes"
                 validSeed.isNotEmpty() && seedRelatedRaw.isNotEmpty() -> "Inspired by Your Listening"
                 cleanSeedQuery.isNotEmpty() -> "Because You Explored \"$cleanSeedQuery\""
@@ -3159,9 +3216,12 @@ class MusicApiClient(
             val cycleIdx = safePage / RECOMMENDATION_DISCOVERY_FEEDS.size
             val modifier = RECOMMENDATION_CYCLE_MODIFIERS[cycleIdx % RECOMMENDATION_CYCLE_MODIFIERS.size]
             val feed = RECOMMENDATION_DISCOVERY_FEEDS[feedIdx]
-            val langPrefix = if (selectedLangs.isNotEmpty()) selectedLangs[safePage % selectedLangs.size].label else ""
+            val langPrefix = if (effectiveLangs.isNotEmpty()) effectiveLangs[safePage % effectiveLangs.size].label else ""
             val prefix = if (langPrefix.isNotEmpty()) "$langPrefix " else ""
+            val tasteQueries = tasteProfile?.personalizedQueries.orEmpty()
+            val useTasteQuery = moodKey == "all" && tasteQueries.isNotEmpty() && (safePage % 2 == 1)
             val baseQuery = when {
+                useTasteQuery -> tasteQueries[(safePage / 2) % tasteQueries.size]
                 moodKey != "all" -> "$prefix${moodCfg.mixesQuery} ${feed.ytmQuery.substringBefore(" ")}"
                 source == MusicSearchSource.YOUTUBE -> "$prefix${feed.ytQuery}"
                 else -> "$prefix${feed.ytmQuery}"
@@ -3171,9 +3231,16 @@ class MusicApiClient(
             if (successfulSearches.get() == 0 && firstSearchError.get() != null) {
                 throw firstSearchError.get()!!
             }
-            recommendations = dedupePlayableTracks(prioritizeItemsByLanguage(raw, selectedLangs)).take(18)
+            recommendations = UserTasteAnalyzer.rankAndDiversify(
+                dedupePlayableTracks(
+                    prioritizeItemsByLanguage(raw, effectiveLangs),
+                    excludeVideoIds = excludedDisliked
+                ),
+                tasteProfile
+            ).take(18)
             trending = emptyList()
             categoryLabel = when {
+                useTasteQuery && tasteProfile?.summarySubtitle != null -> tasteProfile.summarySubtitle
                 langPrefix.isNotEmpty() -> "$langPrefix · ${feed.label}"
                 modifier.isNotEmpty() -> "${feed.label} · ${modifier.replaceFirstChar { it.uppercase() }}"
                 else -> feed.label
@@ -3188,7 +3255,7 @@ class MusicApiClient(
             nextPage = if (hasMore) safePage + 1 else null,
             categoryLabel = categoryLabel,
             mood = moodCfg.label,
-            languages = selectedLangs.map { it.id },
+            languages = effectiveLangs.map { it.id },
             songMixes = songMixes,
             homeSections = homeSections,
             trending = trending,
@@ -3208,25 +3275,34 @@ class MusicApiClient(
         seedQuery: String? = null,
         mood: String = "all",
         languages: List<String> = emptyList(),
+        tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false
     ): MusicDiscoverResponse = coroutineScope {
         val safePage = max(0, min(MAX_RECOMMENDATION_PAGES, page))
         val moodKey = normalizeMoodKey(mood)
         val moodCfg = HOME_MOOD_CONFIGS[moodKey] ?: HOME_MOOD_CONFIGS.getValue("all")
-        val selectedLangs = normalizeSelectedLanguages(languages)
+        val explicitLangs = normalizeSelectedLanguages(languages)
+        val selectedLangs = if (explicitLangs.isNotEmpty()) {
+            explicitLangs
+        } else {
+            normalizeSelectedLanguages(tasteProfile?.topLanguages.orEmpty())
+        }
         val langKey = selectedLangs.joinToString(",") { it.id }
+        val tasteKey = tasteProfile?.signature.orEmpty()
         val validSeed = seedVideoId?.takeIf(::isValidVideoId).orEmpty()
         val cleanSeedQuery = seedQuery?.trim()?.take(80).orEmpty()
 
-        val cacheKey = "${source.apiValue}|$moodKey|$langKey|$safePage|${if (safePage == 0) validSeed else ""}|${if (safePage == 0) cleanSeedQuery.lowercase() else ""}"
+        val cacheKey = "${source.apiValue}|$moodKey|$langKey|$safePage|$tasteKey|${if (safePage == 0) validSeed else ""}|${if (safePage == 0) cleanSeedQuery.lowercase() else ""}"
         if (!bypassCache) {
             discoverCache.get(cacheKey)?.let { return@coroutineScope it }
         }
 
         val primaryLangNames = selectedLangs.take(2).joinToString(" ") { it.label }
+        val primaryStyleLabel = tasteProfile?.topStyles?.firstOrNull()?.label.orEmpty()
         val artistSearchQuery = when {
-            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") moodCfg.label else "popular"} music artists"
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") moodCfg.label else primaryStyleLabel.ifEmpty { "popular" }} music artists"
             moodKey != "all" -> "${moodCfg.label} music artists"
+            primaryStyleLabel.isNotEmpty() -> "$primaryStyleLabel music artists"
             else -> "popular music artists singers"
         }
 
@@ -3238,6 +3314,7 @@ class MusicApiClient(
                 seedQuery = cleanSeedQuery.ifEmpty { null },
                 mood = moodKey,
                 languages = languages,
+                tasteProfile = tasteProfile,
                 bypassCache = bypassCache
             )
         }
@@ -3343,17 +3420,25 @@ class MusicApiClient(
         seedQuery: String? = null,
         mood: String = "all",
         languages: List<String> = emptyList(),
+        tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false,
         onSection: suspend (MusicDiscoverSectionChunk) -> Unit
     ) {
         val moodKey = normalizeMoodKey(mood)
         val moodCfg = HOME_MOOD_CONFIGS[moodKey] ?: HOME_MOOD_CONFIGS.getValue("all")
-        val selectedLangs = normalizeSelectedLanguages(languages)
-        val langKey = selectedLangs.joinToString(",") { it.id }
+        val explicitLangs = normalizeSelectedLanguages(languages)
+        val effectiveLangs = if (explicitLangs.isNotEmpty()) {
+            explicitLangs
+        } else {
+            normalizeSelectedLanguages(tasteProfile?.topLanguages.orEmpty())
+        }
+        val langKey = effectiveLangs.joinToString(",") { it.id }
+        val tasteKey = tasteProfile?.signature.orEmpty()
+        val excludedDisliked = tasteProfile?.dislikedVideoIds.orEmpty()
         val validSeed = seedVideoId?.takeIf(::isValidVideoId).orEmpty()
         val cleanSeedQuery = seedQuery?.trim()?.take(80).orEmpty()
 
-        val cacheKey = "${source.apiValue}|$moodKey|$langKey|0|$validSeed|${cleanSeedQuery.lowercase()}"
+        val cacheKey = "${source.apiValue}|$moodKey|$langKey|0|$tasteKey|$validSeed|${cleanSeedQuery.lowercase()}"
         if (!bypassCache) {
             discoverCache.get(cacheKey)?.let { cached ->
                 onSection(MusicDiscoverSectionChunk.CachedFull(cached))
@@ -3381,43 +3466,90 @@ class MusicApiClient(
             }
         }
 
-        val primaryLangNames = selectedLangs.take(2).joinToString(" ") { it.label }
+        val primaryLangNames = effectiveLangs.take(2).joinToString(" ") { it.label }
+        val primaryStyle = tasteProfile?.topStyles?.firstOrNull()
+        val primaryStyleTerms = primaryStyle?.searchTerms.orEmpty()
         val preferSingles = moodKey != "podcasts"
-        val usedIds = HashSet<String>()
+        val usedIds = HashSet<String>(excludedDisliked)
 
-        // Stage 1: Song Mixes (top playable section first)
+        // Stage 1: Song Mixes (top playable section first — smartly personalized to user's taste, language & style)
         val mixesSearchQuery = when {
             cleanSeedQuery.isNotEmpty() -> "${if (primaryLangNames.isNotEmpty()) "$primaryLangNames " else ""}$cleanSeedQuery mix songs"
-            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") "${moodCfg.label} " else "top trending "}songs mix"
+            moodKey != "all" && primaryLangNames.isNotEmpty() -> "$primaryLangNames ${moodCfg.label} hit songs mix"
+            primaryLangNames.isNotEmpty() && primaryStyleTerms.isNotEmpty() -> "$primaryLangNames $primaryStyleTerms"
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames top trending songs mix"
+            primaryStyleTerms.isNotEmpty() && moodKey == "all" -> "$primaryStyleTerms mix"
             else -> moodCfg.mixesQuery
         }
 
-        val langBatches = mutableListOf<List<MusicSearchItem>>()
-        for (lang in selectedLangs.take(3)) {
+        // 1A. Real related songs from the user's most-listened / liked seed tracks (when in All mood)
+        val seedCandidates = buildList {
+            if (validSeed.isNotEmpty()) add(validSeed)
+            tasteProfile?.seedVideoIds.orEmpty().forEach { id ->
+                if (isValidVideoId(id) && id !in this) add(id)
+            }
+        }.take(2)
+
+        val seedRelatedRaw = mutableListOf<MusicSearchItem>()
+        if (seedCandidates.isNotEmpty() && moodKey == "all") {
+            for (sid in seedCandidates) {
+                kotlinx.coroutines.yield()
+                try {
+                    seedRelatedRaw.addAll(getSongDetails(sid).related)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // 1B. Personalized language + style + favorite artist searches
+        val tasteQueries = if (moodKey == "all") {
+            tasteProfile?.personalizedQueries.orEmpty().take(2)
+        } else {
+            tasteProfile?.topArtists.orEmpty().take(1).map { artist ->
+                "$artist ${moodCfg.label} songs"
+            }
+        }
+        val tasteBatches = mutableListOf<List<MusicSearchItem>>()
+        for (q in tasteQueries) {
             kotlinx.coroutines.yield()
-            val q = if (moodKey != "all") "${lang.label} ${moodCfg.label} hit songs audio" else "${lang.label} trending hit songs audio"
+            tasteBatches.add(runSafeSearch(q))
+        }
+
+        // 1C. Language-prioritized searches (explicit settings or auto-detected languages)
+        val langBatches = mutableListOf<List<MusicSearchItem>>()
+        val langQueryCap = if (tasteBatches.isNotEmpty()) 2 else 3
+        for (lang in effectiveLangs.take(langQueryCap)) {
+            kotlinx.coroutines.yield()
+            val q = when {
+                moodKey != "all" -> "${lang.label} ${moodCfg.label} hit songs audio"
+                primaryStyleTerms.isNotEmpty() -> "${lang.label} $primaryStyleTerms"
+                else -> "${lang.label} trending hit songs audio"
+            }
             langBatches.add(runSafeSearch(q))
         }
+
         kotlinx.coroutines.yield()
         val mixesRaw = runSafeSearch(mixesSearchQuery)
-        val seedRelatedRaw = if (validSeed.isNotEmpty() && moodKey == "all" && selectedLangs.isEmpty()) {
-            try {
-                getSongDetails(validSeed).related
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
-        } else emptyList()
 
         if (successfulSearches.get() == 0 && seedRelatedRaw.isEmpty() && firstSearchError.get() != null) {
             throw firstSearchError.get()!!
         }
 
+        val interleavedTaste = interleaveGroups(tasteBatches)
         val interleavedLang = interleaveGroups(langBatches)
-        val orderedSeedAndMix = prioritizeItemsByLanguage(seedRelatedRaw + mixesRaw, selectedLangs)
-        val songMixes = dedupePlayableTracks(interleavedLang + orderedSeedAndMix, usedIds, preferSingleTracks = preferSingles)
-            .take(if (selectedLangs.isNotEmpty()) 10 else 8)
+        val orderedSeedAndMix = prioritizeItemsByLanguage(
+            seedRelatedRaw + interleavedTaste + mixesRaw,
+            effectiveLangs
+        )
+        val dedupedMixCandidates = dedupePlayableTracks(
+            orderedSeedAndMix + interleavedLang,
+            usedIds,
+            preferSingleTracks = preferSingles
+        )
+        val songMixes = UserTasteAnalyzer.rankAndDiversify(dedupedMixCandidates, tasteProfile)
+            .take(if (effectiveLangs.isNotEmpty() || tasteProfile?.hasPersonalization == true) 10 else 8)
         songMixes.mapNotNullTo(usedIds) { it.videoId }
 
         onSection(
@@ -3429,11 +3561,13 @@ class MusicApiClient(
             )
         )
 
-        // Stage 2: Artists to explore
+        // Stage 2: Artists to explore (aligned with user's top language, style, and artists)
         kotlinx.coroutines.yield()
+        val primaryStyleLabel = primaryStyle?.label.orEmpty()
         val artistSearchQuery = when {
-            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") moodCfg.label else "popular"} music artists"
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${if (moodKey != "all") moodCfg.label else primaryStyleLabel.ifEmpty { "popular" }} music artists"
             moodKey != "all" -> "${moodCfg.label} music artists"
+            primaryStyleLabel.isNotEmpty() -> "$primaryStyleLabel music artists"
             else -> "popular music artists singers"
         }
         val artistResults = try {
@@ -3444,12 +3578,14 @@ class MusicApiClient(
             emptyList()
         }
 
-        val artistCandidates = artistResults.toMutableList()
-        val existingArtistIds = artistCandidates.mapNotNull { it.browseId?.lowercase() }.toMutableSet()
+        val artistCandidates = mutableListOf<MusicSearchItem>()
+        val existingArtistIds = HashSet<String>()
+        // Prioritize artists from the user's personalized top songMixes first
         for (item in songMixes) {
             for (art in item.artists) {
                 val bid = art.browseId ?: continue
                 if (art.name.isBlank() || !existingArtistIds.add(bid.lowercase())) continue
+                if (tasteProfile?.dislikedArtists?.contains(art.name.lowercase()) == true) continue
                 artistCandidates.add(
                     MusicSearchItem(
                         type = MusicItemType.ARTIST,
@@ -3460,6 +3596,13 @@ class MusicApiClient(
                         thumbnail = item.thumbnail
                     )
                 )
+            }
+        }
+        for (artist in artistResults) {
+            val bid = artist.browseId ?: continue
+            if (tasteProfile?.dislikedArtists?.contains(artist.title.lowercase()) == true) continue
+            if (existingArtistIds.add(bid.lowercase())) {
+                artistCandidates.add(artist)
             }
         }
         val featuredArtists = dedupeFeaturedArtists(artistCandidates, 10)
@@ -3477,12 +3620,20 @@ class MusicApiClient(
 
         // Stage 3: Speed dial
         kotlinx.coroutines.yield()
-        val speedDialQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.speedDialQuery}" else moodCfg.speedDialQuery
+        val speedDialQuery = when {
+            primaryLangNames.isNotEmpty() && primaryStyleTerms.isNotEmpty() && moodKey == "all" ->
+                "$primaryLangNames $primaryStyleTerms hits"
+            primaryLangNames.isNotEmpty() -> "$primaryLangNames ${moodCfg.speedDialQuery}"
+            else -> moodCfg.speedDialQuery
+        }
         val speedDialRaw = runSafeSearch(speedDialQuery)
-        speedDialItems = dedupePlayableTracks(
-            prioritizeItemsByLanguage(speedDialRaw + interleavedLang, selectedLangs),
-            usedIds,
-            preferSingleTracks = preferSingles
+        speedDialItems = UserTasteAnalyzer.rankAndDiversify(
+            dedupePlayableTracks(
+                prioritizeItemsByLanguage(speedDialRaw + interleavedTaste + interleavedLang, effectiveLangs),
+                usedIds,
+                preferSingleTracks = preferSingles
+            ),
+            tasteProfile
         ).take(12)
         speedDialItems.mapNotNullTo(usedIds) { it.videoId }
         if (speedDialItems.isNotEmpty()) {
@@ -3495,10 +3646,13 @@ class MusicApiClient(
         kotlinx.coroutines.yield()
         val listenTogetherQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.listenTogetherQuery}" else moodCfg.listenTogetherQuery
         listenTogetherRaw = runSafeSearch(listenTogetherQuery)
-        val listenTogether = dedupePlayableTracks(
-            prioritizeItemsByLanguage(listenTogetherRaw, selectedLangs),
-            usedIds,
-            preferSingleTracks = preferSingles
+        val listenTogether = UserTasteAnalyzer.rankAndDiversify(
+            dedupePlayableTracks(
+                prioritizeItemsByLanguage(listenTogetherRaw, effectiveLangs),
+                usedIds,
+                preferSingleTracks = preferSingles
+            ),
+            tasteProfile
         ).take(12)
         listenTogether.mapNotNullTo(usedIds) { it.videoId }
         if (listenTogether.isNotEmpty()) {
@@ -3511,10 +3665,13 @@ class MusicApiClient(
         kotlinx.coroutines.yield()
         val coversQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.coversQuery}" else moodCfg.coversQuery
         val coversRaw = runSafeSearch(coversQuery)
-        val coversAndRemixes = dedupePlayableTracks(
-            prioritizeItemsByLanguage(coversRaw, selectedLangs),
-            usedIds,
-            preferSingleTracks = preferSingles
+        val coversAndRemixes = UserTasteAnalyzer.rankAndDiversify(
+            dedupePlayableTracks(
+                prioritizeItemsByLanguage(coversRaw, effectiveLangs),
+                usedIds,
+                preferSingleTracks = preferSingles
+            ),
+            tasteProfile
         ).take(12)
         coversAndRemixes.mapNotNullTo(usedIds) { it.videoId }
         if (coversAndRemixes.isNotEmpty()) {
@@ -3528,14 +3685,17 @@ class MusicApiClient(
         val communityQuery = if (primaryLangNames.isNotEmpty()) "$primaryLangNames ${moodCfg.communityQuery}" else moodCfg.communityQuery
         val communityRaw = runSafeSearch(communityQuery, "playlists")
         var fromCommunity = dedupeCommunityItems(
-            prioritizeItemsByLanguage(communityRaw, selectedLangs),
+            prioritizeItemsByLanguage(communityRaw, effectiveLangs),
             12
         )
         if (fromCommunity.isEmpty()) {
-            fromCommunity = dedupePlayableTracks(
-                prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, selectedLangs),
-                usedIds,
-                preferSingleTracks = preferSingles
+            fromCommunity = UserTasteAnalyzer.rankAndDiversify(
+                dedupePlayableTracks(
+                    prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, effectiveLangs),
+                    usedIds,
+                    preferSingleTracks = preferSingles
+                ),
+                tasteProfile
             ).take(10)
         }
         if (fromCommunity.isNotEmpty()) {
@@ -3560,7 +3720,10 @@ class MusicApiClient(
         val spotlight = candidate?.let { track ->
             val artistLine = track.artists.displayNames(track.subtitle.ifEmpty { "Featured mix" })
             val eyebrow = when {
-                selectedLangs.isNotEmpty() -> "${selectedLangs.joinToString(" · ") { it.label }} Spotlight"
+                tasteProfile?.hasPersonalization == true && moodKey == "all" ->
+                    if (effectiveLangs.isNotEmpty()) "${effectiveLangs.take(2).joinToString(" · ") { it.label }} For You"
+                    else "Picked For You"
+                effectiveLangs.isNotEmpty() -> "${effectiveLangs.joinToString(" · ") { it.label }} Spotlight"
                 moodKey != "all" -> "${moodCfg.label} Spotlight"
                 else -> "Featured Spotlight"
             }
@@ -3574,7 +3737,8 @@ class MusicApiClient(
         }
 
         val categoryLabel = when {
-            selectedLangs.isNotEmpty() -> "Top ${selectedLangs.joinToString(" & ") { it.label }} mixes"
+            tasteProfile?.summarySubtitle != null && moodKey == "all" -> tasteProfile.summarySubtitle
+            effectiveLangs.isNotEmpty() -> "Top ${effectiveLangs.joinToString(" & ") { it.label }} mixes"
             moodKey != "all" -> "${moodCfg.label} mixes"
             validSeed.isNotEmpty() && seedRelatedRaw.isNotEmpty() -> "Inspired by Your Listening"
             cleanSeedQuery.isNotEmpty() -> "Because You Explored \"$cleanSeedQuery\""
@@ -3588,7 +3752,7 @@ class MusicApiClient(
             nextPage = 1,
             categoryLabel = categoryLabel,
             mood = moodCfg.label,
-            languages = selectedLangs.map { it.id },
+            languages = effectiveLangs.map { it.id },
             songMixes = songMixes,
             homeSections = loadedShelves,
             trending = speedDialItems,

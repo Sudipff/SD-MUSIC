@@ -2,6 +2,7 @@ package com.sdmusic.app.data.repository
 
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
+import com.sdmusic.app.data.personalization.UserTasteProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -31,6 +32,7 @@ class MusicRepository(
         seedQuery: String? = null,
         mood: String = "all",
         languages: List<String> = emptyList(),
+        tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false
     ): MusicDiscoverResponse = withContext(Dispatchers.IO) {
         api.getMusicDiscoveryFeed(
@@ -40,6 +42,7 @@ class MusicRepository(
             seedQuery = seedQuery,
             mood = mood,
             languages = languages,
+            tasteProfile = tasteProfile,
             bypassCache = bypassCache
         )
     }
@@ -50,6 +53,7 @@ class MusicRepository(
         seedQuery: String? = null,
         mood: String = "all",
         languages: List<String> = emptyList(),
+        tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false,
         onSection: suspend (MusicDiscoverSectionChunk) -> Unit
     ) = withContext(Dispatchers.IO) {
@@ -59,6 +63,7 @@ class MusicRepository(
             seedQuery = seedQuery,
             mood = mood,
             languages = languages,
+            tasteProfile = tasteProfile,
             bypassCache = bypassCache,
             onSection = onSection
         )

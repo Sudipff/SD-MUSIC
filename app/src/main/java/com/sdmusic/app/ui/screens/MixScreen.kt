@@ -58,7 +58,10 @@ fun MixScreen(
 
     val moodMixes = remember { HOME_MOOD_CHIPS.filter { it.id != "all" } }
     val mixSeeds = remember(libraryState.likedTracks, libraryState.history, uiState.songMixes) {
-        (libraryState.likedTracks + libraryState.history.map { it.track } +
+        val topPlayed = libraryState.history
+            .sortedWith(compareByDescending<com.sdmusic.app.data.model.HistoryEntry> { it.playCount }.thenByDescending { it.playedAtMs })
+            .map { it.track }
+        (libraryState.likedTracks + topPlayed +
             uiState.songMixes.mapNotNull { it.toQueueTrack() })
             .distinctBy { it.videoId }
             .take(12)
