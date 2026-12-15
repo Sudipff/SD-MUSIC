@@ -1,6 +1,7 @@
 package com.sdmusic.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
         musicViewModel.playerController.syncDeviceVolume(force = true)
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val handled = super.dispatchKeyEvent(event)
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
