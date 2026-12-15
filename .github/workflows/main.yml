@@ -47,6 +47,13 @@ jobs:
             fi
           fi
 
+      - name: Set up debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            mkdir -p "$HOME/.android"
+            base64 -d debug.keystore.base64 > "$HOME/.android/debug.keystore"
+          fi
+
       - name: Build debug APK
         run: gradle assembleDebug
 

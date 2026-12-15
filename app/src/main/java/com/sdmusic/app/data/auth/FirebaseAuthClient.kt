@@ -94,9 +94,23 @@ class FirebaseAuthClient(
                 throw AppException.AuthException("Unexpected credential type returned by Google Sign-In.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            val rawDetail = (e.errorMessage?.toString() ?: e.message).orEmpty().trim()
+            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: $rawDetail", e)
+            val looksLikeConfigOrBlocked = rawDetail.contains("28444") ||
+                rawDetail.contains("developer", ignoreCase = true) ||
+                rawDetail.contains("blocked", ignoreCase = true) ||
+                rawDetail.contains("sha", ignoreCase = true) ||
+                rawDetail.contains("credential", ignoreCase = true) ||
+                rawDetail.contains("16:")
+            if (looksLikeConfigOrBlocked) {
+                throw AppException.AuthException(
+                    message = "Google Sign-In blocked ($rawDetail). Verify SHA-1 for ${appContext.packageName} in Firebase Console.",
+                    isCancelled = false,
+                    cause = e
+                )
+            }
             throw AppException.AuthException(
-                message = "Google sign-in was cancelled. Tap Continue with Google whenever you're ready.",
+                message = "Google sign-in didn't complete. If it returned right after tapping your Gmail, verify SHA-1 for ${appContext.packageName} in Firebase Console.",
                 isCancelled = true,
                 cause = e
             )

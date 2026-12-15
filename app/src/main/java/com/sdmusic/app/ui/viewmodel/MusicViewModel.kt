@@ -337,7 +337,7 @@ class MusicViewModel(
                     it.copy(
                         isLoading = false,
                         errorMessage = if (e.isCancelled) null else msg,
-                        statusMessage = if (e.isCancelled) msg else null
+                        statusMessage = null
                     )
                 }
                 if (e.isCancelled) showNotice(msg) else showErrorNotice(msg)
