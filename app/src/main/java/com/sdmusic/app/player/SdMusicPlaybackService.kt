@@ -302,6 +302,9 @@ class SdMusicPlaybackService : MediaSessionService() {
             val delegate = delegateProvider()
             if (playbackState == STATE_IDLE && mediaItemCount == 0 && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
+            } else if (playbackState == STATE_ENDED) {
+                seekTo(0L)
+                super.play()
             } else {
                 super.play()
             }

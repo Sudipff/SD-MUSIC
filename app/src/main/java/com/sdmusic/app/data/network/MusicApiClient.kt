@@ -1762,7 +1762,7 @@ class MusicApiClient(
                 val mime = f.optString("mimeType", "")
                 url.isNotEmpty() && (mime.startsWith("audio/") || mime.startsWith("video/mp4")) && isSafeMediaUrl(url)
             }
-            .sortedBy { it.optInt("bitrate", Int.MAX_VALUE) }
+            .sortedByDescending { it.optInt("bitrate", 0) }
 
         return muxedFormats.take(3).map { f ->
             val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
@@ -1770,7 +1770,7 @@ class MusicApiClient(
             MusicAudioStreamOption(
                 url = f.optString("url"),
                 mimeType = mime,
-                bitrate = min(bps, 160_000),
+                bitrate = bps,
                 audioQuality = "Standard (AAC)",
                 source = StreamSourceType.YOUTUBE,
                 isFullTrack = true,

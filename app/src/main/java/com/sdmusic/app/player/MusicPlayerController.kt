@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -142,6 +143,8 @@ class MusicPlayerController(
     private var hasAttemptedExpiredUrlRefresh = false
     private var lastSliderWriteMs: Long = 0L
     private var lastSliderTargetStep: Int = -1
+    private var lastSeekTargetSec: Double? = null
+    private var lastSeekElapsedMs: Long = 0L
     private var volumeReceiverRegistered = false
     private var volumeObserverRegistered = false
 
@@ -191,6 +194,33 @@ class MusicPlayerController(
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!isEventForCurrentTrack()) return
+            if (!playWhenReady) {
+                bufferingWatchdogJob?.cancel()
+                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                stopPositionTicker()
+            } else {
+                val controller = mediaController
+                val st = controller?.playbackState
+                _state.update {
+                    it.copy(
+                        isPlaying = controller?.isPlaying == true,
+                        isBuffering = st == Player.STATE_BUFFERING
+                    )
+                }
+            }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (!isEventForCurrentTrack()) return
+            val durMs = mediaController?.duration ?: return
+            if (durMs > 0L) {
+                val durSec = durMs / 1000.0
+                _progressState.update { it.copy(durationSec = max(durSec, it.durationSec)) }
+            }
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -198,6 +228,11 @@ class MusicPlayerController(
         ) {
             if (!isEventForCurrentTrack() || _state.value.streamLoading) return
             val posSec = max(0L, newPosition.positionMs) / 1000.0
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            ) {
+                lastSeekTargetSec = null
+            }
             _progressState.update { it.copy(currentTimeSec = posSec) }
         }
 
@@ -205,7 +240,8 @@ class MusicPlayerController(
             if (!isEventForCurrentTrack()) return
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
-                    _state.update { it.copy(isBuffering = true) }
+                    val showBuffering = mediaController?.playWhenReady == true || _state.value.streamLoading
+                    _state.update { it.copy(isBuffering = showBuffering) }
                 }
                 Player.STATE_READY -> {
                     bufferingWatchdogJob?.cancel()
@@ -214,25 +250,32 @@ class MusicPlayerController(
                         ?.let { it / 1000.0 }
                         ?: _progressState.value.durationSec
                     _progressState.update { it.copy(durationSec = max(durSec, it.durationSec)) }
+                    val playingNow = mediaController?.isPlaying == true
                     _state.update {
                         it.copy(
                             streamLoading = false,
                             isBuffering = false,
+                            isPlaying = playingNow,
                             isPlayableReady = true,
                             playbackError = null
                         )
                     }
-                    startPositionTicker()
+                    if (playingNow) {
+                        startPositionTicker()
+                    }
                 }
                 Player.STATE_ENDED -> {
                     if (_state.value.streamLoading || mediaController?.mediaItemCount == 0) return
                     bufferingWatchdogJob?.cancel()
+                    lastSeekTargetSec = null
                     _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                    stopPositionTicker()
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
                     if (!_state.value.streamLoading) {
                         _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                        stopPositionTicker()
                     }
                 }
             }
@@ -295,7 +338,7 @@ class MusicPlayerController(
                             val preferredStreams = fresh.streams
                             val chosenIdx = preferredStreams.indices
                                 .firstOrNull { preferredStreams[it].source !in failedStreamSources }
-                                ?: findClosestBitrateIndex(preferredStreams, _state.value.preferredAudioQualityKbps)
+                                ?: 0
                             attemptedFallbackStreamIndices.add(chosenIdx)
                             _state.update {
                                 it.copy(
@@ -438,6 +481,22 @@ class MusicPlayerController(
                         pendingPlaybackAction?.let { action ->
                             pendingPlaybackAction = null
                             action()
+                        } ?: run {
+                            val activeId = _state.value.activeTrack?.videoId
+                            if (activeId != null && controller.currentMediaItem?.mediaId == activeId) {
+                                val durSec = controller.duration.takeIf { it > 0L }?.let { it / 1000.0 }
+                                if (durSec != null) {
+                                    _progressState.update { it.copy(durationSec = max(durSec, it.durationSec)) }
+                                }
+                                _state.update {
+                                    it.copy(
+                                        isPlaying = controller.isPlaying,
+                                        isBuffering = controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady,
+                                        isPlayableReady = controller.playbackState == Player.STATE_READY || controller.isPlaying
+                                    )
+                                }
+                                if (controller.isPlaying) startPositionTicker()
+                            }
                         }
                     }
                     .onFailure {
@@ -481,28 +540,6 @@ class MusicPlayerController(
 
     fun updatePreferredAudioQuality(kbps: Int) {
         _state.update { it.copy(preferredAudioQualityKbps = kbps) }
-        val currentStreams = _state.value.streamData?.streams.orEmpty()
-        if (currentStreams.isNotEmpty()) {
-            val bestIdx = findClosestBitrateIndex(currentStreams, kbps)
-            if (bestIdx != _state.value.selectedStreamIdx) {
-                selectStreamIndex(bestIdx)
-            }
-        }
-    }
-
-    private fun findClosestBitrateIndex(streams: List<MusicAudioStreamOption>, targetKbps: Int): Int {
-        if (streams.isEmpty()) return 0
-        val targetBps = (if (targetKbps > 0) targetKbps else 64) * 1000
-        var bestIdx = 0
-        var minDiff = Int.MAX_VALUE
-        streams.forEachIndexed { idx, opt ->
-            val diff = abs((if (opt.bitrate > 0) opt.bitrate else targetBps) - targetBps)
-            if (diff < minDiff) {
-                minDiff = diff
-                bestIdx = idx
-            }
-        }
-        return bestIdx
     }
 
     fun loadAndPlayTrack(
@@ -544,6 +581,7 @@ class MusicPlayerController(
         attemptedFallbackStreamIndices.clear()
         failedStreamSources.clear()
         hasAttemptedExpiredUrlRefresh = false
+        lastSeekTargetSec = null
 
         // Halt previous item cleanly so delayed player events from the old track cannot affect the new one
         mediaController?.takeIf { it.isConnected }?.let { controller ->
@@ -654,7 +692,7 @@ class MusicPlayerController(
                         )
                     }
                 } else {
-                    val chosenIdx = findClosestBitrateIndex(streams, _state.value.preferredAudioQualityKbps)
+                    val chosenIdx = 0
                     attemptedFallbackStreamIndices.add(chosenIdx)
                     _progressState.update {
                         it.copy(durationSec = max(it.durationSec, (streamRes.durationSeconds ?: 0).toDouble()))
@@ -1000,33 +1038,77 @@ class MusicPlayerController(
 
     fun togglePlayPause() {
         if (_state.value.streamLoading) return
+        if (_state.value.playbackError != null) {
+            retryCurrentTrack()
+            return
+        }
         val controller = mediaController?.takeIf { it.isConnected }
         if (controller == null) {
             connectToMediaService()
             retryCurrentTrack()
             return
         }
-        if (controller.isPlaying || (controller.playWhenReady && _state.value.isBuffering)) {
+        if (controller.isPlaying || controller.playWhenReady) {
             bufferingWatchdogJob?.cancel()
             controller.playWhenReady = false
             controller.pause()
             _state.update { it.copy(isPlaying = false, isBuffering = false) }
+            stopPositionTicker()
         } else {
-            if (controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0) {
-                retryCurrentTrack()
-            } else {
-                controller.playWhenReady = true
-                controller.play()
+            when {
+                controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0 -> {
+                    retryCurrentTrack()
+                }
+                controller.playbackState == Player.STATE_ENDED -> {
+                    lastSeekTargetSec = 0.0
+                    lastSeekElapsedMs = SystemClock.elapsedRealtime()
+                    _progressState.update { it.copy(currentTimeSec = 0.0) }
+                    controller.seekTo(0L)
+                    controller.playWhenReady = true
+                    controller.play()
+                    _state.update {
+                        it.copy(
+                            isPlaying = true,
+                            isBuffering = false,
+                            isPlayableReady = true,
+                            playbackError = null
+                        )
+                    }
+                    startPositionTicker()
+                }
+                else -> {
+                    controller.playWhenReady = true
+                    controller.play()
+                    val isReady = controller.playbackState == Player.STATE_READY
+                    _state.update {
+                        it.copy(
+                            isPlaying = isReady,
+                            isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+                            playbackError = null
+                        )
+                    }
+                    if (isReady) {
+                        startPositionTicker()
+                    }
+                }
             }
         }
     }
 
     fun seekTo(seconds: Double) {
-        val controller = mediaController ?: return
-        val dur = _progressState.value.durationSec
+        val controller = mediaController?.takeIf { it.isConnected } ?: return
+        val controllerDurSec = controller.duration.takeIf { it > 0L }?.let { it / 1000.0 } ?: 0.0
+        val dur = max(_progressState.value.durationSec, controllerDurSec)
         val clamped = if (dur > 0.0) seconds.coerceIn(0.0, dur) else max(0.0, seconds)
+        lastSeekTargetSec = clamped
+        lastSeekElapsedMs = SystemClock.elapsedRealtime()
         controller.seekTo((clamped * 1000.0).toLong())
-        _progressState.update { it.copy(currentTimeSec = clamped) }
+        _progressState.update {
+            it.copy(
+                currentTimeSec = clamped,
+                durationSec = max(dur, it.durationSec)
+            )
+        }
     }
 
     private fun getStreamMinVolume(): Int {
@@ -1286,10 +1368,22 @@ class MusicPlayerController(
             while (isActive) {
                 val controller = mediaController?.takeIf { it.isConnected }
                 if (controller != null) {
-                    val posSec = max(0L, controller.currentPosition) / 1000.0
+                    val rawPosSec = max(0L, controller.currentPosition) / 1000.0
+                    val pendingSeek = lastSeekTargetSec
+                    val posSec = if (pendingSeek != null) {
+                        val elapsed = SystemClock.elapsedRealtime() - lastSeekElapsedMs
+                        if (abs(rawPosSec - pendingSeek) <= 1.5 || elapsed >= 1_200L) {
+                            lastSeekTargetSec = null
+                            rawPosSec
+                        } else {
+                            pendingSeek
+                        }
+                    } else {
+                        rawPosSec
+                    }
                     val durMs = controller.duration
                     val prev = _progressState.value
-                    val durSec = if (durMs > 0L) durMs / 1000.0 else prev.durationSec
+                    val durSec = if (durMs > 0L) max(durMs / 1000.0, prev.durationSec) else prev.durationSec
                     val bufPct = (controller.bufferedPercentage / 100f).coerceIn(0f, 1f)
                     if (
                         abs(posSec - prev.currentTimeSec) >= 0.15 ||

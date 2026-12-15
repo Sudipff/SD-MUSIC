@@ -59,6 +59,7 @@ import com.sdmusic.app.ui.components.ErrorBannerCard
 import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.pressScale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -642,6 +643,7 @@ fun NowPlayingScreen(
 
 @Composable
 private fun NowPlayingSeekSection(
+    trackId: String,
     progressStateFlow: StateFlow<PlaybackProgressState>,
     isPlaying: Boolean,
     isPlayableReady: Boolean,
@@ -649,21 +651,44 @@ private fun NowPlayingSeekSection(
     onSeek: (Double) -> Unit
 ) {
     val progress by progressStateFlow.collectAsState()
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionSec by remember { mutableDoubleStateOf(0.0) }
+    var isScrubbing by remember(trackId) { mutableStateOf(false) }
+    var scrubPositionSec by remember(trackId) { mutableDoubleStateOf(0.0) }
+    var pendingSeekSec by remember(trackId) { mutableStateOf<Double?>(null) }
 
-    val targetSec = if (isScrubbing) scrubPositionSec else progress.currentTimeSec
+    LaunchedEffect(pendingSeekSec) {
+        if (pendingSeekSec != null) {
+            delay(1_200L)
+            pendingSeekSec = null
+        }
+    }
+
+    LaunchedEffect(progress.currentTimeSec, pendingSeekSec) {
+        val pending = pendingSeekSec
+        if (pending != null && abs(progress.currentTimeSec - pending) <= 1.5) {
+            pendingSeekSec = null
+        }
+    }
+
+    val targetSec = when {
+        isScrubbing -> scrubPositionSec
+        pendingSeekSec != null -> pendingSeekSec!!
+        else -> progress.currentTimeSec
+    }
     val smoothSec by animateFloatAsState(
         targetValue = targetSec.toFloat(),
-        animationSpec = if (!isScrubbing && isPlaying) {
+        animationSpec = if (!isScrubbing && pendingSeekSec == null && isPlaying) {
             tween(durationMillis = 240, easing = LinearEasing)
         } else {
             snap()
         },
         label = "seek_position_120hz"
     )
-    // Snap immediately when scrubbing or seeking across > 1.2s jump
-    val displaySec = if (isScrubbing || abs(targetSec - smoothSec) > 1.2) targetSec else smoothSec.toDouble()
+    // Snap immediately when scrubbing, settling a seek, or jumping > 1.2s
+    val displaySec = if (isScrubbing || pendingSeekSec != null || abs(targetSec - smoothSec) > 1.2) {
+        targetSec
+    } else {
+        smoothSec.toDouble()
+    }
     val maxDurFloat = maxOf(1f, progress.durationSec.toFloat())
     val displayPercent = if (progress.durationSec > 0.0) {
         ((displaySec / progress.durationSec).toFloat()).coerceIn(0f, 1f)
@@ -689,11 +714,12 @@ private fun NowPlayingSeekSection(
                 },
                 onValueChangeFinished = {
                     val target = scrubPositionSec
+                    pendingSeekSec = target
                     isScrubbing = false
                     onSeek(target)
                 },
                 valueRange = 0f..maxDurFloat,
-                enabled = isPlayableReady && progress.durationSec > 0.0,
+                enabled = (isPlayableReady || isPlaying) && !streamLoading && progress.durationSec > 0.0,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -1103,6 +1129,7 @@ private fun NowPlayingControlsBlock(
     ) {
         // Seek Slider with Buffered Progress Bar (isolated from parent recompositions)
         NowPlayingSeekSection(
+            trackId = playerState.activeTrack?.videoId.orEmpty(),
             progressStateFlow = progressStateFlow,
             isPlaying = playerState.isPlaying,
             isPlayableReady = playerState.isPlayableReady,
