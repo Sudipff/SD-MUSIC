@@ -190,4 +190,10 @@ class MusicPreferencesRepository(private val context: Context) {
         }
         return added
     }
+
+    suspend fun setFavoriteTrackIds(ids: Set<String>) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.FAVORITE_TRACK_IDS] = ids
+        }
+    }
 }

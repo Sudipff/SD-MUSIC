@@ -39,7 +39,8 @@ class MainActivity : ComponentActivity() {
             networkMonitor = app.networkMonitor,
             appUpdateManager = app.appUpdateManager,
             userLibraryRepository = app.userLibraryRepository,
-            offlineDownloadManager = app.offlineDownloadManager
+            offlineDownloadManager = app.offlineDownloadManager,
+            firestoreLikedTracksRepository = app.firestoreLikedTracksRepository
         )
     }
 

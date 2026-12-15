@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "LikedTrack": {
+      "title": "LikedTrack",
+      "description": "A music track liked by an authenticated user, stored under their personal Firestore subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who liked the track."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Unique track video ID (matches document ID)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Display artist name."
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Artwork thumbnail URL."
+        },
+        "duration": {
+          "type": "string",
+          "description": "Optional formatted track duration (e.g. 3:45)."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Optional track duration in seconds."
+        },
+        "albumName": {
+          "type": "string",
+          "description": "Optional album title."
+        },
+        "albumBrowseId": {
+          "type": "string",
+          "description": "Optional album browse ID."
+        },
+        "artistBrowseId": {
+          "type": "string",
+          "description": "Optional primary artist browse ID."
+        },
+        "likedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the track was liked (used for sorting)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "title",
+        "artist",
+        "thumbnail",
+        "likedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/liked_tracks/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/LikedTrack"
+      },
+      "description": "Per-user collection of liked tracks keyed by videoId."
+    }
+  }
+}

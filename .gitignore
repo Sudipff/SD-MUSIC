@@ -13,3 +13,4 @@
 *.p12
 *.pem
 release-keystore.jks
+*-debug.log

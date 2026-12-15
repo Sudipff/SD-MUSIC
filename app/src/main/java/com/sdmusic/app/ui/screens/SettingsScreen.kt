@@ -204,7 +204,7 @@ fun SettingsScreen(
         if (!isSignedIn) {
             "Not signed in · Share likes, playlists and history with cloud"
         } else if (libraryState.isSyncing) {
-            "Syncing likes, playlists and history with Supabase..."
+            "Syncing liked songs with Firebase..."
         } else if (!libraryState.syncError.isNullOrBlank()) {
             "Saved locally · Tap to retry cloud sync"
         } else {

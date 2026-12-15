@@ -61,6 +61,8 @@ class UserLibraryRepository(
     private val storageMutex = Mutex()
     private val libraryDir: File by lazy { File(context.filesDir, "sd_library").apply { mkdirs() } }
     private val libraryFile: File by lazy { File(libraryDir, "library_v1.json") }
+    @Volatile
+    private var likedOwnerUid: String = ""
 
     private val _state = MutableStateFlow(UserLibraryState())
     val state: StateFlow<UserLibraryState> = _state.asStateFlow()
@@ -85,6 +87,7 @@ class UserLibraryRepository(
                     }
                 }
                 val lastSynced = root.optLong("lastSyncedAtMs", 0L).takeIf { it > 0L }
+                likedOwnerUid = root.optString("likedOwnerUid", "").trim()
 
                 _state.value = UserLibraryState(
                     likedTracks = liked,
@@ -97,7 +100,7 @@ class UserLibraryRepository(
                     offlineIds = offline.mapTo(HashSet()) { it.track.videoId },
                     deletedLyricsVideoIds = deletedLyrics,
                     lastSyncedAtMs = lastSynced,
-                    syncStatusText = if (lastSynced != null) "Synced with cloud" else "Saved on device"
+                    syncStatusText = if (lastSynced != null) "Synced with Firebase" else "Saved on device"
                 )
             }.onFailure { err ->
                 Log.w("SdLibrary", "Failed to read local library cache", err)
@@ -116,6 +119,7 @@ class UserLibraryRepository(
                     put("offlineTracks", encodeOfflineTracks(snapshot.offlineTracks))
                     put("deletedLyricsVideoIds", JSONArray(snapshot.deletedLyricsVideoIds.toList()))
                     put("lastSyncedAtMs", snapshot.lastSyncedAtMs ?: 0L)
+                    put("likedOwnerUid", likedOwnerUid)
                 }
                 val temp = File(libraryDir, "library_v1.tmp")
                 temp.writeText(root.toString())
@@ -164,6 +168,54 @@ class UserLibraryRepository(
             }
         }
         return added
+    }
+
+    fun getGuestLikedTracksForMigration(): List<QueueTrack> =
+        if (likedOwnerUid.isBlank()) _state.value.likedTracks else emptyList()
+
+    suspend fun replaceLikedTracksFromFirebase(tracks: List<QueueTrack>, ownerUid: String) {
+        likedOwnerUid = ownerUid
+        val likedIdSet = tracks.mapTo(HashSet()) { it.videoId }
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            val nextDisliked = cur.dislikedTracks.filterNot { it.videoId in likedIdSet }
+            cur.copy(
+                likedTracks = tracks,
+                likedIds = likedIdSet,
+                dislikedTracks = nextDisliked,
+                dislikedIds = nextDisliked.mapTo(HashSet()) { it.videoId },
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase · ${tracks.size} liked",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun clearLikedTracksOnSignOut() {
+        likedOwnerUid = ""
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                likedTracks = emptyList(),
+                likedIds = emptySet(),
+                isSyncing = false,
+                lastSyncedAtMs = null,
+                syncStatusText = "Not signed in · Sign in to sync with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    fun setCloudSyncStatus(isSyncing: Boolean, statusText: String? = null, syncError: String? = null) {
+        _state.update { cur ->
+            cur.copy(
+                isSyncing = isSyncing,
+                syncStatusText = statusText ?: cur.syncStatusText,
+                syncError = syncError
+            )
+        }
     }
 
     suspend fun toggleDislike(track: QueueTrack, session: AuthSession?): Boolean {
