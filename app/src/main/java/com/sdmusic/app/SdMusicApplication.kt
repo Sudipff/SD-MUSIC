@@ -6,7 +6,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.sdmusic.app.core.network.NetworkMonitor
-import com.sdmusic.app.data.auth.SupabaseAuthClient
+import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.network.MusicApiClient
@@ -30,13 +30,8 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
     lateinit var networkMonitor: NetworkMonitor
         private set
 
-    val authClient: SupabaseAuthClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        val authHttpClient = sharedHttpClient.newBuilder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .build()
-        SupabaseAuthClient(this, authHttpClient)
+    val authClient: FirebaseAuthClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirebaseAuthClient(this)
     }
 
     val preferencesRepository: MusicPreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

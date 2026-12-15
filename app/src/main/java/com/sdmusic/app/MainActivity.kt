@@ -97,10 +97,6 @@ class MainActivity : ComponentActivity() {
                 musicViewModel.openNowPlaying()
             }
         }
-        val data = runCatching { intent.data }.getOrNull() ?: return
-        if (data.scheme == "sdmusic" && data.host == "auth") {
-            musicViewModel.handleAuthCallbackUri(data)
-        }
     }
 
     private fun requestNotificationsIfNeeded() {

@@ -1,6 +1,6 @@
 package com.sdmusic.app.ui.viewmodel
 
-import android.net.Uri
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -10,7 +10,7 @@ import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
-import com.sdmusic.app.data.auth.SupabaseAuthClient
+import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
@@ -104,7 +104,7 @@ data class MusicBrowserUiState(
 }
 
 class MusicViewModel(
-    private val authClient: SupabaseAuthClient,
+    private val authClient: FirebaseAuthClient,
     private val repository: MusicRepository,
     private val preferencesRepository: MusicPreferencesRepository,
     val playerController: MusicPlayerController,
@@ -172,11 +172,12 @@ class MusicViewModel(
     private var lastLoadedFeedKey: String = ""
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
+    private var removeAuthListener: (() -> Unit)? = null
 
     init {
         playerController.onTrackStarted = { startedTrack ->
             viewModelScope.launch(vmErrorHandler) {
-                val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+                val session = authClient.currentSession()
                 userLibraryRepository.recordHistory(startedTrack, session)
             }
         }
@@ -198,19 +199,10 @@ class MusicViewModel(
                 }
         }
 
-        viewModelScope.launch(vmErrorHandler) {
-            try {
-                val saved = authClient.loadSavedSession()
-                _authState.update { it.copy(user = saved?.user, isRestoring = false) }
-                if (saved != null) {
-                    delay(1_500L)
-                    userLibraryRepository.syncWithSupabase(saved)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _authState.update { it.copy(user = null, isRestoring = false) }
-            }
+        val initialUser = authClient.currentUser()
+        _authState.update { it.copy(user = initialUser, isRestoring = false) }
+        removeAuthListener = authClient.observeAuthState { user ->
+            _authState.update { it.copy(user = user, isRestoring = false) }
         }
 
         viewModelScope.launch(vmErrorHandler) {
@@ -323,36 +315,20 @@ class MusicViewModel(
         _authState.update { it.copy(errorMessage = null, statusMessage = null) }
     }
 
-    fun getGoogleOAuthUri(): Uri = authClient.buildGoogleOAuthUri()
-
-    fun reportAuthLaunchFailure(throwable: Throwable) {
-        val msg = ErrorMapper.toUserMessage(
-            throwable = throwable,
-            fallbackMessage = "No browser app found to open Google sign-in.",
-            isOnline = networkMonitor.checkCurrentConnectivity()
-        )
-        _authState.update { it.copy(isLoading = false, errorMessage = msg) }
-        showErrorNotice(msg)
-    }
-
-    fun handleAuthCallbackUri(uri: Uri) {
+    fun signInWithGoogle(activityContext: Context) {
         viewModelScope.launch(vmErrorHandler) {
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
-                val session = authClient.handleAuthCallbackUri(uri)
-                if (session != null) {
-                    _authState.update {
-                        it.copy(
-                            user = session.user,
-                            isLoading = false,
-                            statusMessage = "Signed in as ${session.user.displayName}"
-                        )
-                    }
-                    showNotice("Signed in as ${session.user.displayName}")
-                } else {
-                    val msg = "Google sign-in could not be completed. Please try again."
-                    _authState.update { it.copy(isLoading = false, errorMessage = msg) }
+                val user = authClient.signInWithGoogle(activityContext)
+                _authState.update {
+                    it.copy(
+                        user = user,
+                        isLoading = false,
+                        errorMessage = null,
+                        statusMessage = "Signed in as ${user.displayName}"
+                    )
                 }
+                showNotice("Signed in as ${user.displayName}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppException.AuthException) {
@@ -368,114 +344,11 @@ class MusicViewModel(
             } catch (e: Exception) {
                 val msg = ErrorMapper.toUserMessage(
                     e,
-                    fallbackMessage = "Sign-in callback failed. Please try again.",
+                    fallbackMessage = "Google sign-in failed. Please try again.",
                     isOnline = networkMonitor.checkCurrentConnectivity()
                 )
                 _authState.update { it.copy(isLoading = false, errorMessage = msg) }
                 showErrorNotice(msg)
-            }
-        }
-    }
-
-    fun signInWithEmail(email: String, password: String) {
-        viewModelScope.launch(vmErrorHandler) {
-            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
-            try {
-                val session = authClient.signInWithEmail(email, password)
-                _authState.update {
-                    it.copy(
-                        user = session.user,
-                        isLoading = false,
-                        statusMessage = "Welcome back, ${session.user.displayName}"
-                    )
-                }
-                showNotice("Signed in as ${session.user.displayName}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = ErrorMapper.toUserMessage(
-                    e,
-                    fallbackMessage = "Invalid email or password.",
-                    isOnline = networkMonitor.checkCurrentConnectivity()
-                )
-                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
-            }
-        }
-    }
-
-    fun signUpWithEmail(email: String, password: String, fullName: String) {
-        viewModelScope.launch(vmErrorHandler) {
-            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
-            try {
-                val (session, message) = authClient.signUpWithEmail(email, password, fullName)
-                _authState.update {
-                    it.copy(
-                        user = session?.user ?: it.user,
-                        isLoading = false,
-                        statusMessage = message
-                    )
-                }
-                showNotice(message)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = ErrorMapper.toUserMessage(
-                    e,
-                    fallbackMessage = "Could not create account.",
-                    isOnline = networkMonitor.checkCurrentConnectivity()
-                )
-                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
-            }
-        }
-    }
-
-    fun sendPasswordResetEmail(email: String) {
-        viewModelScope.launch(vmErrorHandler) {
-            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
-            try {
-                authClient.sendPasswordResetEmail(email)
-                _authState.update {
-                    it.copy(
-                        isLoading = false,
-                        statusMessage = "Password reset link sent to $email"
-                    )
-                }
-                showNotice("Password reset email sent")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = ErrorMapper.toUserMessage(
-                    e,
-                    fallbackMessage = "Failed to send reset link.",
-                    isOnline = networkMonitor.checkCurrentConnectivity()
-                )
-                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
-            }
-        }
-    }
-
-    fun updatePassword(newPassword: String) {
-        viewModelScope.launch(vmErrorHandler) {
-            _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
-            try {
-                val updated = authClient.updatePassword(newPassword)
-                _authState.update {
-                    it.copy(
-                        user = updated,
-                        isLoading = false,
-                        statusMessage = "Password updated successfully"
-                    )
-                }
-                showNotice("Password updated")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = ErrorMapper.toUserMessage(
-                    e,
-                    fallbackMessage = "Failed to update password.",
-                    isOnline = networkMonitor.checkCurrentConnectivity()
-                )
-                _authState.update { it.copy(isLoading = false, errorMessage = msg) }
             }
         }
     }
@@ -1466,7 +1339,7 @@ class MusicViewModel(
 
     fun toggleLikeTrack(track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             val added = userLibraryRepository.toggleLike(track, session)
             // Keep legacy favoriteTrackIds in sync too
             val isCurrentlyFav = track.videoId in preferences.value.favoriteTrackIds
@@ -1479,7 +1352,7 @@ class MusicViewModel(
 
     fun toggleDislikeTrack(track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             val added = userLibraryRepository.toggleDislike(track, session)
             if (added) {
                 showNotice("Disliked \"${track.title}\" — recommended less often")
@@ -1515,7 +1388,7 @@ class MusicViewModel(
 
     fun createPlaylist(name: String, initialTrack: QueueTrack? = null) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             val created = userLibraryRepository.createPlaylist(name, initialTrack, session)
             _uiState.update { it.copy(showCreatePlaylistDialog = false, playlistPickerTrack = null) }
             showNotice("Created playlist \"${created.name}\"")
@@ -1524,7 +1397,7 @@ class MusicViewModel(
 
     fun renamePlaylist(playlistId: String, newName: String) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             userLibraryRepository.renamePlaylist(playlistId, newName, session)
             showNotice("Playlist renamed")
         }
@@ -1532,7 +1405,7 @@ class MusicViewModel(
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             userLibraryRepository.deletePlaylist(playlistId, session)
             showNotice("Playlist deleted")
         }
@@ -1540,7 +1413,7 @@ class MusicViewModel(
 
     fun addTrackToPlaylist(playlistId: String, playlistName: String, track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             val added = userLibraryRepository.addTrackToPlaylist(playlistId, track, session)
             _uiState.update { it.copy(playlistPickerTrack = null) }
             showNotice(
@@ -1552,7 +1425,7 @@ class MusicViewModel(
 
     fun removeTrackFromPlaylist(playlistId: String, videoId: String) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             userLibraryRepository.removeTrackFromPlaylist(playlistId, videoId, session)
             showNotice("Removed track from playlist")
         }
@@ -1560,7 +1433,7 @@ class MusicViewModel(
 
     fun clearHistory() {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             userLibraryRepository.clearHistory(session)
             showNotice("Listening history cleared")
         }
@@ -1568,9 +1441,9 @@ class MusicViewModel(
 
     fun syncLibraryWithCloud() {
         viewModelScope.launch(vmErrorHandler) {
-            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val session = authClient.currentSession()
             if (session == null) {
-                showNotice("Sign in to your SD Music account to sync with Supabase")
+                showNotice("Sign in with Google to manage your SD Music account")
                 openLogin()
                 return@launch
             }
@@ -1682,8 +1555,14 @@ class MusicViewModel(
         }
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        removeAuthListener?.invoke()
+        removeAuthListener = null
+    }
+
     class Factory(
-        private val authClient: SupabaseAuthClient,
+        private val authClient: FirebaseAuthClient,
         private val repository: MusicRepository,
         private val preferencesRepository: MusicPreferencesRepository,
         private val playerController: MusicPlayerController,

@@ -150,14 +150,15 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     if (added) {
-                        upsertRow(session, "sd_liked_tracks", trackRowJson(session.user.id, track))
-                        deleteByVideoId(session, "sd_disliked_tracks", track.videoId)
+                        upsertRow(activeSession, "sd_liked_tracks", trackRowJson(activeSession.user.id, track))
+                        deleteByVideoId(activeSession, "sd_disliked_tracks", track.videoId)
                     } else {
-                        deleteByVideoId(session, "sd_liked_tracks", track.videoId)
+                        deleteByVideoId(activeSession, "sd_liked_tracks", track.videoId)
                     }
                 }
             }
@@ -186,14 +187,15 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     if (added) {
-                        upsertRow(session, "sd_disliked_tracks", trackRowJson(session.user.id, track))
-                        deleteByVideoId(session, "sd_liked_tracks", track.videoId)
+                        upsertRow(activeSession, "sd_disliked_tracks", trackRowJson(activeSession.user.id, track))
+                        deleteByVideoId(activeSession, "sd_liked_tracks", track.videoId)
                     } else {
-                        deleteByVideoId(session, "sd_disliked_tracks", track.videoId)
+                        deleteByVideoId(activeSession, "sd_disliked_tracks", track.videoId)
                     }
                 }
             }
@@ -215,24 +217,25 @@ class UserLibraryRepository(
             cur.copy(playlists = listOf(playlist) + cur.playlists)
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     upsertRow(
-                        session,
+                        activeSession,
                         "sd_playlists",
                         JSONObject()
                             .put("id", playlist.id)
-                            .put("user_id", session.user.id)
+                            .put("user_id", activeSession.user.id)
                             .put("name", playlist.name)
                             .put("created_at_ms", playlist.createdAtMs)
                             .put("updated_at_ms", playlist.updatedAtMs)
                     )
                     if (initialTrack != null) {
                         upsertRow(
-                            session,
+                            activeSession,
                             "sd_playlist_tracks",
-                            playlistTrackRowJson(session.user.id, playlist.id, initialTrack, 0)
+                            playlistTrackRowJson(activeSession.user.id, playlist.id, initialTrack, 0)
                         )
                     }
                 }
@@ -253,16 +256,17 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     val pl = updated.playlists.firstOrNull { it.id == playlistId } ?: return@runCatching
                     upsertRow(
-                        session,
+                        activeSession,
                         "sd_playlists",
                         JSONObject()
                             .put("id", pl.id)
-                            .put("user_id", session.user.id)
+                            .put("user_id", activeSession.user.id)
                             .put("name", pl.name)
                             .put("created_at_ms", pl.createdAtMs)
                             .put("updated_at_ms", pl.updatedAtMs)
@@ -277,12 +281,13 @@ class UserLibraryRepository(
             cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId })
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     executeRest(
-                        session = session,
-                        path = "/rest/v1/sd_playlists?id=eq.${encode(playlistId)}&user_id=eq.${encode(session.user.id)}",
+                        session = activeSession,
+                        path = "/rest/v1/sd_playlists?id=eq.${encode(playlistId)}&user_id=eq.${encode(activeSession.user.id)}",
                         method = "DELETE"
                     )
                 }
@@ -309,13 +314,14 @@ class UserLibraryRepository(
         }
         if (added) {
             persistToDisk(updated)
-            if (session != null) {
+            if (session.canSyncWithSupabase()) {
+                val activeSession = session!!
                 withContext(Dispatchers.IO) {
                     runCatching {
                         upsertRow(
-                            session,
+                            activeSession,
                             "sd_playlist_tracks",
-                            playlistTrackRowJson(session.user.id, playlistId, track, position)
+                            playlistTrackRowJson(activeSession.user.id, playlistId, track, position)
                         )
                     }
                 }
@@ -336,12 +342,13 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     executeRest(
-                        session = session,
-                        path = "/rest/v1/sd_playlist_tracks?playlist_id=eq.${encode(playlistId)}&video_id=eq.${encode(videoId)}&user_id=eq.${encode(session.user.id)}",
+                        session = activeSession,
+                        path = "/rest/v1/sd_playlist_tracks?playlist_id=eq.${encode(playlistId)}&video_id=eq.${encode(videoId)}&user_id=eq.${encode(activeSession.user.id)}",
                         method = "DELETE"
                     )
                 }
@@ -360,13 +367,14 @@ class UserLibraryRepository(
             cur.copy(history = nextList)
         }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     upsertRow(
-                        session,
+                        activeSession,
                         "sd_listening_history",
-                        trackRowJson(session.user.id, track)
+                        trackRowJson(activeSession.user.id, track)
                             .put("played_at_ms", now)
                             .put("play_count", nextCount)
                     )
@@ -378,12 +386,13 @@ class UserLibraryRepository(
     suspend fun clearHistory(session: AuthSession?) {
         val updated = _state.updateAndGet { it.copy(history = emptyList()) }
         persistToDisk(updated)
-        if (session != null) {
+        if (session.canSyncWithSupabase()) {
+            val activeSession = session!!
             withContext(Dispatchers.IO) {
                 runCatching {
                     executeRest(
-                        session = session,
-                        path = "/rest/v1/sd_listening_history?user_id=eq.${encode(session.user.id)}",
+                        session = activeSession,
+                        path = "/rest/v1/sd_listening_history?user_id=eq.${encode(activeSession.user.id)}",
                         method = "DELETE"
                     )
                 }
@@ -435,6 +444,9 @@ class UserLibraryRepository(
     /**
      * Two-way merge sync between local device library and Supabase PostgreSQL tables.
      */
+    private fun AuthSession?.canSyncWithSupabase(): Boolean =
+        this != null && accessToken.isNotBlank()
+
     suspend fun syncWithSupabase(session: AuthSession?): Result<String> = withContext(Dispatchers.IO) {
         if (session == null) {
             _state.update {
@@ -445,6 +457,18 @@ class UserLibraryRepository(
                 )
             }
             return@withContext Result.failure(IllegalStateException("Sign in to sync your library."))
+        }
+        if (session.accessToken.isBlank()) {
+            val local = _state.value
+            val summary = "Signed in with Google · Saved on device (${local.likedTracks.size} likes, ${local.playlists.size} playlists)"
+            _state.update {
+                it.copy(
+                    isSyncing = false,
+                    syncStatusText = "Saved on device",
+                    syncError = null
+                )
+            }
+            return@withContext Result.success(summary)
         }
         if (supabaseUrl.isBlank() || publishableKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Supabase is not configured."))

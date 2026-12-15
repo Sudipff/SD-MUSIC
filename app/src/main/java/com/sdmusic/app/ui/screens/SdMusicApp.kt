@@ -778,10 +778,7 @@ private fun LoginScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel)
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onGoogleSignIn = remember(context, viewModel) {
         {
-            val intent = Intent(Intent.ACTION_VIEW, viewModel.getGoogleOAuthUri())
-            runCatching { context.startActivity(intent) }
-                .onFailure { viewModel.reportAuthLaunchFailure(it) }
-            Unit
+            viewModel.signInWithGoogle(context)
         }
     }
 

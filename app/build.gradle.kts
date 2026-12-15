@@ -17,7 +17,7 @@ val supabasePublishableKeyProp: String = (project.findProperty("SD_MUSIC_SUPABAS
 
 val googleOAuthClientIdProp: String = (project.findProperty("SD_MUSIC_GOOGLE_CLIENT_ID") as String?)
     ?: System.getenv("SD_MUSIC_GOOGLE_CLIENT_ID")
-    ?: "288399127410-dpbakdbfjuur4j8q2m54d9f5lc3sq6ge.apps.googleusercontent.com"
+    ?: "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com"
 
 val musicApiBaseUrlProp: String = ((project.findProperty("SD_MUSIC_API_BASE_URL") as String?)
     ?: System.getenv("SD_MUSIC_API_BASE_URL")
@@ -153,7 +153,12 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
 
-    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation(platform("com.google.firebase:firebase-bom:34.7.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.googleid)
+    implementation(libs.kotlinx.coroutines.play.services)
 
     debugImplementation(libs.androidx.ui.tooling)
 }
