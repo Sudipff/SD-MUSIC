@@ -144,7 +144,8 @@ fun HomeDiscoverScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
-        val hPad = 14.dp
+        val hPad = responsive.screenPadding
+        val sectionGap = if (responsive.isNarrow) 14.dp else 18.dp
 
         PullToRefreshBox(
             isRefreshing = uiState.isPullRefreshing,
@@ -188,7 +189,7 @@ fun HomeDiscoverScreen(
                         top = 72.dp,
                         bottom = feedBottomPad
                     ),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                    verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
                 // Error banner
                 if (uiState.recError != null) {

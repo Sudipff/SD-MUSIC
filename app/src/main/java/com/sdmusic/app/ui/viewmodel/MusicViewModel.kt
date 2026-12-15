@@ -178,6 +178,7 @@ class MusicViewModel(
     private var noticeJob: Job? = null
     private var lastLoadedFeedKey: String = ""
     private var lastLoadedTasteSignature: String = ""
+    private var lastLoadedHadPersonalization: Boolean = false
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
     private var likedTracksListenerJob: Job? = null
@@ -190,7 +191,6 @@ class MusicViewModel(
             viewModelScope.launch(vmErrorHandler) {
                 val session = authClient.currentSession()
                 userLibraryRepository.recordHistory(startedTrack, session)
-                refreshPersonalizationInPlace()
             }
         }
         playerController.isLyricsDeleted = { videoId ->
@@ -449,6 +449,7 @@ class MusicViewModel(
             guestLikes.forEach { guestTrack ->
                 firestoreLikedTracksRepository.saveLikedTrack(uid, guestTrack)
             }
+            var isFirstCloudSnapshot = true
             firestoreLikedTracksRepository.observeLikedTracks(uid)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -463,15 +464,17 @@ class MusicViewModel(
                     )
                 }
                 .collect { remoteLiked ->
+                    val firstSnapshot = isFirstCloudSnapshot
+                    isFirstCloudSnapshot = false
                     userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
                     preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
-                    val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-                    _uiState.update { it.copy(tasteSummary = nextProfile.summarySubtitle) }
-                    if (nextProfile.hasPersonalization &&
-                        nextProfile.signature != lastLoadedTasteSignature &&
-                        lastLoadedFeedKey.isNotEmpty()
-                    ) {
-                        loadInitialDiscovery(bypassCache = false)
+                    // Only personalize on the very first cloud restore during startup if the initial feed wasn't personalized yet.
+                    // Subsequent like/unlike updates must NOT reload the Home screen.
+                    if (firstSnapshot && !lastLoadedHadPersonalization && lastLoadedFeedKey.isNotEmpty()) {
+                        val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                        if (nextProfile.hasPersonalization) {
+                            loadInitialDiscovery(bypassCache = false)
+                        }
                     }
                 }
         }
@@ -718,32 +721,6 @@ class MusicViewModel(
             activeTrack = playerState.value.activeTrack
         )
 
-    private fun refreshPersonalizationInPlace() {
-        viewModelScope.launch(vmErrorHandler) {
-            val profile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-            val currentState = _uiState.value
-            if (currentState.songMixes.isEmpty() && currentState.homeSections.isEmpty()) {
-                _uiState.update { it.copy(tasteSummary = profile.summarySubtitle) }
-                return@launch
-            }
-            val (rankedMixes, rankedSections) = withContext(Dispatchers.Default) {
-                val mixes = UserTasteAnalyzer.rankAndDiversify(currentState.songMixes, profile)
-                val sections = currentState.homeSections.map { shelf ->
-                    if (shelf.id == MusicHomeShelfId.FROM_COMMUNITY) shelf
-                    else shelf.copy(items = UserTasteAnalyzer.rankAndDiversify(shelf.items, profile))
-                }
-                mixes to sections
-            }
-            _uiState.update {
-                it.copy(
-                    tasteSummary = profile.summarySubtitle,
-                    songMixes = rankedMixes,
-                    homeSections = rankedSections
-                )
-            }
-        }
-    }
-
     fun loadInitialDiscovery(bypassCache: Boolean = false) {
         val prefs = preferences.value
         val mood = _uiState.value.selectedMood
@@ -775,6 +752,7 @@ class MusicViewModel(
                 initialLibraryLoadJob.join()
                 val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                 lastLoadedTasteSignature = tasteProfile.signature
+                lastLoadedHadPersonalization = tasteProfile.hasPersonalization
                 _uiState.update { it.copy(tasteSummary = tasteProfile.summarySubtitle) }
 
                 val seedId = if (mood == "all") {
@@ -1120,8 +1098,7 @@ class MusicViewModel(
 
                     is MusicScreen.Home -> {
                         val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-                        val tasteShifted = tasteProfile.hasPersonalization &&
-                            tasteProfile.signature != lastLoadedTasteSignature
+                        val tasteShifted = tasteProfile.signature != lastLoadedTasteSignature
                         if (st.songMixes.isEmpty() || tasteShifted) {
                             loadInitialDiscovery(bypassCache = true)
                             return@launch
@@ -1471,7 +1448,6 @@ class MusicViewModel(
                 preferencesRepository.toggleFavoriteTrack(track.videoId)
             }
             val uid = authClient.currentUser()?.id?.takeIf { it.isNotBlank() }
-            refreshPersonalizationInPlace()
             if (uid != null) {
                 val cloudResult = if (added) {
                     firestoreLikedTracksRepository.saveLikedTrack(uid, track)
@@ -1498,7 +1474,6 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             val added = userLibraryRepository.toggleDislike(track, session)
-            refreshPersonalizationInPlace()
             if (added) {
                 showNotice("Disliked \"${track.title}\" — recommended less often")
                 if (playerState.value.activeTrack?.videoId == track.videoId) {
@@ -1522,7 +1497,11 @@ class MusicViewModel(
                 return@launch
             }
             showNotice("Downloading \"${track.title}\" for offline playback...")
-            val result = offlineDownloadManager.downloadTrack(track)
+            val activeStreams = playerState.value.streamData
+                ?.takeIf { it.videoId == track.videoId && !playerState.value.isPlayingOffline }
+                ?.streams
+                .orEmpty()
+            val result = offlineDownloadManager.downloadTrack(track, preferredStreams = activeStreams)
             result.onSuccess {
                 showNotice("Saved \"${track.title}\" to Library -> Downloads")
             }.onFailure { err ->

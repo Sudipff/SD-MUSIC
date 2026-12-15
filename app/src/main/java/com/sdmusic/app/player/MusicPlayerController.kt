@@ -768,29 +768,39 @@ class MusicPlayerController(
                     } ?: throw AppException.TimeoutException("Audio stream lookup timed out. Tap Retry.")
                 }
             }
-            // 2. Fetch song details, hydrated metadata, and synced lyrics concurrently
+            val skipRemoteMetadata = localOfflineFile != null && !isOnline
+
+            // 2. Fetch song details, hydrated metadata, and synced lyrics concurrently (skip when offline)
             val songDetailsDeferred = async {
-                try {
-                    Result.success(repository.getSongDetails(track.videoId))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Result.failure(e)
+                if (skipRemoteMetadata) {
+                    Result.success(null)
+                } else {
+                    try {
+                        Result.success(repository.getSongDetails(track.videoId))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Result.failure(e)
+                    }
                 }
             }
             val metadataDeferred = async {
-                try {
-                    Result.success(
-                        repository.getTrackAndArtistMetadata(track.videoId, track.title, track.artist)
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Result.failure(e)
+                if (skipRemoteMetadata) {
+                    Result.success(null)
+                } else {
+                    try {
+                        Result.success(
+                            repository.getTrackAndArtistMetadata(track.videoId, track.title, track.artist)
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Result.failure(e)
+                    }
                 }
             }
             val lyricsDeferred = async {
-                if (skipLyricsFetch) {
+                if (skipLyricsFetch || skipRemoteMetadata) {
                     Result.success(
                         MusicLyricsResponse(
                             title = track.title,
@@ -860,7 +870,9 @@ class MusicPlayerController(
                         )
                     }
                     playResolvedStreamOption(track, streamRes, chosenIdx, startPositionMs = 0L)
-                    preResolveQueueNeighbors(resolvedQueue, resolvedIndex)
+                    if (!skipRemoteMetadata) {
+                        preResolveQueueNeighbors(resolvedQueue, resolvedIndex)
+                    }
                 }
             }.onFailure { err ->
                 val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: isOnline

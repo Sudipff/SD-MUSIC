@@ -100,20 +100,30 @@ fun LiquidBottomNavBar(
         label = "nav_pill_scale"
     )
 
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .widthIn(max = 720.dp)
+            .fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        val isNarrow = maxWidth < 360.dp
+        val barHeight = if (isNarrow) 58.dp else 64.dp
+        val barHPad = if (isNarrow) 8.dp else 12.dp
+        val barGap = if (isNarrow) 8.dp else 12.dp
+
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(top = 6.dp, bottom = 8.dp),
+            .padding(horizontal = barHPad)
+            .padding(top = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(barGap)
     ) {
         // Main 3-tab Liquid Glass capsule pill (hides smoothly on scroll down while Search stays anchored)
         GlossyGlassSurface(
             modifier = Modifier
                 .weight(1f)
-                .height(64.dp)
+                .height(barHeight)
                 .graphicsLayer {
                     if (navPillHideProgress > 0.001f) {
                         translationY = navPillHideProgress * pillHideDistancePx
@@ -229,7 +239,7 @@ fun LiquidBottomNavBar(
 
         GlossyGlassSurface(
             modifier = Modifier
-                .size(64.dp)
+                .size(barHeight)
                 .pressScale(searchInteraction, pressedScale = 0.90f)
                 .testTag("bottom_nav_search_circle"),
             shape = CircleShape,
@@ -256,7 +266,7 @@ fun LiquidBottomNavBar(
                     contentDescription = "Search",
                     tint = searchTint,
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(if (isNarrow) 23.dp else 26.dp)
                         .graphicsLayer {
                             scaleX = searchIconScale
                             scaleY = searchIconScale
@@ -264,6 +274,7 @@ fun LiquidBottomNavBar(
                 )
             }
         }
+    }
     }
 }
 

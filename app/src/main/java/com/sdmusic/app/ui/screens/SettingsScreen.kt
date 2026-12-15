@@ -25,7 +25,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.BuildConfig
@@ -38,6 +40,7 @@ import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 
 private const val DEVELOPER_LOGO_URL =
     "https://ouzymmnemjkzogggkqul.supabase.co/storage/v1/object/sign/Love%20dates/1792895968215.png?token=eyJraWQiOiJjOGJmZTE2ZS0yZWIyLTRiMTMtOWU4OC05NDZlYjFlNmIzYzIiLCJhbGciOiJIUzUxMiJ9.eyJ1cmwiOiJMb3ZlIGRhdGVzLzE3OTI4OTU5NjgyMTUucG5nIiwic2NvcGUiOiJkb3dubG9hZCIsImlhdCI6MTc5NzI1ODE0OSwiZXhwIjo0OTUwODU4MTQ5fQ.Ani8kccon-9X_C92X0aftf5ra7N5Sq1gGNRYyXPzww8lJYUAZFLBFwL1dl4o7BTkJ4Z-6ZhcjVirQ7e1LURM0w"
@@ -89,6 +92,7 @@ private fun settingsColors(isDark: Boolean): DarkGlassSettingsColors = if (isDar
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     prefs: MusicUserPreferences,
@@ -125,7 +129,7 @@ fun SettingsScreen(
     val colors = remember(isDark) { settingsColors(isDark) }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = navBottom + if (hasMiniPlayer) 168.dp else 102.dp
+    val bottomClearance = navBottom + if (hasMiniPlayer) 156.dp else 94.dp
 
     val currentUser = authState.user
     val isSignedIn = currentUser != null
@@ -233,30 +237,37 @@ fun SettingsScreen(
             .statusBarsPadding()
             .testTag("settings_screen")
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val outerHPad = responsive.screenPadding
+            val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
+            val rowHPad = if (responsive.isNarrow) 12.dp else 14.dp
+
             LazyColumn(
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 720.dp)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 18.dp,
-                    end = 18.dp,
-                    top = 10.dp,
+                    start = outerHPad,
+                    end = outerHPad,
+                    top = 4.dp,
                     bottom = bottomClearance
                 ),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
                 // Header: < Settings
                 item(key = "settings_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = onBack,
@@ -268,47 +279,47 @@ fun SettingsScreen(
                                 imageVector = Icons.Rounded.ChevronLeft,
                                 contentDescription = "Back",
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                         Text(
                             text = "Settings",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
                     }
                 }
 
-                // Rounded Search settings bar (Screenshot 1)
+                // Rounded Search settings bar
                 item(key = "settings_search") {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = colors.searchBg,
                         border = BorderStroke(1.dp, colors.cardBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 54.dp)
+                            .heightIn(min = 44.dp)
                             .testTag("settings_search_input")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = "Search settings",
                                 tint = colors.textSecondary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                             Box(modifier = Modifier.weight(1f)) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
                                         text = "Search settings",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textSecondary,
                                         fontWeight = FontWeight.Normal
                                     )
@@ -319,7 +330,7 @@ fun SettingsScreen(
                                     singleLine = true,
                                     textStyle = TextStyle(
                                         color = colors.textPrimary,
-                                        fontSize = 17.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium
                                     ),
                                     cursorBrush = SolidColor(colors.skyAccent),
@@ -332,7 +343,7 @@ fun SettingsScreen(
                                     contentDescription = "Clear search",
                                     tint = colors.textSecondary,
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(18.dp)
                                         .clickable { searchQuery = "" }
                                 )
                             }
@@ -534,60 +545,156 @@ fun SettingsScreen(
                 }
 
                 // SECTION 4: APP & ABOUT
-                if (showAboutGroup) {
+                if (showUpdatesRow) {
                     item(key = "section_app_about") {
                         SettingsSectionBlock(title = "APP & ABOUT", colors = colors) {
-                            var added = false
-                            if (showUpdatesRow) {
-                                SettingsActionRow(
-                                    title = "App updates",
-                                    subtitle = updateSubtitle,
-                                    colors = colors,
-                                    onClick = onCheckForUpdates,
-                                    testTag = "settings_updates_row"
-                                )
-                                added = true
-                            }
-                            if (showDevRow) {
-                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
-                                Row(
+                            SettingsActionRow(
+                                title = "App updates",
+                                subtitle = updateSubtitle,
+                                colors = colors,
+                                onClick = onCheckForUpdates,
+                                testTag = "settings_updates_row"
+                            )
+                        }
+                    }
+                }
+
+                // LARGE ABOUT THE DEVELOPER CARD (preserving current theme)
+                if (showDevRow) {
+                    item(key = "section_about_developer_card") {
+                        val devAvatarOuter = if (responsive.isNarrow) 86.dp else 94.dp
+                        val devAvatarInner = if (responsive.isNarrow) 78.dp else 86.dp
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "ABOUT THE DEVELOPER",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                                color = colors.sectionLabel,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = colors.cardBg,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (colors.isDark) {
+                                        colors.skyAccent.copy(alpha = 0.22f)
+                                    } else {
+                                        colors.cardBorder
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable { showDeveloperDialog = true }
+                                    .testTag("settings_developer_row")
+                            ) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { showDeveloperDialog = true }
-                                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                                        .testTag("settings_developer_row"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                        .drawBehind {
+                                            drawCircle(
+                                                brush = Brush.radialGradient(
+                                                    colors = listOf(
+                                                        colors.skyAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
+                                                        Color.Transparent
+                                                    ),
+                                                    center = Offset(size.width * 0.5f, 0f),
+                                                    radius = size.width * 0.72f
+                                                ),
+                                                radius = size.width * 0.72f,
+                                                center = Offset(size.width * 0.5f, 0f)
+                                            )
+                                        }
+                                        .padding(horizontal = if (responsive.isNarrow) 14.dp else 18.dp, vertical = 20.dp)
                                 ) {
-                                    ArtworkImage(
-                                        url = DEVELOPER_LOGO_URL,
-                                        contentDescription = "Sudip Debnath",
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .border(1.dp, colors.skyAccent.copy(alpha = 0.55f), CircleShape),
-                                        shape = ArtworkShape.CIRCLE,
-                                        decodeSizePx = 180
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(devAvatarOuter)
+                                                .clip(CircleShape)
+                                                .background(colors.skyAccent.copy(alpha = if (colors.isDark) 0.14f else 0.12f))
+                                                .border(
+                                                    width = 2.dp,
+                                                    color = colors.skyAccent.copy(alpha = 0.65f),
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ArtworkImage(
+                                                url = DEVELOPER_LOGO_URL,
+                                                contentDescription = "Sudip Debnath",
+                                                modifier = Modifier
+                                                    .size(devAvatarInner)
+                                                    .clip(CircleShape),
+                                                shape = ArtworkShape.CIRCLE,
+                                                decodeSizePx = 280
+                                            )
+                                        }
+
+                                        Spacer(Modifier.height(14.dp))
+
                                         Text(
-                                            text = "About the developer",
-                                            style = MaterialTheme.typography.titleMedium,
+                                            text = "Sudip Debnath",
+                                            style = MaterialTheme.typography.headlineSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = colors.textPrimary
+                                            color = colors.textPrimary,
+                                            textAlign = TextAlign.Center
                                         )
-                                        Spacer(Modifier.height(2.dp))
+
+                                        Spacer(Modifier.height(3.dp))
+
                                         Text(
-                                            text = "Sudip Debnath · SD Music v$appVersion",
+                                            text = "Creator & Lead Developer · SD Music",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.textSecondary
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.skyAccent,
+                                            textAlign = TextAlign.Center
                                         )
+
+                                        Spacer(Modifier.height(10.dp))
+
+                                        Text(
+                                            text = "Designed and crafted with care for a smooth, high-fidelity music experience featuring smart discovery, offline playback, and cloud sync.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 19.sp
+                                        )
+
+                                        Spacer(Modifier.height(14.dp))
+
+                                        HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+
+                                        Spacer(Modifier.height(12.dp))
+
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            DeveloperBadgeChip(
+                                                label = "v$appVersion",
+                                                colors = colors,
+                                                highlighted = true
+                                            )
+                                            DeveloperBadgeChip(
+                                                label = "Liquid Glass",
+                                                colors = colors
+                                            )
+                                            DeveloperBadgeChip(
+                                                label = "Firebase Sync",
+                                                colors = colors
+                                            )
+                                        }
                                     }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = colors.textSecondary
-                                    )
                                 }
                             }
                         }
@@ -825,15 +932,45 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Version $appVersion · Liquid Glass Music Experience with Offline Playback & Supabase Cloud Sync.",
+                        text = "Version $appVersion · Liquid Glass Music Experience with Offline Playback & Firebase Cloud Sync.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showDeveloperDialog = false }) { Text("Close") }
             }
+        )
+    }
+}
+
+@Composable
+private fun DeveloperBadgeChip(
+    label: String,
+    colors: DarkGlassSettingsColors,
+    highlighted: Boolean = false
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (highlighted) {
+            colors.skyAccent.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
+        } else {
+            colors.searchBg
+        },
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (highlighted) colors.skyAccent.copy(alpha = 0.42f) else colors.cardBorder
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (highlighted) colors.skyAccent else colors.textSecondary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
 }
@@ -846,18 +983,18 @@ private fun SettingsSectionBlock(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.9.sp,
+            letterSpacing = 0.8.sp,
             color = colors.sectionLabel,
-            modifier = Modifier.padding(start = 10.dp)
+            modifier = Modifier.padding(start = 6.dp)
         )
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = colors.cardBg,
             border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth()
@@ -877,30 +1014,32 @@ private fun SettingsActionRow(
     colors: DarkGlassSettingsColors,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    horizontalPadding: Dp = 14.dp
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 18.dp)
+            .padding(horizontal = horizontalPadding, vertical = 11.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -917,30 +1056,32 @@ private fun SettingsToggleRow(
     checked: Boolean,
     colors: DarkGlassSettingsColors,
     onCheckedChange: (Boolean) -> Unit,
-    testTag: String
+    testTag: String,
+    horizontalPadding: Dp = 14.dp
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .padding(horizontal = horizontalPadding, vertical = 9.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis

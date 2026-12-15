@@ -21,7 +21,9 @@ data class SdResponsiveSpec(
     val maxWidth: Dp,
     val maxHeight: Dp,
     val isLandscape: Boolean,
+    val isShortScreen: Boolean,
     val horizontalMargin: Dp,
+    val screenPadding: Dp,
     val headerHorizontalMargin: Dp,
     val sectionSpacing: Dp,
     val itemSpacing: Dp,
@@ -47,6 +49,7 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         else -> SdWidthClass.EXPANDED
     }
     val isLandscape = maxWidth > maxHeight
+    val isShortScreen = maxHeight < 680.dp
 
     // Tight, modern side margins that scale gently with screen width
     val horizontalMargin = when (widthClass) {
@@ -54,6 +57,12 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         SdWidthClass.COMPACT -> 8.dp
         SdWidthClass.MEDIUM -> 12.dp
         SdWidthClass.EXPANDED -> 16.dp
+    }
+    val screenPadding = when (widthClass) {
+        SdWidthClass.NARROW -> 10.dp
+        SdWidthClass.COMPACT -> 14.dp
+        SdWidthClass.MEDIUM -> 18.dp
+        SdWidthClass.EXPANDED -> 22.dp
     }
     val headerHorizontalMargin = when (widthClass) {
         SdWidthClass.NARROW -> 6.dp
@@ -89,21 +98,21 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         SdWidthClass.MEDIUM, SdWidthClass.EXPANDED -> 2
     }
     val shelfCardSize = when (widthClass) {
-        SdWidthClass.NARROW -> (maxWidth * 0.36f).coerceIn(112.dp, 130.dp)
-        SdWidthClass.COMPACT -> (maxWidth * 0.36f).coerceIn(128.dp, 152.dp)
+        SdWidthClass.NARROW -> (maxWidth * 0.36f).coerceIn(108.dp, 126.dp)
+        SdWidthClass.COMPACT -> (maxWidth * 0.36f).coerceIn(126.dp, 152.dp)
         SdWidthClass.MEDIUM -> 156.dp
         SdWidthClass.EXPANDED -> 168.dp
     }
     val artistCircleSize = when (widthClass) {
-        SdWidthClass.NARROW -> 72.dp
-        SdWidthClass.COMPACT -> 82.dp
+        SdWidthClass.NARROW -> 68.dp
+        SdWidthClass.COMPACT -> 80.dp
         SdWidthClass.MEDIUM -> 92.dp
         SdWidthClass.EXPANDED -> 100.dp
     }
     val artistColumnWidth = artistCircleSize + 12.dp
     val heroArtSize = when (widthClass) {
-        SdWidthClass.NARROW -> 78.dp
-        SdWidthClass.COMPACT -> 96.dp
+        SdWidthClass.NARROW -> 76.dp
+        SdWidthClass.COMPACT -> 94.dp
         SdWidthClass.MEDIUM -> 112.dp
         SdWidthClass.EXPANDED -> 128.dp
     }
@@ -113,7 +122,9 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         maxWidth = maxWidth,
         maxHeight = maxHeight,
         isLandscape = isLandscape,
+        isShortScreen = isShortScreen,
         horizontalMargin = horizontalMargin,
+        screenPadding = screenPadding,
         headerHorizontalMargin = headerHorizontalMargin,
         sectionSpacing = sectionSpacing,
         itemSpacing = itemSpacing,

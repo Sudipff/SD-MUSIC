@@ -37,6 +37,7 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 
@@ -69,34 +70,45 @@ fun SearchScreen(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            .statusBarsPadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val hPad = responsive.screenPadding
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = responsive.contentMaxWidth)
+                .fillMaxSize()
+        ) {
         // Dark pill Search top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = if (responsive.isNarrow) 8.dp else 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("search_screen_back")) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("search_screen_back")) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
             }
 
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .height(46.dp)
                     .clip(CircleShape)
                     .background(if (isDark) Color(0xFF1A1E26) else MaterialTheme.colorScheme.surfaceVariant)
                     .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
@@ -109,7 +121,9 @@ fun SearchScreen(
                         Text(
                             text = "Search songs, artists, albums...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     BasicTextField(
@@ -150,9 +164,9 @@ fun SearchScreen(
 
         // Filter chips
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = hPad),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 10.dp)
+            modifier = Modifier.padding(bottom = 8.dp)
         ) {
             items(activeFilters, key = { it.id.ifEmpty { "all" } }) { filter ->
                 val selected = uiState.searchFilter == filter.id
@@ -325,6 +339,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
     }
 }

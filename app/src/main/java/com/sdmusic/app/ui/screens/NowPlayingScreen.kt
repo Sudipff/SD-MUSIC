@@ -90,6 +90,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.max
 
@@ -381,15 +382,32 @@ fun NowPlayingScreen(
                 )
         )
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val compactDeck = responsive.isShortScreen || responsive.isNarrow
+            val deckHPad = if (responsive.isNarrow) 14.dp else if (compactDeck) 18.dp else 22.dp
+            val deckGap = if (compactDeck) 8.dp else 12.dp
+            val transportSideBtn = if (compactDeck) 48.dp else 56.dp
+            val transportSideIcon = if (compactDeck) 34.dp else 40.dp
+            val playBtnSize = if (compactDeck) 60.dp else 68.dp
+            val playIconSize = if (compactDeck) 46.dp else 54.dp
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = 580.dp)
+                .fillMaxSize()
         ) {
             // Non-player modes pad below drag handle and show compact track header
             if (activeMode != NowPlayingMode.PLAYER) {
-                Spacer(modifier = Modifier.height(26.dp))
+                Spacer(modifier = Modifier.height(if (compactDeck) 18.dp else 26.dp))
                 Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
                     NowPlayingCompactHeader(
                         artworkUrl = heroArtworkUrl,
@@ -561,9 +579,9 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(swipeDownModifier)
-                        .padding(horizontal = 22.dp)
-                        .padding(top = 6.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = deckHPad)
+                        .padding(top = if (compactDeck) 2.dp else 6.dp, bottom = if (compactDeck) 4.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
                     // 1. Thick capsule progress scrubber + 00:24 | 🎧 88 kbps · 48 kHz | -04:02
                     AppleProgressDeck(
@@ -580,27 +598,27 @@ fun NowPlayingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = if (compactDeck) 0.dp else 4.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = onPrevious,
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(transportSideBtn)
                                 .testTag("now_playing_prev_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.FastRewind,
                                 contentDescription = "Previous",
                                 tint = Color.White,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(transportSideIcon)
                             )
                         }
 
                         Box(
                             modifier = Modifier
-                                .size(68.dp)
+                                .size(playBtnSize)
                                 .clip(CircleShape)
                                 .clickable(onClick = onTogglePlayPause)
                                 .testTag("now_playing_play_pause_button"),
@@ -610,14 +628,14 @@ fun NowPlayingScreen(
                                 CircularProgressIndicator(
                                     color = Color.White,
                                     strokeWidth = 3.dp,
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(32.dp)
                                 )
                             } else {
                                 Icon(
                                     imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                                     tint = Color.White,
-                                    modifier = Modifier.size(54.dp)
+                                    modifier = Modifier.size(playIconSize)
                                 )
                             }
                         }
@@ -625,14 +643,14 @@ fun NowPlayingScreen(
                         IconButton(
                             onClick = onNext,
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(transportSideBtn)
                                 .testTag("now_playing_next_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.FastForward,
                                 contentDescription = "Next",
                                 tint = Color.White,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(transportSideIcon)
                             )
                         }
                     }
@@ -765,6 +783,7 @@ fun NowPlayingScreen(
                     )
                 }
             }
+        }
         }
 
         // Floating Top Drag Handle Pill overlay (matches screenshot & supports swipe-down across all modes!)

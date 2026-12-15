@@ -51,6 +51,22 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Google Services config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f "${{ github.workspace }}/app/google-services.json" ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > "${{ github.workspace }}/app/google-services.json"
+            elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "${{ github.workspace }}/app/google-services.json"
+            else
+              echo "::error::app/google-services.json is missing. Commit app/google-services.json to the repository or add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub repository secrets."
+              exit 1
+            fi
+          fi
+
       - name: Build signed release APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/my-release.jks

@@ -15,6 +15,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -132,8 +133,9 @@ class SdMusicPlaybackService : MediaSessionService() {
             }
             .build()
 
-        val dataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
+        val okHttpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
             .setUserAgent(defaultUserAgent)
+        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(

@@ -214,7 +214,7 @@ private fun animatedColorScheme(target: ColorScheme): ColorScheme = target.copy(
     outline = animateThemeColor(target.outline, "theme_outline")
 )
 
-private const val GLOBAL_FONT_SCALE_BOOST = 1.12f
+private const val GLOBAL_FONT_SCALE_BOOST = 1.03f
 
 @Composable
 fun SdMusicTheme(
@@ -231,7 +231,7 @@ fun SdMusicTheme(
     val scaledDensity = remember(baseDensity) {
         Density(
             density = baseDensity.density,
-            fontScale = (baseDensity.fontScale * GLOBAL_FONT_SCALE_BOOST).coerceAtMost(2.0f)
+            fontScale = (baseDensity.fontScale * GLOBAL_FONT_SCALE_BOOST).coerceAtMost(1.65f)
         )
     }
 

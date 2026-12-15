@@ -32,6 +32,7 @@ import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
@@ -67,21 +68,29 @@ fun MixScreen(
             .take(12)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
             .statusBarsPadding()
     ) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val hPad = responsive.screenPadding
+        val sectionGap = if (responsive.isNarrow) 16.dp else 20.dp
+
         LazyColumn(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor),
             contentPadding = PaddingValues(
-                top = 68.dp,
+                top = 66.dp,
                 bottom = bottomClearance
             ),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(sectionGap)
         ) {
             // Quick Radio Starter Banner
             item(key = "mix_hero") {
@@ -93,11 +102,11 @@ fun MixScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .padding(horizontal = hPad)
+                        .clip(RoundedCornerShape(22.dp))
                         .background(heroGradient)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
-                        .padding(18.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                        .padding(if (responsive.isNarrow) 14.dp else 18.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -119,7 +128,7 @@ fun MixScreen(
                         }
                         Text(
                             text = "Non-stop music tuned to your mood",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = if (responsive.isNarrow) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -147,10 +156,10 @@ fun MixScreen(
                         text = "Mood Radio",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                        modifier = Modifier.padding(horizontal = hPad)
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = hPad),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(moodMixes, key = { it.id }) { mood ->
@@ -315,9 +324,10 @@ fun MixScreen(
         // Floating Liquid Glass Top Header
         Row(
             modifier = Modifier
+                .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = hPad, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {

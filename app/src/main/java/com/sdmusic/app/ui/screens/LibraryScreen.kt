@@ -31,6 +31,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import java.util.Locale
@@ -94,26 +95,34 @@ fun LibraryScreen(
             onOpenTrackMenu = onOpenTrackMenu
         )
     } else {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(bgColor)
                 .statusBarsPadding()
         ) {
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val hPad = responsive.screenPadding
+            val sectionGap = if (responsive.isNarrow) 12.dp else 16.dp
+
             LazyColumn(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxSize()
                     .backdropBlurSource(headerBlurState, bgColor),
                 contentPadding = PaddingValues(
-                    top = 68.dp,
+                    top = 66.dp,
                     bottom = bottomClearance
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
                 // Filter chips row
                 item(key = "library_filters") {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = hPad),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(LibraryFilter.entries, key = { it.name }) { filter ->
@@ -126,7 +135,7 @@ fun LibraryScreen(
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                     .clickable { selectedFilter = filter }
-                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                                    .padding(horizontal = if (responsive.isNarrow) 13.dp else 16.dp, vertical = 8.dp)
                                     .testTag("library_filter_${filter.name.lowercase()}")
                             ) {
                                 Text(
@@ -145,12 +154,12 @@ fun LibraryScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = hPad)
                             .clip(RoundedCornerShape(18.dp))
                             .background(MaterialTheme.colorScheme.surface)
                             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
                             .clickable(onClick = onSyncNow)
-                            .padding(horizontal = 16.dp, vertical = 13.dp)
+                            .padding(horizontal = if (responsive.isNarrow) 12.dp else 16.dp, vertical = 12.dp)
                             .testTag("library_sync_card"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -474,9 +483,10 @@ fun LibraryScreen(
             // Floating Liquid Glass Top Header
             Row(
                 modifier = Modifier
+                    .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = hPad, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {

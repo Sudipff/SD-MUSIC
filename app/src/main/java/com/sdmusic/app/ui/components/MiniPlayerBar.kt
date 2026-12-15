@@ -74,11 +74,19 @@ fun MiniPlayerBar(
     val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.74f) else Color(0xFF334155)
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    GlossyGlassSurface(
+    BoxWithConstraints(
         modifier = modifier
             .widthIn(max = 720.dp)
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
+    ) {
+        val isNarrow = maxWidth < 360.dp
+        val outerHPad = if (isNarrow) 8.dp else 12.dp
+        val artSize = if (isNarrow) 40.dp else 44.dp
+
+    GlossyGlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = outerHPad)
             .pressScale(cardInteraction, pressedScale = 0.985f)
             .pointerInput(track.videoId) {
                 detectHorizontalDragGestures(
@@ -93,7 +101,7 @@ fun MiniPlayerBar(
                 )
             }
             .testTag("mini_player_glass_bar"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(if (isNarrow) 19.dp else 22.dp),
         shadowElevation = 18.dp,
         frostedAlpha = if (isDark) 0.30f else 0.56f,
         specularStrength = 1.6f,
@@ -112,15 +120,15 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                    .padding(start = if (isNarrow) 8.dp else 10.dp, end = 4.dp, top = 7.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 8.dp else 10.dp)
             ) {
                 ArtworkImage(
                     url = artworkUrl,
                     contentDescription = displayTitle,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(artSize)
                         .border(
                             width = 0.8.dp,
                             color = Color.White.copy(alpha = if (isDark) 0.28f else 0.72f),
@@ -220,6 +228,7 @@ fun MiniPlayerBar(
                 isPlaying = playerState.isPlaying
             )
         }
+    }
     }
 }
 

@@ -23,9 +23,14 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
@@ -40,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -50,7 +56,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import com.sdmusic.app.data.model.MusicSearchItem
@@ -69,6 +77,7 @@ import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicScreen
@@ -1128,62 +1137,88 @@ private fun NoticeOverlayHost(
 
     AnimatedVisibility(
         visible = !notice.message.isNullOrBlank(),
-        enter = fadeIn(tween(190, easing = SdMotion.EmphasizedDecelerate)) +
+        enter = fadeIn(tween(180, easing = SdMotion.EmphasizedDecelerate)) +
             slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { -it / 2 } +
-            scaleIn(tween(220, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.92f),
-        exit = fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate)) +
+            scaleIn(tween(200, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.90f),
+        exit = fadeOut(tween(140, easing = SdMotion.EmphasizedAccelerate)) +
             slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { -it / 2 } +
-            scaleOut(tween(150, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.94f),
+            scaleOut(tween(140, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.92f),
         modifier = modifier
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Top + WindowInsetsSides.Horizontal
                 )
             )
-            .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+            .padding(top = 56.dp, start = 24.dp, end = 24.dp)
     ) {
         val isErrorNotice = notice.isError
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = if (isErrorNotice) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.inverseSurface,
-            contentColor = if (isErrorNotice) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.inverseOnSurface,
+        val accentColor = if (isErrorNotice) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+        val textColor = if (isErrorNotice) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+
+        GlossyGlassSurface(
+            shape = CircleShape,
+            frostedAlpha = 0.90f,
+            specularStrength = 0.75f,
             shadowElevation = 6.dp,
+            accentTint = accentColor,
+            contentColor = textColor,
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 310.dp)
+                .border(
+                    width = 0.8.dp,
+                    color = accentColor.copy(alpha = if (isErrorNotice) 0.48f else 0.30f),
+                    shape = CircleShape
+                )
+                .clip(CircleShape)
+                .clickable(onClick = viewModel::dismissNotice)
                 .testTag("floating_notice_pill")
         ) {
             Row(
-                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                if (isErrorNotice) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = "Error",
-                        modifier = Modifier.size(18.dp)
+                        imageVector = if (isErrorNotice) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                        contentDescription = if (isErrorNotice) "Error" else "Notification",
+                        tint = accentColor,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
                 Text(
                     text = notice.message.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(vertical = 6.dp)
+                    color = textColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                IconButton(
-                    onClick = viewModel::dismissNotice,
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss notification",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(13.dp)
                         .testTag("floating_notice_dismiss_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss notification",
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                )
             }
         }
     }
