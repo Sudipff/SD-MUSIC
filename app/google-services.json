@@ -1,0 +1,124 @@
+{
+  "project_info": {
+    "project_number": "649259065456",
+    "project_id": "silver-racer-55jvd",
+    "storage_bucket": "silver-racer-55jvd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:649259065456:android:d25ec46542a40718a8d4b5",
+        "android_client_info": {
+          "package_name": "com.sdmusic.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "649259065456-8880sik78fnvaj4fus6kiqk0qrbeh0mo.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app",
+            "certificate_hash": "cb26673228f3a22d58d52db22aa2c3d4f4aef87d"
+          }
+        },
+        {
+          "client_id": "649259065456-9cqpt2mqtuto39118hffgqd16lgvcsit.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app",
+            "certificate_hash": "4f77a56ae9ad9ba57001e0bd5901f1ce022af8e1"
+          }
+        },
+        {
+          "client_id": "649259065456-cj49tmdp6ghn1no8vgg8b7g44chbhg1l.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app",
+            "certificate_hash": "4f35d36ebccaf575089266f49b1081d2478d65e7"
+          }
+        },
+        {
+          "client_id": "649259065456-ls0kc5rdsejpsigfd35j5lbn1u032kje.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app",
+            "certificate_hash": "c6df1517307ac6f3724a216aaadcf5f9b464cc21"
+          }
+        },
+        {
+          "client_id": "649259065456-i8sienovklse0shs9hivngrrlioto1bd.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB4C52eBQNk8BC_GhzE1E0nPBeI6j2rtpA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:649259065456:android:a79e66de527c0afaa8d4b5",
+        "android_client_info": {
+          "package_name": "com.sdmusic.app.debug"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "649259065456-fn4fe9m913idtehi6mhmr7em6d13n4c1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app.debug",
+            "certificate_hash": "4f35d36ebccaf575089266f49b1081d2478d65e7"
+          }
+        },
+        {
+          "client_id": "649259065456-h5klagip0c22bnh2lei598ltfmajhaf9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app.debug",
+            "certificate_hash": "4f77a56ae9ad9ba57001e0bd5901f1ce022af8e1"
+          }
+        },
+        {
+          "client_id": "649259065456-n58j2dvvov2v0v8kitr7mmrj3omhias9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sdmusic.app.debug",
+            "certificate_hash": "c6df1517307ac6f3724a216aaadcf5f9b464cc21"
+          }
+        },
+        {
+          "client_id": "649259065456-i8sienovklse0shs9hivngrrlioto1bd.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB4C52eBQNk8BC_GhzE1E0nPBeI6j2rtpA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
