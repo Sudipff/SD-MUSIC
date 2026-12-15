@@ -64,7 +64,6 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit
 ) {
     val isDark = isSdDarkTheme()
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val headerBlurState = rememberBackdropBlurState()
@@ -95,13 +94,18 @@ fun LibraryScreen(
             onOpenTrackMenu = onOpenTrackMenu
         )
     } else {
-        Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgColor)
+                .statusBarsPadding()
+        ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .backdropBlurSource(headerBlurState, bgColor),
                 contentPadding = PaddingValues(
-                    top = statusTop + 68.dp,
+                    top = 68.dp,
                     bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -472,7 +476,6 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -543,12 +546,12 @@ private fun UserPlaylistDetailView(
     onRemoveTrack: (String) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(top = statusTop + 8.dp, bottom = bottomClearance),
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "upl_topbar") {

@@ -124,7 +124,6 @@ fun SettingsScreen(
     }
     val colors = remember(isDark) { settingsColors(isDark) }
 
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = navBottom + if (hasMiniPlayer) 168.dp else 102.dp
 
@@ -231,6 +230,7 @@ fun SettingsScreen(
                     )
                 )
             }
+            .statusBarsPadding()
             .testTag("settings_screen")
     ) {
         Box(
@@ -244,7 +244,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(
                     start = 18.dp,
                     end = 18.dp,
-                    top = statusTop + 10.dp,
+                    top = 10.dp,
                     bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp)

@@ -97,7 +97,6 @@ fun HomeDiscoverScreen(
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
-    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val feedBottomPad = navBottomPad + if (hasActiveTrack) 166.dp else 98.dp
     val headerBackdropBlurState = rememberBackdropBlurState()
@@ -140,6 +139,7 @@ fun HomeDiscoverScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(screenBackgroundColor)
+            .statusBarsPadding()
     ) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
@@ -156,7 +156,7 @@ fun HomeDiscoverScreen(
                     isRefreshing = uiState.isPullRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = statusTopPad + 66.dp)
+                        .padding(top = 66.dp)
                 )
             },
             modifier = Modifier
@@ -185,7 +185,7 @@ fun HomeDiscoverScreen(
                         .fillMaxSize()
                         .testTag("home_discover_lazy_column"),
                     contentPadding = PaddingValues(
-                        top = statusTopPad + 72.dp,
+                        top = 72.dp,
                         bottom = feedBottomPad
                     ),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -632,7 +632,7 @@ fun HomeDiscoverScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusTopPad + 112.dp)
+                .height(112.dp)
                 .background(
                     Brush.verticalGradient(
                         0.00f to screenBackgroundColor.copy(alpha = 0.96f),
@@ -670,7 +670,6 @@ fun HomeDiscoverScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         )
     }

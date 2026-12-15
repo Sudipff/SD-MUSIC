@@ -54,7 +54,6 @@ fun SearchScreen(
     onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
     val isDark = isSdDarkTheme()
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val focusRequester = remember { FocusRequester() }
@@ -74,7 +73,7 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(top = statusTop)
+            .statusBarsPadding()
     ) {
         // Dark pill Search top bar
         Row(

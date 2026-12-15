@@ -365,14 +365,31 @@ fun NowPlayingScreen(
                 )
         )
 
+        // Smooth top scrim so status bar date/time, battery & signal stay crisp over blurred art
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(statusTopPad + 48.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = 0.46f),
+                        0.50f to Color.Black.copy(alpha = 0.24f),
+                        0.82f to Color.Black.copy(alpha = 0.06f),
+                        1.00f to Color.Transparent
+                    )
+                )
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Non-player modes pad below status bar + drag handle and show compact track header
+            // Non-player modes pad below drag handle and show compact track header
             if (activeMode != NowPlayingMode.PLAYER) {
-                Spacer(modifier = Modifier.height(statusTopPad + 28.dp))
+                Spacer(modifier = Modifier.height(26.dp))
                 Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
                     NowPlayingCompactHeader(
                         artworkUrl = heroArtworkUrl,
@@ -393,7 +410,7 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            top = if (activeMode == NowPlayingMode.PLAYER) statusTopPad + 34.dp else 4.dp,
+                            top = if (activeMode == NowPlayingMode.PLAYER) 28.dp else 4.dp,
                             start = 20.dp,
                             end = 20.dp,
                             bottom = 4.dp
@@ -440,7 +457,6 @@ fun NowPlayingScreen(
                                 title = displayTitle,
                                 artist = displayArtist,
                                 isLiked = isLiked,
-                                statusTopPad = statusTopPad,
                                 beatScale = beatPulse,
                                 onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                 onToggleLike = { onToggleLike(track) },
@@ -841,7 +857,6 @@ private fun ApplePlayerCoverStage(
     title: String,
     artist: String,
     isLiked: Boolean,
-    statusTopPad: androidx.compose.ui.unit.Dp,
     beatScale: Float,
     onAddToPlaylist: () -> Unit,
     onToggleLike: () -> Unit,
@@ -850,8 +865,8 @@ private fun ApplePlayerCoverStage(
 ) {
     val context = LocalContext.current
     Box(modifier = modifier.fillMaxSize()) {
-        // Full-bleed edge-to-edge hero album artwork that smartly melts into the blurred backdrop
-        // at BOTH the top (above the drag handle for clear status bar visibility) and bottom
+        // Hero album artwork strictly below the status bar that smartly melts into the blurred backdrop
+        // at BOTH the top (around the drag handle) and bottom
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -860,13 +875,11 @@ private fun ApplePlayerCoverStage(
                 .drawWithContent {
                     drawContent()
                     val h = size.height.coerceAtLeast(1f)
-                    val topClearStop = ((statusTopPad.toPx() * 0.55f) / h).coerceIn(0.03f, 0.14f)
-                    val handleBlendStop = ((statusTopPad.toPx() + 14.dp.toPx()) / h).coerceIn(topClearStop + 0.03f, 0.22f)
-                    val fullCrispStop = ((statusTopPad.toPx() + 56.dp.toPx()) / h).coerceIn(handleBlendStop + 0.05f, 0.34f)
+                    val handleBlendStop = (16.dp.toPx() / h).coerceIn(0.02f, 0.14f)
+                    val fullCrispStop = (52.dp.toPx() / h).coerceIn(handleBlendStop + 0.04f, 0.28f)
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.00f to Color.Transparent,
-                            topClearStop to Color.Transparent,
                             handleBlendStop to Color.White.copy(alpha = 0.42f),
                             fullCrispStop to Color.White,
                             0.60f to Color.White,
@@ -914,22 +927,6 @@ private fun ApplePlayerCoverStage(
                 )
             }
         }
-
-        // Smooth top scrim above the drag handle so status bar date/time, battery & signal stay crisp
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(statusTopPad + 54.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.48f),
-                        0.45f to Color.Black.copy(alpha = 0.28f),
-                        0.78f to Color.Black.copy(alpha = 0.08f),
-                        1.00f to Color.Transparent
-                    )
-                )
-        )
 
         // Track title, artist, and + / ☆ / ⋮ actions seated over the feathered transition (exact screenshot!)
         Row(
