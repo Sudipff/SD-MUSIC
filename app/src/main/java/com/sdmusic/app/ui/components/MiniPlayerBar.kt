@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -223,21 +224,37 @@ private fun MiniPlayerProgressBar(
     val smoothProgress by animateFloatAsState(
         targetValue = raw,
         animationSpec = if (isPlaying && raw > 0.005f) {
-            tween(durationMillis = 240, easing = LinearEasing)
+            tween(durationMillis = 180, easing = LinearEasing)
         } else {
             snap()
         },
         label = "mini_player_progress_120hz"
     )
     // Snap cleanly if seeking backwards or starting a new song
-    val displayed = if (abs(raw - smoothProgress) > 0.12f) raw else smoothProgress
+    val displayed = (if (abs(raw - smoothProgress) > 0.12f) raw else smoothProgress).coerceIn(0f, 1f)
+    val buffered = maxOf(displayed, progress.bufferedPercent.coerceIn(0f, 1f))
 
-    LinearProgressIndicator(
-        progress = { displayed },
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.5.dp),
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.surfaceVariant
-    )
+            .height(3.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        if (buffered > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(buffered)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.34f))
+            )
+        }
+        if (displayed > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(displayed)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
+    }
 }

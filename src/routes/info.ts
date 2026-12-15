@@ -26,7 +26,9 @@ export function registerInfoRoutes(router: Router) {
       format: "json",
     });
 
-    const res = await fetch(`https://ws.audioscrobbler.com/2.0/?${qs.toString()}`);
+    const res = await fetch(`https://ws.audioscrobbler.com/2.0/?${qs.toString()}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!res.ok) {
       return errorResponse(`Last.fm error: ${res.status}`, 502);
     }

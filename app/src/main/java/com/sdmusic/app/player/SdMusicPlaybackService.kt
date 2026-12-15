@@ -26,9 +26,10 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.sdmusic.app.MainActivity
 import com.sdmusic.app.R
 import com.sdmusic.app.SdMusicApplication
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
-import java.util.Collections
-import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -193,6 +194,8 @@ class SdMusicPlaybackService : MediaSessionService() {
                 }
             })
             .build()
+
+        _activePlayerFlow.value = forwardingPlayer
     }
 
     private fun ensurePlaybackNotificationChannel() {
@@ -228,6 +231,7 @@ class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        _activePlayerFlow.value = null
         mediaSession?.run {
             player.release()
             release()
@@ -243,28 +247,6 @@ class SdMusicPlaybackService : MediaSessionService() {
         player: Player,
         private val delegateProvider: () -> PlaybackActionDelegate?
     ) : ForwardingPlayer(player) {
-
-        private val listenerWrappers =
-            Collections.synchronizedMap(IdentityHashMap<Player.Listener, Player.Listener>())
-
-        override fun addListener(listener: Player.Listener) {
-            val wrapper = object : Player.Listener by listener {
-                override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                    listener.onAvailableCommandsChanged(this@SdMusicForwardingPlayer.availableCommands)
-                }
-
-                override fun onEvents(player: Player, events: Player.Events) {
-                    listener.onEvents(this@SdMusicForwardingPlayer, events)
-                }
-            }
-            listenerWrappers[listener] = wrapper
-            super.addListener(wrapper)
-        }
-
-        override fun removeListener(listener: Player.Listener) {
-            val wrapper = listenerWrappers.remove(listener) ?: listener
-            super.removeListener(wrapper)
-        }
 
         override fun getAvailableCommands(): Player.Commands {
             val hasQueue = delegateProvider()?.hasActiveQueue() == true
@@ -350,5 +332,8 @@ class SdMusicPlaybackService : MediaSessionService() {
         const val MEDIA_SESSION_ID = "sd_music_media_session"
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
         const val PLAYBACK_NOTIFICATION_ID = 1001
+
+        private val _activePlayerFlow = MutableStateFlow<Player?>(null)
+        val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
     }
 }

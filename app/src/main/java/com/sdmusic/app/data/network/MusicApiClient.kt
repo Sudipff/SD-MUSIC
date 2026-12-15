@@ -2406,7 +2406,11 @@ class MusicApiClient(
             streamCache.get(videoId)?.let { return@coroutineScope it }
         }
 
-        val workerStreamJson = fetchWorkerJson("/api/stream?id=${encodeUrl(videoId)}")
+        val workerStreamJson = if (!bypassCache) {
+            fetchWorkerJson("/api/stream?id=${encodeUrl(videoId)}")
+        } else {
+            null
+        }
         if (workerStreamJson != null) {
             val workerOptions = mutableListOf<MusicAudioStreamOption>()
             for (obj in jsonArrayToObjectList(workerStreamJson.optJSONArray("streams"))) {

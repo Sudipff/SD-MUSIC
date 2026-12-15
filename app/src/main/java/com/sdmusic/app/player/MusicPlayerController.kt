@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -121,8 +122,15 @@ class MusicPlayerController(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var attachedDirectPlayer: Player? = null
+    private val _activePlayerFlow = MutableStateFlow<Player?>(null)
+    val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
     private val _mediaControllerFlow = MutableStateFlow<MediaController?>(null)
     val mediaControllerFlow: StateFlow<MediaController?> = _mediaControllerFlow.asStateFlow()
+
+    private fun currentPlayer(): Player? =
+        SdMusicPlaybackService.activePlayerFlow.value
+            ?: mediaController?.takeIf { it.isConnected }
 
     private var trackLoadJob: Job? = null
     private var lyricsRetryJob: Job? = null
@@ -165,7 +173,8 @@ class MusicPlayerController(
     private val playerListener = object : Player.Listener {
         private fun isEventForCurrentTrack(): Boolean {
             val activeId = _state.value.activeTrack?.videoId ?: return false
-            val mediaId = mediaController?.currentMediaItem?.mediaId ?: return true
+            val mediaId = currentPlayer()?.currentMediaItem?.mediaId
+            if (mediaId.isNullOrEmpty()) return true
             return mediaId == activeId
         }
 
@@ -225,7 +234,7 @@ class MusicPlayerController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (!isEventForCurrentTrack()) return
             if (playbackState == Player.STATE_ENDED) {
-                if (_state.value.streamLoading || mediaController?.mediaItemCount == 0) return
+                if (_state.value.streamLoading || currentPlayer()?.mediaItemCount == 0) return
                 bufferingWatchdogJob?.cancel()
                 lastSeekTargetSec = null
                 _state.update { it.copy(isPlaying = false, isBuffering = false) }
@@ -257,7 +266,7 @@ class MusicPlayerController(
 
             if (nextFallbackIdx != null && currentStreamData != null && activeTrack != null) {
                 attemptedFallbackStreamIndices.add(nextFallbackIdx)
-                val resumePosMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val resumePosMs = currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L
                 playResolvedStreamOption(
                     track = activeTrack,
                     streamData = currentStreamData,
@@ -274,7 +283,7 @@ class MusicPlayerController(
                 isOnline
             ) {
                 hasAttemptedExpiredUrlRefresh = true
-                val resumePosMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val resumePosMs = currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L
                 val sessionId = playbackSessionCounter.get()
                 scope.launch {
                     _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
@@ -349,7 +358,31 @@ class MusicPlayerController(
     init {
         syncDeviceVolume(force = true)
         registerDeviceVolumeObservers()
+        observeServicePlayer()
         connectToMediaService()
+    }
+
+    private fun observeServicePlayer() {
+        scope.launch {
+            SdMusicPlaybackService.activePlayerFlow.collect { servicePlayer ->
+                attachedDirectPlayer?.removeListener(playerListener)
+                attachedDirectPlayer = servicePlayer
+                if (servicePlayer != null) {
+                    // Detach from IPC MediaController so listener events are never processed twice
+                    mediaController?.removeListener(playerListener)
+                    servicePlayer.addListener(playerListener)
+                    _activePlayerFlow.value = servicePlayer
+                    syncPlaybackStateFromController()
+                } else {
+                    val connectedController = mediaController?.takeIf { it.isConnected }
+                    if (connectedController != null) {
+                        connectedController.removeListener(playerListener)
+                        connectedController.addListener(playerListener)
+                    }
+                    _activePlayerFlow.value = connectedController
+                }
+            }
+        }
     }
 
     private fun registerDeviceVolumeObservers() {
@@ -435,7 +468,11 @@ class MusicPlayerController(
                         }
                         mediaController = controller
                         _mediaControllerFlow.value = controller
-                        controller.addListener(playerListener)
+                        if (attachedDirectPlayer == null) {
+                            _activePlayerFlow.value = controller
+                            controller.removeListener(playerListener)
+                            controller.addListener(playerListener)
+                        }
                         controller.volume = 1f
                         pendingPlaybackAction?.let { action ->
                             pendingPlaybackAction = null
@@ -446,6 +483,9 @@ class MusicPlayerController(
                         controllerFuture = null
                         mediaController = null
                         _mediaControllerFlow.value = null
+                        if (attachedDirectPlayer == null) {
+                            _activePlayerFlow.value = null
+                        }
                         if (_state.value.activeTrack != null) {
                             _state.update {
                                 it.copy(
@@ -483,15 +523,15 @@ class MusicPlayerController(
     }
 
     fun syncPlaybackStateFromController() {
-        val controller = mediaController?.takeIf { it.isConnected } ?: return
+        val player = currentPlayer() ?: return
         val st = _state.value
         val activeId = st.activeTrack?.videoId ?: return
-        val mediaId = controller.currentMediaItem?.mediaId
-        if (mediaId != null && mediaId != activeId) return
+        val mediaId = player.currentMediaItem?.mediaId
+        if (!mediaId.isNullOrEmpty() && mediaId != activeId) return
 
-        val playbackState = controller.playbackState
-        val actualPlaying = controller.isPlaying
-        val playWhenReady = controller.playWhenReady
+        val playbackState = player.playbackState
+        val actualPlaying = player.isPlaying
+        val playWhenReady = player.playWhenReady
 
         if (actualPlaying || playbackState == Player.STATE_READY) {
             bufferingWatchdogJob?.cancel()
@@ -531,17 +571,26 @@ class MusicPlayerController(
             }
         }
 
-        if (!resolvedStreamLoading && (playbackState != Player.STATE_IDLE || controller.mediaItemCount > 0)) {
-            val rawPosSec = max(0L, controller.currentPosition) / 1000.0
+        if (!resolvedStreamLoading && (playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)) {
+            val rawPosSec = max(0L, player.currentPosition) / 1000.0
             val posSec = resolveEffectivePositionSec(rawPosSec)
-            val durMs = controller.duration
+            val durMs = player.duration
             val prev = _progressState.value
-            val durSec = if (durMs > 0L) max(durMs / 1000.0, prev.durationSec) else prev.durationSec
-            val bufPct = (controller.bufferedPercentage / 100f).coerceIn(0f, 1f)
+            val durSec = if (durMs > 0L && durMs != C.TIME_UNSET) {
+                durMs / 1000.0
+            } else {
+                prev.durationSec
+            }
+            val bufferedPosMs = max(0L, player.bufferedPosition)
+            val bufPct = when {
+                durMs > 0L && durMs != C.TIME_UNSET ->
+                    (bufferedPosMs.toDouble() / durMs.toDouble()).toFloat().coerceIn(0f, 1f)
+                else -> (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
+            }
             if (
-                abs(posSec - prev.currentTimeSec) >= 0.08 ||
+                abs(posSec - prev.currentTimeSec) >= 0.04 ||
                 abs(durSec - prev.durationSec) >= 0.25 ||
-                abs(bufPct - prev.bufferedPercent) >= 0.01f
+                abs(bufPct - prev.bufferedPercent) >= 0.005f
             ) {
                 _progressState.value = PlaybackProgressState(
                     currentTimeSec = posSec,
@@ -551,7 +600,10 @@ class MusicPlayerController(
             }
         }
 
-        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) {
+        val stillBuffering = (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
+            player.isLoading &&
+            player.bufferedPercentage < 100
+        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING) || stillBuffering) {
             startPositionTicker()
         } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || !playWhenReady) {
             stopPositionTicker()
@@ -1006,17 +1058,19 @@ class MusicPlayerController(
         track: QueueTrack,
         details: MusicSongDetails
     ) {
-        val controller = mediaController?.takeIf { it.isConnected } ?: return
-        val currentItem = controller.currentMediaItem ?: return
+        // Only update via the in-process Player so MediaItem.localConfiguration (stream URI) is preserved
+        val player = SdMusicPlaybackService.activePlayerFlow.value ?: return
+        val currentItem = player.currentMediaItem ?: return
         if (currentItem.mediaId != track.videoId) return
-        val currentIdx = controller.currentMediaItemIndex
-        if (currentIdx < 0 || currentIdx >= controller.mediaItemCount) return
+        if (currentItem.localConfiguration == null) return
+        val currentIdx = player.currentMediaItemIndex
+        if (currentIdx < 0 || currentIdx >= player.mediaItemCount) return
         val enrichedMetadata = buildTrackMediaMetadata(track, details)
         if (currentItem.mediaMetadata == enrichedMetadata) return
         val updatedItem = currentItem.buildUpon()
             .setMediaMetadata(enrichedMetadata)
             .build()
-        runCatching { controller.replaceMediaItem(currentIdx, updatedItem) }
+        runCatching { player.replaceMediaItem(currentIdx, updatedItem) }
     }
 
     private fun startBufferingWatchdog(
@@ -1032,6 +1086,11 @@ class MusicPlayerController(
             if (sessionId != playbackSessionCounter.get()) return@launch
             val st = _state.value
             if (st.activeTrack?.videoId != track.videoId) return@launch
+            val livePlayer = currentPlayer()
+            if (livePlayer != null && (livePlayer.isPlaying || livePlayer.playbackState == Player.STATE_READY)) {
+                syncPlaybackStateFromController()
+                return@launch
+            }
             if (st.isPlayableReady || st.isPlaying || !st.isBuffering) return@launch
 
             val failedOption = streamData.streams.getOrNull(streamIdx)
@@ -1042,7 +1101,7 @@ class MusicPlayerController(
             val nextIdx = if (isOnline) pickNextFallbackStreamIndex(streamData.streams) else null
             if (nextIdx != null) {
                 attemptedFallbackStreamIndices.add(nextIdx)
-                val resumeMs = mediaController?.currentPosition?.coerceAtLeast(startPositionMs) ?: startPositionMs
+                val resumeMs = currentPlayer()?.currentPosition?.coerceAtLeast(startPositionMs) ?: startPositionMs
                 playResolvedStreamOption(track, streamData, nextIdx, resumeMs)
                 return@launch
             }
@@ -1099,71 +1158,89 @@ class MusicPlayerController(
 
     fun togglePlayPause() {
         if (_state.value.streamLoading) return
-        if (_state.value.playbackError != null) {
-            retryCurrentTrack()
-            return
-        }
-        val controller = mediaController?.takeIf { it.isConnected }
-        if (controller == null) {
+        val player = currentPlayer()
+        if (player == null) {
             connectToMediaService()
-            retryCurrentTrack()
+            if (_state.value.activeTrack != null) {
+                retryCurrentTrack()
+            }
             return
         }
-        if (controller.isPlaying || controller.playWhenReady) {
+
+        val playbackState = player.playbackState
+        val isActivelyPlayingOrStarting = player.isPlaying ||
+            (player.playWhenReady && playbackState == Player.STATE_BUFFERING)
+
+        if (isActivelyPlayingOrStarting) {
             bufferingWatchdogJob?.cancel()
-            controller.playWhenReady = false
-            controller.pause()
+            player.playWhenReady = false
+            player.pause()
             _state.update { it.copy(isPlaying = false, isBuffering = false) }
             stopPositionTicker()
-        } else {
-            when {
-                controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0 -> {
-                    retryCurrentTrack()
+            syncPlaybackStateFromController()
+            return
+        }
+
+        when {
+            playbackState == Player.STATE_READY -> {
+                player.playWhenReady = true
+                player.play()
+                _state.update {
+                    it.copy(
+                        isPlaying = true,
+                        isBuffering = false,
+                        isPlayableReady = true,
+                        playbackError = null
+                    )
                 }
-                controller.playbackState == Player.STATE_ENDED -> {
-                    lastSeekTargetSec = 0.0
-                    lastSeekElapsedMs = SystemClock.elapsedRealtime()
-                    _progressState.update { it.copy(currentTimeSec = 0.0) }
-                    controller.seekTo(0L)
-                    controller.playWhenReady = true
-                    controller.play()
-                    _state.update {
-                        it.copy(
-                            isPlaying = true,
-                            isBuffering = false,
-                            isPlayableReady = true,
-                            playbackError = null
-                        )
-                    }
-                    startPositionTicker()
+                startPositionTicker()
+                syncPlaybackStateFromController()
+            }
+            playbackState == Player.STATE_BUFFERING -> {
+                player.playWhenReady = true
+                player.play()
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = true,
+                        playbackError = null
+                    )
                 }
-                else -> {
-                    controller.playWhenReady = true
-                    controller.play()
-                    val isReady = controller.playbackState == Player.STATE_READY
-                    _state.update {
-                        it.copy(
-                            isPlaying = isReady,
-                            isBuffering = controller.playbackState == Player.STATE_BUFFERING,
-                            playbackError = null
-                        )
-                    }
-                    if (isReady) {
-                        startPositionTicker()
-                    }
+                startPositionTicker()
+                syncPlaybackStateFromController()
+            }
+            playbackState == Player.STATE_ENDED -> {
+                lastSeekTargetSec = 0.0
+                lastSeekElapsedMs = SystemClock.elapsedRealtime()
+                _progressState.update { it.copy(currentTimeSec = 0.0) }
+                player.seekTo(0L)
+                player.playWhenReady = true
+                player.play()
+                _state.update {
+                    it.copy(
+                        isPlaying = true,
+                        isBuffering = false,
+                        isPlayableReady = true,
+                        playbackError = null
+                    )
                 }
+                startPositionTicker()
+                syncPlaybackStateFromController()
+            }
+            else -> {
+                retryCurrentTrack()
             }
         }
     }
 
     fun seekTo(seconds: Double) {
-        val controller = mediaController?.takeIf { it.isConnected } ?: return
-        val controllerDurSec = controller.duration.takeIf { it > 0L }?.let { it / 1000.0 } ?: 0.0
-        val dur = max(_progressState.value.durationSec, controllerDurSec)
+        val player = currentPlayer() ?: return
+        val playerDurSec = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }?.let { it / 1000.0 } ?: 0.0
+        val dur = max(_progressState.value.durationSec, playerDurSec)
         val clamped = if (dur > 0.0) seconds.coerceIn(0.0, dur) else max(0.0, seconds)
         lastSeekTargetSec = clamped
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
-        controller.seekTo((clamped * 1000.0).toLong())
+        player.seekTo((clamped * 1000.0).toLong())
         _progressState.update {
             it.copy(
                 currentTimeSec = clamped,
@@ -1427,7 +1504,7 @@ class MusicPlayerController(
         positionTickerJob = scope.launch {
             while (isActive) {
                 syncPlaybackStateFromController()
-                delay(250L)
+                delay(150L)
             }
         }
     }
@@ -1454,10 +1531,13 @@ class MusicPlayerController(
             runCatching { context.contentResolver.unregisterContentObserver(volumeSettingsObserver) }
             volumeObserverRegistered = false
         }
+        attachedDirectPlayer?.removeListener(playerListener)
+        attachedDirectPlayer = null
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
         _mediaControllerFlow.value = null
+        _activePlayerFlow.value = null
         scope.cancel()
     }
 

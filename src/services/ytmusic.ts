@@ -57,6 +57,7 @@ export async function ytmPost(
       },
       ...body,
     }),
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!res.ok) {
@@ -87,6 +88,7 @@ export async function ytPost(
       },
       ...body,
     }),
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!res.ok) {
@@ -95,22 +97,20 @@ export async function ytPost(
   return (await res.json()) as Record<string, unknown>;
 }
 
-// deno-lint-ignore no-explicit-any
 export async function searchYTMusic(
   query: string,
   filter?: string,
   gl = "IN",
 ): Promise<TrackSummary[]> {
   const params = filter ? YTM_FILTER_PARAMS[filter.toLowerCase()] : undefined;
-  // deno-lint-ignore no-explicit-any
-  const raw: any = await ytmPost(
+  const raw = await ytmPost(
     "search",
     {
       query,
       ...(params ? { params } : {}),
     },
     gl,
-  );
+  ) as Record<string, any>;
 
   const tracks: TrackSummary[] = [];
   const tabs = raw?.contents?.tabbedSearchResultsRenderer?.tabs ?? [];
@@ -156,8 +156,7 @@ export async function searchYouTube(
   query: string,
   gl = "IN",
 ): Promise<TrackSummary[]> {
-  // deno-lint-ignore no-explicit-any
-  const raw: any = await ytPost("search", { query }, gl);
+  const raw = (await ytPost("search", { query }, gl)) as Record<string, any>;
   const tracks: TrackSummary[] = [];
   const sections =
     raw?.contents?.twoColumnSearchResultsRenderer?.primaryContents

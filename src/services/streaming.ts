@@ -5,6 +5,7 @@ const PIPED_INSTANCES = [
 ];
 
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{8,16}$/;
+const IPV4_OR_IPV6_REGEX = /^(\d{1,3}(\.\d{1,3}){3}|\[?[0-9a-fA-F:]+\]?)$/;
 
 const ALLOWED_PROXY_HOST_SUFFIXES = [
   ".googlevideo.com",
@@ -21,6 +22,20 @@ const ALLOWED_PROXY_HOST_SUFFIXES = [
   "lh3.googleusercontent.com",
 ];
 
+interface PipedAudioStream {
+  url: string;
+  mimeType: string;
+  bitrate: number;
+}
+
+interface PipedStreamsResponse {
+  title?: string;
+  uploader?: string;
+  duration?: number;
+  thumbnailUrl?: string;
+  audioStreams?: PipedAudioStream[];
+}
+
 export function isValidVideoId(id: string): boolean {
   return VIDEO_ID_REGEX.test(id);
 }
@@ -29,7 +44,10 @@ export function isAllowedProxyUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.username !== "" || parsed.password !== "") return false;
+    if (parsed.port !== "" && parsed.port !== "443") return false;
     const host = parsed.hostname.toLowerCase();
+    if (!host || IPV4_OR_IPV6_REGEX.test(host)) return false;
     return ALLOWED_PROXY_HOST_SUFFIXES.some((suffix) =>
       suffix.startsWith(".") ? host.endsWith(suffix) : host === suffix
     );
@@ -45,19 +63,18 @@ export async function getAudioStream(videoId: string) {
 
   for (const base of PIPED_INSTANCES) {
     try {
-      const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`);
+      const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`, {
+        signal: AbortSignal.timeout(6_000),
+      });
       if (!res.ok) continue;
-      // deno-lint-ignore no-explicit-any
-      const data: any = await res.json();
-      const audioStreams = (data.audioStreams ?? []) as Array<{
-        url: string;
-        mimeType: string;
-        bitrate: number;
-      }>;
+      const data = (await res.json()) as PipedStreamsResponse;
+      const audioStreams = (data.audioStreams ?? []).filter(
+        (s) => typeof s?.url === "string" && s.url.startsWith("https://"),
+      );
 
       if (audioStreams.length === 0) continue;
 
-      const sorted = [...audioStreams].sort((a, b) => b.bitrate - a.bitrate);
+      const sorted = [...audioStreams].sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
       return {
         videoId,
         title: data.title ?? "",

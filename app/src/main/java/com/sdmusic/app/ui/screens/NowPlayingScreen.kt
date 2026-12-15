@@ -353,7 +353,8 @@ fun NowPlayingScreen(
     }
 
     // Slide-Up Bottom Sheet Panel
-    if (openSheetTab != null) {
+    val currentSheetTab = openSheetTab
+    if (currentSheetTab != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { openSheetTab = null },
@@ -368,10 +369,10 @@ fun NowPlayingScreen(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                TabRow(selectedTabIndex = openSheetTab!!.ordinal) {
+                TabRow(selectedTabIndex = currentSheetTab.ordinal) {
                     NowPlayingSheetTab.entries.forEach { tab ->
                         Tab(
-                            selected = openSheetTab == tab,
+                            selected = currentSheetTab == tab,
                             onClick = { openSheetTab = tab },
                             text = {
                                 Text(
@@ -386,7 +387,7 @@ fun NowPlayingScreen(
                 }
 
                 AnimatedContent(
-                    targetState = openSheetTab!!,
+                    targetState = currentSheetTab,
                     transitionSpec = {
                         SdMotion.directionalTabTransition(
                             forward = targetState.ordinal >= initialState.ordinal,
@@ -598,6 +599,7 @@ fun NowPlayingScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingSeekSection(
     trackId: String,
@@ -634,7 +636,7 @@ private fun NowPlayingSeekSection(
     val smoothSec by animateFloatAsState(
         targetValue = targetSec.toFloat(),
         animationSpec = if (!isScrubbing && pendingSeekSec == null && isPlaying) {
-            tween(durationMillis = 240, easing = LinearEasing)
+            tween(durationMillis = 180, easing = LinearEasing)
         } else {
             snap()
         },
@@ -650,36 +652,67 @@ private fun NowPlayingSeekSection(
     val displayPercent = if (progress.durationSec > 0.0) {
         ((displaySec / progress.durationSec).toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val bufferedPercent = maxOf(displayPercent, progress.bufferedPercent.coerceIn(0f, 1f))
+    val canSeek = !streamLoading && progress.durationSec > 0.0 && (isPlayableReady || isPlaying || progress.bufferedPercent > 0f || progress.currentTimeSec > 0.0)
 
     Column {
-        Box(contentAlignment = Alignment.CenterStart) {
-            LinearProgressIndicator(
-                progress = { maxOf(displayPercent, progress.bufferedPercent) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-            Slider(
-                value = displaySec.toFloat().coerceIn(0f, maxDurFloat),
-                onValueChange = { next ->
-                    isScrubbing = true
-                    scrubPositionSec = next.toDouble()
-                },
-                onValueChangeFinished = {
-                    val target = scrubPositionSec
-                    pendingSeekSec = target
-                    isScrubbing = false
-                    onSeek(target)
-                },
-                valueRange = 0f..maxDurFloat,
-                enabled = (isPlayableReady || isPlaying) && !streamLoading && progress.durationSec > 0.0,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        Slider(
+            value = displaySec.toFloat().coerceIn(0f, maxDurFloat),
+            onValueChange = { next ->
+                isScrubbing = true
+                scrubPositionSec = next.toDouble()
+            },
+            onValueChangeFinished = {
+                val target = scrubPositionSec
+                pendingSeekSec = target
+                isScrubbing = false
+                onSeek(target)
+            },
+            valueRange = 0f..maxDurFloat,
+            enabled = canSeek,
+            thumb = {
+                val thumbColor = if (canSeek) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(thumbColor)
+                )
+            },
+            track = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    if (bufferedPercent > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(bufferedPercent)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.36f))
+                        )
+                    }
+                    if (displayPercent > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(displayPercent)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("now_playing_seek_slider")
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -691,7 +724,11 @@ private fun NowPlayingSeekSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = if (streamLoading) "Loading..." else formatDurationSeconds(progress.durationSec),
+                text = if (streamLoading && progress.durationSec <= 0.0) {
+                    "Loading..."
+                } else {
+                    formatDurationSeconds(progress.durationSec)
+                },
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -1,3 +1,5 @@
+import { errorResponse } from "./response.ts";
+
 export interface WorkerEnv {
   LASTFM_API_KEY?: string;
 }
@@ -34,7 +36,13 @@ export class Router {
       if (match) {
         const params: Record<string, string> = {};
         for (const [k, v] of Object.entries(match.pathname.groups)) {
-          if (v !== undefined) params[k] = decodeURIComponent(v);
+          if (v !== undefined) {
+            try {
+              params[k] = decodeURIComponent(v);
+            } catch {
+              return errorResponse("Malformed URL parameter", 400);
+            }
+          }
         }
         return await route.handler(req, params, url, env);
       }

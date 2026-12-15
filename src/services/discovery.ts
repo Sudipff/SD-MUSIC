@@ -11,8 +11,7 @@ export async function getCharts(gl = "IN") {
 }
 
 export async function getRadio(videoId: string, gl = "IN") {
-  // deno-lint-ignore no-explicit-any
-  const raw: any = await ytmPost(
+  const raw = (await ytmPost(
     "next",
     {
       videoId,
@@ -20,7 +19,7 @@ export async function getRadio(videoId: string, gl = "IN") {
       isAudioOnly: true,
     },
     gl,
-  );
+  )) as Record<string, any>;
 
   const tabs =
     raw?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer
