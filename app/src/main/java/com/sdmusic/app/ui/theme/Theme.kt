@@ -168,22 +168,22 @@ private val LightColors = lightColorScheme(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = SdIndigoLight,
-    onPrimary = Color(0xFF0F172A),
-    primaryContainer = Color(0xFF312E81),
-    onPrimaryContainer = Color(0xFFE0E7FF),
+    primary = Color(0xFF8FD3FE),
+    onPrimary = Color(0xFF0A1622),
+    primaryContainer = Color(0xFF1A2A38),
+    onPrimaryContainer = Color(0xFFD8F0FF),
     secondary = Color(0xFFA78BFA),
     onSecondary = Color(0xFF0F172A),
-    secondaryContainer = Color(0xFF3B0764),
+    secondaryContainer = Color(0xFF2A1D42),
     onSecondaryContainer = Color(0xFFF3E8FF),
     tertiary = Color(0xFFE879F9),
-    background = Color(0xFF060A14),
+    background = Color(0xFF0C0E12),
     onBackground = Color(0xFFF8FAFC),
-    surface = Color(0xFF0F172A),
+    surface = Color(0xFF14171D),
     onSurface = Color(0xFFF8FAFC),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFFCBD5E1),
-    outline = Color(0xFF334155),
+    surfaceVariant = Color(0xFF1C2028),
+    onSurfaceVariant = Color(0xFFA8B0BC),
+    outline = Color(0xFF2B313C),
     error = Color(0xFFFB7185),
     onError = Color(0xFF0F172A)
 )

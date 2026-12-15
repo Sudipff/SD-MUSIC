@@ -20,6 +20,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
@@ -29,6 +30,7 @@ import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
+import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.repository.MusicRepository
@@ -78,7 +80,16 @@ data class MusicPlayerUiState(
     val isMuted: Boolean = false,
     val volumeControlWarning: String? = null,
     val shuffleEnabled: Boolean = false,
-    val repeatMode: RepeatMode = RepeatMode.OFF
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val endlessQueue: Boolean = true,
+    val playbackSpeed: Float = 1.0f,
+    val playbackPitch: Float = 1.0f,
+    val sleepTimerRemainingSec: Int? = null,
+    val sleepTimerEndOfTrack: Boolean = false,
+    val lyricsOffsetMs: Long = 0L,
+    val lyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
+    val sampleRateHz: Int = 48000,
+    val isPlayingOffline: Boolean = false
 )
 
 /**
@@ -89,8 +100,13 @@ data class MusicPlayerUiState(
 class MusicPlayerController(
     private val context: Context,
     private val repository: MusicRepository,
-    private val networkMonitor: NetworkMonitor? = null
+    private val networkMonitor: NetworkMonitor? = null,
+    private val offlineDownloadManager: OfflineDownloadManager? = null
 ) : PlaybackActionDelegate {
+    var onTrackStarted: ((QueueTrack) -> Unit)? = null
+    var isLyricsDeleted: ((String) -> Boolean)? = null
+    private var sleepTimerJob: Job? = null
+    private var endlessQueueJob: Job? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable is CancellationException) return@CoroutineExceptionHandler
         val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
@@ -670,6 +686,10 @@ class MusicPlayerController(
             bufferedPercent = 0f
         )
 
+        onTrackStarted?.invoke(track)
+
+        val skipLyricsFetch = isLyricsDeleted?.invoke(track.videoId) == true
+
         // Update UI state FIRST so SdMusicPlaybackService.isTransitioningTrack() is immediately true
         // before pausing old audio, keeping the MediaSession & foreground notification continuously active.
         _state.update {
@@ -684,10 +704,12 @@ class MusicPlayerController(
                 songLoading = true,
                 metadataLoading = true,
                 metadataError = null,
-                lyricsLoading = true,
+                lyricsLoading = !skipLyricsFetch,
                 lyricsError = null,
+                lyricsOffsetMs = 0L,
                 isBuffering = true,
                 isPlayableReady = false,
+                isPlayingOffline = false,
                 playbackError = null,
                 streamData = null,
                 lyricsData = null
@@ -707,17 +729,44 @@ class MusicPlayerController(
 
         trackLoadJob = scope.launch {
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            val localOfflineFile = withContext(Dispatchers.IO) {
+                offlineDownloadManager?.getLocalAudioFile(track.videoId)
+            }
 
-            // 1. Resolve audio stream with fast timeout protection
+            // 1. Resolve audio stream (offline local file takes instant priority!)
             val streamDeferred = async {
-                withTimeoutOrNull(22_000L) {
-                    resolveStreamWithRetry(
+                if (localOfflineFile != null) {
+                    val localUri = Uri.fromFile(localOfflineFile).toString()
+                    MusicStreamResponse(
                         videoId = track.videoId,
                         title = track.title,
                         artist = track.artist,
-                        forceBypassCache = forceBypassCache
+                        durationSeconds = track.durationSeconds,
+                        thumbnail = track.thumbnail,
+                        bestAudioUrl = localUri,
+                        source = StreamSourceType.YOUTUBE,
+                        isFullTrack = true,
+                        streams = listOf(
+                            MusicAudioStreamOption(
+                                url = localUri,
+                                mimeType = "audio/mp4",
+                                bitrate = 160_000,
+                                audioQuality = "Offline",
+                                source = StreamSourceType.YOUTUBE,
+                                isFullTrack = true
+                            )
+                        )
                     )
-                } ?: throw AppException.TimeoutException("Audio stream lookup timed out. Tap Retry.")
+                } else {
+                    withTimeoutOrNull(22_000L) {
+                        resolveStreamWithRetry(
+                            videoId = track.videoId,
+                            title = track.title,
+                            artist = track.artist,
+                            forceBypassCache = forceBypassCache
+                        )
+                    } ?: throw AppException.TimeoutException("Audio stream lookup timed out. Tap Retry.")
+                }
             }
             // 2. Fetch song details, hydrated metadata, and synced lyrics concurrently
             val songDetailsDeferred = async {
@@ -741,14 +790,30 @@ class MusicPlayerController(
                 }
             }
             val lyricsDeferred = async {
-                try {
+                if (skipLyricsFetch) {
                     Result.success(
-                        repository.getSyncedLyrics(track.title, track.artist, track.videoId)
+                        MusicLyricsResponse(
+                            title = track.title,
+                            artist = track.artist,
+                            synced = false,
+                            source = LyricsSource.NONE
+                        )
                     )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Result.failure(e)
+                } else {
+                    try {
+                        Result.success(
+                            repository.getSyncedLyrics(
+                                title = track.title,
+                                artist = track.artist,
+                                videoId = track.videoId,
+                                preferredProvider = _state.value.lyricsProvider
+                            )
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Result.failure(e)
+                    }
                 }
             }
 
@@ -761,6 +826,9 @@ class MusicPlayerController(
                 Result.failure(e)
             }
             if (sessionId != playbackSessionCounter.get()) return@launch
+            if (localOfflineFile != null) {
+                _state.update { it.copy(isPlayingOffline = true) }
+            }
 
             streamResult.onSuccess { streamRes ->
                 val streams = streamRes.streams
@@ -885,7 +953,12 @@ class MusicPlayerController(
         _state.update { it.copy(lyricsLoading = true, lyricsError = null) }
         lyricsRetryJob = scope.launch {
             try {
-                val lyrics = repository.getSyncedLyrics(track.title, track.artist, track.videoId)
+                val lyrics = repository.getSyncedLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    videoId = track.videoId,
+                    preferredProvider = _state.value.lyricsProvider
+                )
                 if (sessionId == playbackSessionCounter.get()) {
                     _state.update { it.copy(lyricsData = lyrics, lyricsLoading = false, lyricsError = null) }
                 }
@@ -1027,6 +1100,7 @@ class MusicPlayerController(
 
         _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, isPlayableReady = false, playbackError = null) }
         player.volume = 1f
+        player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed, _state.value.playbackPitch))
         player.setMediaItem(mediaItem, startPositionMs)
         player.playWhenReady = true
         player.prepare()
@@ -1439,8 +1513,83 @@ class MusicPlayerController(
         }
     }
 
+    fun setEndlessQueue(enabled: Boolean) {
+        _state.update { it.copy(endlessQueue = enabled) }
+    }
+
+    fun setPlaybackSpeedAndPitch(speed: Float, pitch: Float) {
+        val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+        val safePitch = pitch.coerceIn(0.5f, 2.0f)
+        _state.update { it.copy(playbackSpeed = safeSpeed, playbackPitch = safePitch) }
+        currentPlayer()?.setPlaybackParameters(PlaybackParameters(safeSpeed, safePitch))
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            cancelSleepTimer()
+            return
+        }
+        val totalSec = minutes * 60
+        _state.update { it.copy(sleepTimerRemainingSec = totalSec, sleepTimerEndOfTrack = false) }
+        sleepTimerJob = scope.launch {
+            var remaining = totalSec
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining -= 1
+                _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+            }
+            currentPlayer()?.pause()
+            _state.update { it.copy(isPlaying = false, sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
+            SdMusicPlaybackService.refreshNotification()
+        }
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = true) }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
+    }
+
+    fun setLyricsProvider(provider: LyricsProviderPreference, reloadNow: Boolean = true) {
+        _state.update { it.copy(lyricsProvider = provider) }
+        if (reloadNow && _state.value.activeTrack != null) {
+            retryLyrics()
+        }
+    }
+
+    fun deleteCurrentTrackLyrics() {
+        lyricsRetryJob?.cancel()
+        _state.update { it.copy(lyricsData = null, lyricsLoading = false, lyricsError = null, lyricsOffsetMs = 0L) }
+    }
+
+    fun adjustLyricsOffsetMs(deltaMs: Long) {
+        _state.update {
+            it.copy(lyricsOffsetMs = (it.lyricsOffsetMs + deltaMs).coerceIn(-15_000L, 15_000L))
+        }
+    }
+
+    fun resetLyricsOffset() {
+        _state.update { it.copy(lyricsOffsetMs = 0L) }
+    }
+
+    fun startRadioFromTrack(track: QueueTrack) {
+        loadAndPlayTrack(track = track, nextQueue = listOf(track), indexInQueue = 0)
+    }
+
     private fun handleTrackEnded() {
         val st = _state.value
+        if (st.sleepTimerEndOfTrack) {
+            _state.update { it.copy(sleepTimerEndOfTrack = false, isPlaying = false) }
+            currentPlayer()?.pause()
+            SdMusicPlaybackService.refreshNotification()
+            return
+        }
         if (st.repeatMode == RepeatMode.ONE) {
             seekTo(0.0)
             currentPlayer()?.apply {
@@ -1465,7 +1614,31 @@ class MusicPlayerController(
                 candidate
             }
             st.currentTrackIndex + 1 < q.size -> st.currentTrackIndex + 1
-            st.repeatMode == RepeatMode.ALL || !fromAutoEnd -> 0
+            st.repeatMode == RepeatMode.ALL -> 0
+            st.endlessQueue -> {
+                val active = st.activeTrack ?: q.last()
+                endlessQueueJob?.cancel()
+                endlessQueueJob = scope.launch {
+                    val related = runCatching {
+                        withContext(Dispatchers.Default) {
+                            val details = repository.getSongDetails(active.videoId)
+                            val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
+                            details.related.mapNotNull { it.toQueueTrack() }
+                                .filter { it.videoId !in existingIds }
+                                .take(12)
+                        }
+                    }.getOrDefault(emptyList())
+                    if (related.isNotEmpty()) {
+                        val updatedQueue = _state.value.queue + related
+                        val playIdx = _state.value.queue.size
+                        loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx)
+                    } else if (!fromAutoEnd) {
+                        loadAndPlayTrack(q[0], q, 0)
+                    }
+                }
+                return
+            }
+            !fromAutoEnd -> 0
             else -> return
         }
         loadAndPlayTrack(q[nextIdx], q, nextIdx)

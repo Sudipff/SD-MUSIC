@@ -5,15 +5,20 @@ import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.sdmusic.app.data.model.AppIconStyle
 import com.sdmusic.app.data.model.AppMode
 import com.sdmusic.app.data.model.AppThemeMode
+import com.sdmusic.app.data.model.LyricsProviderPreference
+import com.sdmusic.app.data.model.LyricsStyle
 import com.sdmusic.app.data.model.MusicSearchSource
+import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.data.model.normalizeAudioQuality
 import com.sdmusic.app.data.model.normalizeMusicLanguages
 import kotlinx.coroutines.Dispatchers
@@ -34,9 +39,16 @@ data class MusicUserPreferences(
     val searchSource: MusicSearchSource = MusicSearchSource.YTMUSIC,
     val selectedLanguages: List<String> = emptyList(),
     val preferredAudioQuality: Int = 64,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val appMode: AppMode = AppMode.MUSIC,
-    val favoriteTrackIds: Set<String> = emptySet()
+    val favoriteTrackIds: Set<String> = emptySet(),
+    val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.APPLE_MUSIC,
+    val appIconStyle: AppIconStyle = AppIconStyle.LIQUID_GLASS,
+    val lyricsStyle: LyricsStyle = LyricsStyle.APPLE_MUSIC,
+    val animatedLyricsBackground: Boolean = true,
+    val pulseToTheBeat: Boolean = false,
+    val endlessQueue: Boolean = true,
+    val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO
 )
 
 class MusicPreferencesRepository(private val context: Context) {
@@ -48,6 +60,13 @@ class MusicPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode_v1")
         val APP_MODE = stringPreferencesKey("app_mode_v1")
         val FAVORITE_TRACK_IDS = stringSetPreferencesKey("favorite_track_ids_v1")
+        val NOW_PLAYING_STYLE = stringPreferencesKey("now_playing_style_v1")
+        val APP_ICON_STYLE = stringPreferencesKey("app_icon_style_v1")
+        val LYRICS_STYLE = stringPreferencesKey("lyrics_style_v1")
+        val ANIMATED_LYRICS_BG = booleanPreferencesKey("animated_lyrics_bg_v1")
+        val PULSE_TO_BEAT = booleanPreferencesKey("pulse_to_beat_v1")
+        val ENDLESS_QUEUE = booleanPreferencesKey("endless_queue_v1")
+        val MAIN_LYRICS_PROVIDER = stringPreferencesKey("main_lyrics_provider_v1")
     }
 
     val preferencesFlow: Flow<MusicUserPreferences> = context.musicPrefsDataStore.data
@@ -59,7 +78,7 @@ class MusicPreferencesRepository(private val context: Context) {
             val rawLangs = prefs[Keys.SELECTED_LANGUAGES].orEmpty()
             val languages = normalizeMusicLanguages(rawLangs.split(","))
             val quality = normalizeAudioQuality(prefs[Keys.PREFERRED_AUDIO_QUALITY] ?: 64)
-            val theme = AppThemeMode.fromValue(prefs[Keys.THEME_MODE])
+            val theme = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
             val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
             val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
 
@@ -69,7 +88,14 @@ class MusicPreferencesRepository(private val context: Context) {
                 preferredAudioQuality = quality,
                 themeMode = theme,
                 appMode = appMode,
-                favoriteTrackIds = favorites
+                favoriteTrackIds = favorites,
+                nowPlayingStyle = NowPlayingStyle.fromValue(prefs[Keys.NOW_PLAYING_STYLE]),
+                appIconStyle = AppIconStyle.fromValue(prefs[Keys.APP_ICON_STYLE]),
+                lyricsStyle = LyricsStyle.fromValue(prefs[Keys.LYRICS_STYLE]),
+                animatedLyricsBackground = prefs[Keys.ANIMATED_LYRICS_BG] ?: true,
+                pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT] ?: false,
+                endlessQueue = prefs[Keys.ENDLESS_QUEUE] ?: true,
+                mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER])
             )
         }
         .distinctUntilChanged()
@@ -104,6 +130,48 @@ class MusicPreferencesRepository(private val context: Context) {
     suspend fun setAppMode(mode: AppMode) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_MODE] = mode.value
+        }
+    }
+
+    suspend fun setNowPlayingStyle(style: NowPlayingStyle) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.NOW_PLAYING_STYLE] = style.value
+        }
+    }
+
+    suspend fun setAppIconStyle(style: AppIconStyle) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.APP_ICON_STYLE] = style.value
+        }
+    }
+
+    suspend fun setLyricsStyle(style: LyricsStyle) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.LYRICS_STYLE] = style.value
+        }
+    }
+
+    suspend fun setAnimatedLyricsBackground(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.ANIMATED_LYRICS_BG] = enabled
+        }
+    }
+
+    suspend fun setPulseToTheBeat(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.PULSE_TO_BEAT] = enabled
+        }
+    }
+
+    suspend fun setEndlessQueue(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.ENDLESS_QUEUE] = enabled
+        }
+    }
+
+    suspend fun setMainLyricsProvider(provider: LyricsProviderPreference) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.MAIN_LYRICS_PROVIDER] = provider.value
         }
     }
 

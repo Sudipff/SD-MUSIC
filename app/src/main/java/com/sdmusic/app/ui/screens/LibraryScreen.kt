@@ -1,0 +1,720 @@
+package com.sdmusic.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.ui.components.ArtworkImage
+import com.sdmusic.app.ui.components.ArtworkShape
+import com.sdmusic.app.ui.components.CreatePlaylistDialog
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.isSdDarkTheme
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import java.util.Locale
+
+private enum class LibraryFilter(val label: String) {
+    ALL("All"),
+    PLAYLISTS("Playlists"),
+    LIKED("Liked"),
+    DOWNLOADS("Downloads"),
+    HISTORY("History"),
+    DISLIKED("Disliked")
+}
+
+@Composable
+fun LibraryScreen(
+    libraryState: UserLibraryState,
+    downloadProgress: Map<String, Float>,
+    authState: AuthUiState,
+    activeVideoId: String?,
+    hasActiveTrack: Boolean,
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onRemoveFromPlaylist: (String, String) -> Unit,
+    onDeleteDownload: (QueueTrack) -> Unit,
+    onUndoDislike: (QueueTrack) -> Unit,
+    onClearHistory: () -> Unit,
+    onSyncNow: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val isDark = isSdDarkTheme()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
+    val headerBlurState = rememberBackdropBlurState()
+    val bgColor = MaterialTheme.colorScheme.background
+
+    var selectedFilter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var openPlaylistId by remember { mutableStateOf<String?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+
+    val openedPlaylist = remember(openPlaylistId, libraryState.playlists) {
+        libraryState.playlists.firstOrNull { it.id == openPlaylistId }
+    }
+
+    if (openedPlaylist != null) {
+        UserPlaylistDetailView(
+            playlist = openedPlaylist,
+            activeVideoId = activeVideoId,
+            bottomClearance = bottomClearance,
+            onBack = { openPlaylistId = null },
+            onPlayTracks = onPlayTracks,
+            onRename = { renamingPlaylist = openedPlaylist },
+            onDelete = {
+                openPlaylistId = null
+                onDeletePlaylist(openedPlaylist.id)
+            },
+            onRemoveTrack = { vid -> onRemoveFromPlaylist(openedPlaylist.id, vid) },
+            onOpenTrackMenu = onOpenTrackMenu
+        )
+    } else {
+        Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .backdropBlurSource(headerBlurState, bgColor),
+                contentPadding = PaddingValues(
+                    top = statusTop + 68.dp,
+                    bottom = bottomClearance
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Filter chips row
+                item(key = "library_filters") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(LibraryFilter.entries, key = { it.name }) { filter ->
+                            val selected = selectedFilter == filter
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) Color(0xFF8FD3FE)
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                    .clickable { selectedFilter = filter }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                                    .testTag("library_filter_${filter.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Cloud Sync status card
+                item(key = "library_sync_card") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                            .clickable(onClick = onSyncNow)
+                            .padding(horizontal = 16.dp, vertical = 13.dp)
+                            .testTag("library_sync_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (authState.isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = Color(0xFF8FD3FE),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = libraryState.syncStatusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (libraryState.isSyncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(
+                                text = if (authState.isSignedIn) "Sync" else "Sign in",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF8FD3FE)
+                            )
+                        }
+                    }
+                }
+
+                // Custom Playlists Section
+                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.PLAYLISTS) {
+                    item(key = "sec_playlists_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Playlists (${libraryState.playlists.size})",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(onClick = { showCreateDialog = true }) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("New")
+                            }
+                        }
+                    }
+
+                    if (libraryState.playlists.isEmpty()) {
+                        item(key = "sec_playlists_empty") {
+                            EmptyLibraryHint(
+                                text = "No custom playlists yet. Tap + to create your first playlist.",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        items(libraryState.playlists, key = { "pl_${it.id}" }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openPlaylistId = pl.id }
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                ArtworkImage(
+                                    url = pl.tracks.firstOrNull()?.thumbnail,
+                                    contentDescription = pl.name,
+                                    modifier = Modifier.size(54.dp),
+                                    shape = ArtworkShape.ROUNDED,
+                                    decodeSizePx = 180
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${pl.tracks.size} songs",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { renamingPlaylist = pl }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Rename", modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { onDeletePlaylist(pl.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Liked Songs Section
+                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.LIKED) {
+                    item(key = "sec_liked_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Liked Songs (${libraryState.likedTracks.size})",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (libraryState.likedTracks.isNotEmpty()) {
+                                TextButton(onClick = { onPlayTracks(libraryState.likedTracks, 0) }) {
+                                    Text("Play all")
+                                }
+                            }
+                        }
+                    }
+                    if (libraryState.likedTracks.isEmpty()) {
+                        item(key = "sec_liked_empty") {
+                            EmptyLibraryHint(
+                                text = "Tap the heart icon on any song to save it here.",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        val visibleLiked = if (selectedFilter == LibraryFilter.ALL) {
+                            libraryState.likedTracks.take(6)
+                        } else libraryState.likedTracks
+                        items(visibleLiked, key = { "liked_${it.videoId}" }) { track ->
+                            val idx = libraryState.likedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+                            LibraryTrackRow(
+                                track = track,
+                                isActive = track.videoId == activeVideoId,
+                                badge = null,
+                                onClick = { onPlayTracks(libraryState.likedTracks, idx) },
+                                onMenu = { onOpenTrackMenu(track) }
+                            )
+                        }
+                    }
+                }
+
+                // Offline Downloads Section
+                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.DOWNLOADS) {
+                    item(key = "sec_downloads_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Offline Downloads (${libraryState.offlineTracks.size})",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (libraryState.offlineTracks.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        onPlayTracks(libraryState.offlineTracks.map { it.track }, 0)
+                                    }
+                                ) {
+                                    Text("Play offline")
+                                }
+                            }
+                        }
+                    }
+                    if (downloadProgress.isNotEmpty()) {
+                        item(key = "sec_active_downloads") {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                downloadProgress.forEach { (vid, pct) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Downloading ($vid) · ${(pct * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { pct.coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (libraryState.offlineTracks.isEmpty()) {
+                        item(key = "sec_downloads_empty") {
+                            EmptyLibraryHint(
+                                text = "Use the 3-dot menu -> Download on any song to save it for offline playback.",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        val offlineQueue = libraryState.offlineTracks.map { it.track }
+                        items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
+                            val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
+                            val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                            LibraryTrackRow(
+                                track = item.track,
+                                isActive = item.track.videoId == activeVideoId,
+                                badge = "Offline · $mb",
+                                onClick = { onPlayTracks(offlineQueue, idx) },
+                                onMenu = { onOpenTrackMenu(item.track) },
+                                trailingAction = {
+                                    IconButton(onClick = { onDeleteDownload(item.track) }) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Remove download",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Listening History Section
+                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.HISTORY) {
+                    item(key = "sec_history_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Listening History (${libraryState.history.size})",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (libraryState.history.isNotEmpty()) {
+                                TextButton(onClick = onClearHistory) { Text("Clear") }
+                            }
+                        }
+                    }
+                    if (libraryState.history.isEmpty()) {
+                        item(key = "sec_history_empty") {
+                            EmptyLibraryHint(
+                                text = "Songs you listen to will automatically appear here.",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        val visibleHistory = if (selectedFilter == LibraryFilter.ALL) {
+                            libraryState.history.take(8)
+                        } else libraryState.history
+                        val historyQueue = libraryState.history.map { it.track }
+                        items(visibleHistory, key = { "hist_${it.track.videoId}" }) { entry ->
+                            val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
+                            LibraryTrackRow(
+                                track = entry.track,
+                                isActive = entry.track.videoId == activeVideoId,
+                                badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                onClick = { onPlayTracks(historyQueue, idx) },
+                                onMenu = { onOpenTrackMenu(entry.track) }
+                            )
+                        }
+                    }
+                }
+
+                // Disliked Songs Section
+                if (selectedFilter == LibraryFilter.DISLIKED) {
+                    item(key = "sec_disliked_header") {
+                        Text(
+                            text = "Disliked Songs (${libraryState.dislikedTracks.size})",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                    if (libraryState.dislikedTracks.isEmpty()) {
+                        item(key = "sec_disliked_empty") {
+                            EmptyLibraryHint(
+                                text = "No disliked songs.",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        items(libraryState.dislikedTracks, key = { "dis_${it.videoId}" }) { track ->
+                            LibraryTrackRow(
+                                track = track,
+                                isActive = false,
+                                badge = "Hidden from mixes",
+                                onClick = { onUndoDislike(track) },
+                                onMenu = { onOpenTrackMenu(track) },
+                                trailingAction = {
+                                    TextButton(onClick = { onUndoDislike(track) }) { Text("Undo") }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating Liquid Glass Top Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Library",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+
+                GlossyGlassSurface(
+                    shape = CircleShape,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = if (isDark) 0.30f else 0.58f,
+                    specularStrength = 1.5f,
+                    backdropBlurState = headerBlurState,
+                    blurRadius = 30.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(42.dp)) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
+                        }
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        CreatePlaylistDialog(
+            onCreate = { name ->
+                showCreateDialog = false
+                onCreatePlaylist(name)
+            },
+            onDismiss = { showCreateDialog = false }
+        )
+    }
+
+    renamingPlaylist?.let { target ->
+        CreatePlaylistDialog(
+            initialName = target.name,
+            title = "Rename playlist",
+            confirmLabel = "Save",
+            onCreate = { newName ->
+                onRenamePlaylist(target.id, newName)
+                renamingPlaylist = null
+            },
+            onDismiss = { renamingPlaylist = null }
+        )
+    }
+}
+
+@Composable
+private fun UserPlaylistDetailView(
+    playlist: UserPlaylist,
+    activeVideoId: String?,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    onBack: () -> Unit,
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onRemoveTrack: (String) -> Unit,
+    onOpenTrackMenu: (QueueTrack) -> Unit
+) {
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(top = statusTop + 8.dp, bottom = bottomClearance),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "upl_topbar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Row {
+                    IconButton(onClick = onRename) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Rename playlist")
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete playlist")
+                    }
+                }
+            }
+        }
+        item(key = "upl_header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ArtworkImage(
+                    url = playlist.tracks.firstOrNull()?.thumbnail,
+                    contentDescription = playlist.name,
+                    modifier = Modifier.size(164.dp),
+                    shape = ArtworkShape.LARGE,
+                    decodeSizePx = 440
+                )
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "${playlist.tracks.size} songs",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (playlist.tracks.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { onPlayTracks(playlist.tracks, 0) },
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onPlayTracks(playlist.tracks.shuffled(), 0) },
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Shuffle", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+        if (playlist.tracks.isEmpty()) {
+            item(key = "upl_empty") {
+                EmptyLibraryHint(
+                    text = "This playlist is empty. Tap the 3-dot menu -> Add to a playlist on any song.",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
+        } else {
+            items(playlist.tracks, key = { "plt_${it.videoId}" }) { track ->
+                val idx = playlist.tracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+                LibraryTrackRow(
+                    track = track,
+                    isActive = track.videoId == activeVideoId,
+                    badge = null,
+                    onClick = { onPlayTracks(playlist.tracks, idx) },
+                    onMenu = { onOpenTrackMenu(track) },
+                    trailingAction = {
+                        IconButton(onClick = { onRemoveTrack(track.videoId) }) {
+                            Icon(
+                                Icons.Rounded.RemoveCircleOutline,
+                                contentDescription = "Remove from playlist",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTrackRow(
+    track: QueueTrack,
+    isActive: Boolean,
+    badge: String?,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ArtworkImage(
+            url = track.thumbnail,
+            contentDescription = track.title,
+            modifier = Modifier.size(50.dp),
+            shape = ArtworkShape.ROUNDED,
+            decodeSizePx = 180
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (!badge.isNullOrBlank()) "${track.artist} · $badge" else track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        trailingAction?.invoke()
+        IconButton(onClick = onMenu) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Track options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibraryHint(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}

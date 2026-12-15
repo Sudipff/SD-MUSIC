@@ -37,7 +37,9 @@ class MainActivity : ComponentActivity() {
             preferencesRepository = app.preferencesRepository,
             playerController = app.playerController,
             networkMonitor = app.networkMonitor,
-            appUpdateManager = app.appUpdateManager
+            appUpdateManager = app.appUpdateManager,
+            userLibraryRepository = app.userLibraryRepository,
+            offlineDownloadManager = app.offlineDownloadManager
         )
     }
 

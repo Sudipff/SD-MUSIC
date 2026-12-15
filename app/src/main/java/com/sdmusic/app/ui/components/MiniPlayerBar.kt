@@ -9,46 +9,44 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.pressScale
 import com.sdmusic.app.ui.theme.BackdropBlurState
-import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
-import com.sdmusic.app.ui.theme.GlassIconButton
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import kotlinx.coroutines.flow.StateFlow
@@ -58,10 +56,12 @@ import kotlin.math.abs
 fun MiniPlayerBar(
     playerState: MusicPlayerUiState,
     progressStateFlow: StateFlow<PlaybackProgressState>,
+    isLiked: Boolean,
+    onToggleLike: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    onDismiss: () -> Unit,
+    onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
     backdropBlurState: BackdropBlurState? = null
 ) {
@@ -69,22 +69,38 @@ fun MiniPlayerBar(
     val cardInteraction = remember { MutableInteractionSource() }
     val isDark = isSdDarkTheme()
     val artworkUrl = playerState.songDetails?.thumbnail ?: track.thumbnail
+    val displayTitle = playerState.songDetails?.title ?: track.title
+    val primaryTextColor = if (isDark) Color.White else Color(0xFF090F1E)
+    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.74f) else Color(0xFF334155)
+    var dragAccum by remember { mutableFloatStateOf(0f) }
 
     GlossyGlassSurface(
         modifier = modifier
             .widthIn(max = 720.dp)
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp)
             .pressScale(cardInteraction, pressedScale = 0.985f)
+            .pointerInput(track.videoId) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onDragEnd = {
+                        if (dragAccum < -90f) onNext()
+                        else if (dragAccum > 90f) onPrevious()
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                )
+            }
             .testTag("mini_player_glass_bar"),
         shape = RoundedCornerShape(22.dp),
-        shadowElevation = 16.dp,
-        frostedAlpha = if (isDark) 0.42f else 0.48f,
-        specularStrength = 1.5f,
+        shadowElevation = 18.dp,
+        frostedAlpha = if (isDark) 0.30f else 0.56f,
+        specularStrength = 1.6f,
         backdropBlurState = backdropBlurState,
-        blurRadius = 38.dp
+        blurRadius = 36.dp
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(
@@ -93,168 +109,116 @@ fun MiniPlayerBar(
                     onClick = onOpenNowPlaying
                 )
         ) {
-            // Dreamy blurred current-track album tint layered delicately over the live frosted glass blur
-            BlurredAlbumBackdrop(
-                artworkUrl = artworkUrl,
-                blurRadius = 42.dp,
-                scrimAlphaMultiplier = 0.55f,
-                useAmbientHalo = false,
+            Row(
                 modifier = Modifier
-                    .matchParentSize()
-                    .alpha(if (isDark) 0.34f else 0.24f)
-            )
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ArtworkImage(
+                    url = artworkUrl,
+                    contentDescription = displayTitle,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .size(44.dp)
+                        .border(
+                            width = 0.8.dp,
+                            color = Color.White.copy(alpha = if (isDark) 0.28f else 0.72f),
+                            shape = RoundedCornerShape(10.dp)
+                        ),
+                    shape = ArtworkShape.ROUNDED,
+                    decodeSizePx = 180
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    AnimatedContent(
-                        targetState = track,
-                        contentKey = { it.videoId },
-                        transitionSpec = {
-                            (slideInHorizontally(
-                                animationSpec = tween(260, easing = SdMotion.EmphasizedDecelerate),
-                                initialOffsetX = { it / 4 }
-                            ) + fadeIn(tween(220, easing = SdMotion.StandardEasing))) togetherWith
-                                (slideOutHorizontally(
-                                    animationSpec = tween(200, easing = SdMotion.EmphasizedAccelerate),
-                                    targetOffsetX = { -it / 5 }
-                                ) + fadeOut(tween(160, easing = SdMotion.EmphasizedAccelerate)))
-                        },
-                        label = "mini_player_track_transition",
-                        modifier = Modifier.weight(1f)
-                    ) { active ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ArtworkImage(
-                                url = if (active.videoId == track.videoId) {
-                                    playerState.songDetails?.thumbnail ?: active.thumbnail
-                                } else {
-                                    active.thumbnail
-                                },
-                                contentDescription = active.title,
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .border(
-                                        width = 1.dp,
-                                        color = Color.White.copy(alpha = if (isDark) 0.34f else 0.85f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ),
-                                shape = ArtworkShape.ROUNDED,
-                                decodeSizePx = 160
-                            )
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (active.videoId == track.videoId) {
-                                        playerState.songDetails?.title ?: active.title
-                                    } else {
-                                        active.title
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = active.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    val playInteraction = remember { MutableInteractionSource() }
-                    GlassIconButton(
-                        onClick = onTogglePlayPause,
-                        selected = true,
-                        shape = RoundedCornerShape(15.dp),
-                        interactionSource = playInteraction,
-                        modifier = Modifier
-                            .pressScale(playInteraction, pressedScale = 0.90f)
-                            .testTag("mini_player_play_pause_button")
-                    ) {
-                        val iconState = when {
-                            playerState.streamLoading || playerState.isBuffering -> 0
-                            playerState.isPlaying -> 1
-                            else -> 2
-                        }
-                        AnimatedContent(
-                            targetState = iconState,
-                            transitionSpec = {
-                                (fadeIn(tween(160)) + scaleIn(tween(180, easing = SdMotion.EmphasizedDecelerate), 0.78f)) togetherWith
-                                    (fadeOut(tween(120)) + scaleOut(tween(120), 0.78f))
-                            },
-                            label = "mini_player_play_state"
-                        ) { state ->
-                            when (state) {
-                                0 -> CircularProgressIndicator(
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                1 -> Icon(
-                                    imageVector = Icons.Rounded.Pause,
-                                    contentDescription = "Pause"
-                                )
-                                else -> Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play"
-                                )
-                            }
-                        }
-                    }
-
-                    if (playerState.queue.size > 1) {
-                        val nextInteraction = remember { MutableInteractionSource() }
-                        IconButton(
-                            onClick = onNext,
-                            interactionSource = nextInteraction,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .pressScale(nextInteraction, pressedScale = 0.90f)
-                                .testTag("mini_player_next_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = "Next track"
-                            )
-                        }
-                    }
-
-                    val closeInteraction = remember { MutableInteractionSource() }
-                    IconButton(
-                        onClick = onDismiss,
-                        interactionSource = closeInteraction,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .pressScale(closeInteraction, pressedScale = 0.90f)
-                            .testTag("mini_player_dismiss_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close player",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryTextColor,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                MiniPlayerProgressBar(
-                    progressStateFlow = progressStateFlow,
-                    isPlaying = playerState.isPlaying
-                )
+                // Heart / Like button (exact screenshot placement)
+                val likeInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onToggleLike,
+                    interactionSource = likeInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(likeInteraction, pressedScale = 0.88f)
+                        .testTag("mini_player_like_button")
+                ) {
+                    Icon(
+                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isLiked) "Remove from liked" else "Like song",
+                        tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+
+                // Play / Pause button (exact screenshot placement)
+                val playInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    interactionSource = playInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(playInteraction, pressedScale = 0.88f)
+                        .testTag("mini_player_play_pause_button")
+                ) {
+                    val iconState = when {
+                        playerState.streamLoading || playerState.isBuffering -> 0
+                        playerState.isPlaying -> 1
+                        else -> 2
+                    }
+                    AnimatedContent(
+                        targetState = iconState,
+                        transitionSpec = {
+                            (fadeIn(tween(140)) + scaleIn(tween(160, easing = SdMotion.EmphasizedDecelerate), 0.8f)) togetherWith
+                                (fadeOut(tween(100)) + scaleOut(tween(100), 0.8f))
+                        },
+                        label = "mini_player_play_state"
+                    ) { state ->
+                        when (state) {
+                            0 -> CircularProgressIndicator(
+                                color = primaryTextColor,
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            1 -> Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = "Pause",
+                                tint = primaryTextColor,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Play",
+                                tint = primaryTextColor,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                }
             }
+
+            MiniPlayerProgressBar(
+                progressStateFlow = progressStateFlow,
+                isPlaying = playerState.isPlaying
+            )
         }
     }
 }
@@ -265,7 +229,6 @@ private fun MiniPlayerProgressBar(
     isPlaying: Boolean
 ) {
     val isDark = isSdDarkTheme()
-    val scheme = MaterialTheme.colorScheme
     val progress by progressStateFlow.collectAsStateWithLifecycle()
     val raw = progress.progressPercent.coerceIn(0f, 1f)
     val smoothProgressState = animateFloatAsState(
@@ -278,15 +241,12 @@ private fun MiniPlayerProgressBar(
         label = "mini_player_progress_120hz"
     )
 
-    val trackBg = if (isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        scheme.outline.copy(alpha = 0.28f)
-    }
-    val bufferedColor = Color.White.copy(alpha = if (isDark) 0.28f else 0.55f)
-    val activeBrush = remember(scheme.primary, scheme.secondary, scheme.tertiary) {
+    val trackBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    val bufferedColor = if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.18f)
+    val activeBrush = remember(isDark) {
         Brush.horizontalGradient(
-            colors = listOf(scheme.primary, scheme.secondary, scheme.tertiary)
+            colors = if (isDark) listOf(Color(0xFF8FD3FE), Color(0xFFFFFFFF))
+            else listOf(Color(0xFF0284C7), Color(0xFF4F46E5))
         )
     }
     val bufferedPct = progress.bufferedPercent.coerceIn(0f, 1f)
@@ -294,10 +254,9 @@ private fun MiniPlayerProgressBar(
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .height(3.5.dp)
+            .height(2.5.dp)
             .drawBehind {
                 val smoothVal = smoothProgressState.value
-                // Snap cleanly if seeking backwards or starting a new song
                 val displayed = (if (abs(raw - smoothVal) > 0.12f) raw else smoothVal).coerceIn(0f, 1f)
                 val buffered = maxOf(displayed, bufferedPct)
 
@@ -309,7 +268,7 @@ private fun MiniPlayerProgressBar(
                     )
                 }
                 if (displayed > 0f) {
-                    val cornerPx = 3.dp.toPx()
+                    val cornerPx = 2.dp.toPx()
                     drawRoundRect(
                         brush = activeBrush,
                         size = Size(width = size.width * displayed, height = size.height),

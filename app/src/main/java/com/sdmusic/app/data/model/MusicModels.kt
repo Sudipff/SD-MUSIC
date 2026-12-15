@@ -23,6 +23,74 @@ enum class AppThemeMode(val value: String, val label: String) {
     }
 }
 
+enum class NowPlayingStyle(val value: String, val label: String) {
+    APPLE_MUSIC("apple_music", "Apple Music (Android 12+)"),
+    CLASSIC("classic", "Classic Glass");
+
+    companion object {
+        fun fromValue(raw: String?): NowPlayingStyle =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: APPLE_MUSIC
+    }
+}
+
+enum class AppIconStyle(val value: String, val label: String) {
+    LIQUID_GLASS("liquid_glass", "Liquid Glass"),
+    CLASSIC_DARK("classic_dark", "Classic Dark"),
+    INDIGO_GLOW("indigo_glow", "Indigo Glow");
+
+    companion object {
+        fun fromValue(raw: String?): AppIconStyle =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: LIQUID_GLASS
+    }
+}
+
+enum class LyricsStyle(val value: String, val label: String) {
+    APPLE_MUSIC("apple_music", "Apple Music"),
+    CENTERED("centered", "Centered Focus"),
+    COMPACT("compact", "Compact");
+
+    companion object {
+        fun fromValue(raw: String?): LyricsStyle =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: APPLE_MUSIC
+    }
+}
+
+enum class LyricsProviderPreference(val value: String, val label: String) {
+    AUTO("auto", "Auto (Best Match)"),
+    LRCLIB("lrclib", "LRCLIB (Synced)"),
+    YTMUSIC("ytmusic", "YouTube Music"),
+    WORKER("worker", "SD Music Cloud");
+
+    companion object {
+        fun fromValue(raw: String?): LyricsProviderPreference =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+@Immutable
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val tracks: List<QueueTrack> = emptyList()
+)
+
+@Immutable
+data class OfflineTrack(
+    val track: QueueTrack,
+    val localPath: String,
+    val sizeBytes: Long,
+    val downloadedAtMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class HistoryEntry(
+    val track: QueueTrack,
+    val playedAtMs: Long = System.currentTimeMillis(),
+    val playCount: Int = 1
+)
+
 @Immutable
 data class MusicLanguageOption(
     val id: String,
@@ -53,14 +121,16 @@ data class MoodChipOption(
 
 val HOME_MOOD_CHIPS: List<MoodChipOption> = listOf(
     MoodChipOption("all", "All"),
-    MoodChipOption("podcasts", "Podcasts"),
+    MoodChipOption("relax", "Relax"),
+    MoodChipOption("sleep", "Sleep"),
+    MoodChipOption("energize", "Energize"),
     MoodChipOption("feel-good", "Feel good"),
     MoodChipOption("work-out", "Work out"),
-    MoodChipOption("relax", "Relax"),
     MoodChipOption("focus", "Focus"),
     MoodChipOption("party", "Party"),
     MoodChipOption("commute", "Commute"),
-    MoodChipOption("romance", "Romance")
+    MoodChipOption("romance", "Romance"),
+    MoodChipOption("podcasts", "Podcasts")
 )
 
 @Immutable

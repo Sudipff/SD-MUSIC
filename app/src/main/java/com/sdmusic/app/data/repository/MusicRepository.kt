@@ -100,8 +100,9 @@ class MusicRepository(
     suspend fun getSyncedLyrics(
         title: String,
         artist: String = "",
-        videoId: String = ""
+        videoId: String = "",
+        preferredProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO
     ): MusicLyricsResponse = withContext(Dispatchers.IO) {
-        api.getSyncedLyrics(title, artist, videoId)
+        api.getSyncedLyrics(title, artist, videoId, preferredProvider)
     }
 }

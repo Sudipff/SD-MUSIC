@@ -11,6 +11,9 @@ import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.SupabaseAuthClient
+import com.sdmusic.app.data.library.OfflineDownloadManager
+import com.sdmusic.app.data.library.UserLibraryRepository
+import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -35,6 +38,9 @@ import kotlinx.coroutines.withContext
 @Immutable
 sealed interface MusicScreen {
     data object Home : MusicScreen
+    data object Mix : MusicScreen
+    data object Library : MusicScreen
+    data object Search : MusicScreen
     data object NowPlaying : MusicScreen
     data class Album(val browseId: String, val titleHint: String? = null) : MusicScreen
     data class Artist(val browseId: String, val nameHint: String? = null) : MusicScreen
@@ -85,6 +91,10 @@ data class MusicBrowserUiState(
     val playlistDetails: MusicPlaylistDetails? = null,
     val playlistLoading: Boolean = false,
     val playlistError: UiError? = null,
+    // Global interactive sheets (3-dot Track Action Sheet & Add-to-Playlist Picker)
+    val activeMenuTrack: QueueTrack? = null,
+    val playlistPickerTrack: QueueTrack? = null,
+    val showCreatePlaylistDialog: Boolean = false,
     // Snackbar / Notice feedback
     val noticeMessage: String? = null,
     val noticeIsError: Boolean = false
@@ -99,7 +109,9 @@ class MusicViewModel(
     private val preferencesRepository: MusicPreferencesRepository,
     val playerController: MusicPlayerController,
     private val networkMonitor: NetworkMonitor,
-    private val appUpdateManager: AppUpdateManager
+    private val appUpdateManager: AppUpdateManager,
+    private val userLibraryRepository: UserLibraryRepository,
+    private val offlineDownloadManager: OfflineDownloadManager
 ) : ViewModel() {
 
     private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
@@ -138,6 +150,9 @@ class MusicViewModel(
             playerController.state.value.isBuffering || playerController.state.value.streamLoading
         )
 
+    val libraryState: StateFlow<UserLibraryState> = userLibraryRepository.state
+    val downloadProgress: StateFlow<Map<String, Float>> = offlineDownloadManager.downloadProgress
+
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
@@ -159,10 +174,38 @@ class MusicViewModel(
     private var lastSpotlightTrack: MusicSearchItem? = null
 
     init {
+        playerController.onTrackStarted = { startedTrack ->
+            viewModelScope.launch(vmErrorHandler) {
+                val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+                userLibraryRepository.recordHistory(startedTrack, session)
+            }
+        }
+        playerController.isLyricsDeleted = { videoId ->
+            videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            userLibraryRepository.loadFromDisk()
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            preferences
+                .map { it.endlessQueue to it.mainLyricsProvider }
+                .distinctUntilChanged()
+                .collect { (endless, provider) ->
+                    playerController.setEndlessQueue(endless)
+                    playerController.setLyricsProvider(provider, reloadNow = false)
+                }
+        }
+
         viewModelScope.launch(vmErrorHandler) {
             try {
                 val saved = authClient.loadSavedSession()
                 _authState.update { it.copy(user = saved?.user, isRestoring = false) }
+                if (saved != null) {
+                    delay(1_500L)
+                    userLibraryRepository.syncWithSupabase(saved)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1080,9 +1123,6 @@ class MusicViewModel(
                                     )
                                 )
                             }
-                            showNotice("Added ${newTracks.size} new track${if (newTracks.size == 1) "" else "s"} to top")
-                        } else {
-                            showNotice("Playlist is up to date")
                         }
                     }
 
@@ -1137,9 +1177,6 @@ class MusicViewModel(
                                     recNextPage = if (nextCand > 40) null else maxOf(s.recNextPage ?: 1, nextCand)
                                 )
                             }
-                            showNotice("Added ${toPrepend.size} new track${if (toPrepend.size == 1) "" else "s"} to top")
-                        } else {
-                            showNotice("Music feed is up to date")
                         }
                     }
 
@@ -1381,6 +1418,248 @@ class MusicViewModel(
         showNotice("Added \"${item.title}\" to queue")
     }
 
+    fun openHomeTab() {
+        _uiState.update { it.copy(navStack = listOf(MusicScreen.Home)) }
+    }
+
+    fun openMixTab() {
+        _uiState.update { it.copy(navStack = listOf(MusicScreen.Mix)) }
+    }
+
+    fun openLibraryTab() {
+        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
+    }
+
+    fun openSearchScreen() {
+        _uiState.update { st ->
+            if (st.currentScreen is MusicScreen.Search) st
+            else st.copy(navStack = st.navStack + MusicScreen.Search, isHeaderSearchOpen = true)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Library, Playlists, Offline Downloads, Cloud Sync & Interface Preferences
+    // -------------------------------------------------------------------------
+    fun openTrackMenu(track: QueueTrack) {
+        _uiState.update { it.copy(activeMenuTrack = track) }
+    }
+
+    fun openTrackMenu(item: MusicSearchItem) {
+        item.toQueueTrack()?.let(::openTrackMenu)
+    }
+
+    fun closeTrackMenu() {
+        _uiState.update { it.copy(activeMenuTrack = null) }
+    }
+
+    fun openPlaylistPicker(track: QueueTrack) {
+        _uiState.update { it.copy(activeMenuTrack = null, playlistPickerTrack = track) }
+    }
+
+    fun closePlaylistPicker() {
+        _uiState.update { it.copy(playlistPickerTrack = null) }
+    }
+
+    fun setCreatePlaylistDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(showCreatePlaylistDialog = open) }
+    }
+
+    fun toggleLikeTrack(track: QueueTrack) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val added = userLibraryRepository.toggleLike(track, session)
+            // Keep legacy favoriteTrackIds in sync too
+            val isCurrentlyFav = track.videoId in preferences.value.favoriteTrackIds
+            if (added != isCurrentlyFav) {
+                preferencesRepository.toggleFavoriteTrack(track.videoId)
+            }
+            showNotice(if (added) "Added \"${track.title}\" to Liked Songs" else "Removed from Liked Songs")
+        }
+    }
+
+    fun toggleDislikeTrack(track: QueueTrack) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val added = userLibraryRepository.toggleDislike(track, session)
+            if (added) {
+                showNotice("Disliked \"${track.title}\" — recommended less often")
+                if (playerState.value.activeTrack?.videoId == track.videoId) {
+                    playerController.playNextTrack()
+                }
+            } else {
+                showNotice("Removed dislike for \"${track.title}\"")
+            }
+        }
+    }
+
+    fun downloadOrDeleteTrack(track: QueueTrack) {
+        viewModelScope.launch(vmErrorHandler) {
+            if (track.videoId in libraryState.value.offlineIds) {
+                offlineDownloadManager.deleteDownload(track.videoId)
+                showNotice("Removed offline download for \"${track.title}\"")
+                return@launch
+            }
+            if (track.videoId in downloadProgress.value) {
+                showNotice("Already downloading \"${track.title}\"...")
+                return@launch
+            }
+            showNotice("Downloading \"${track.title}\" for offline playback...")
+            val result = offlineDownloadManager.downloadTrack(track)
+            result.onSuccess {
+                showNotice("Saved \"${track.title}\" to Library -> Downloads")
+            }.onFailure { err ->
+                showErrorNotice(err.message ?: "Download failed. Try again.")
+            }
+        }
+    }
+
+    fun createPlaylist(name: String, initialTrack: QueueTrack? = null) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val created = userLibraryRepository.createPlaylist(name, initialTrack, session)
+            _uiState.update { it.copy(showCreatePlaylistDialog = false, playlistPickerTrack = null) }
+            showNotice("Created playlist \"${created.name}\"")
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            userLibraryRepository.renamePlaylist(playlistId, newName, session)
+            showNotice("Playlist renamed")
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            userLibraryRepository.deletePlaylist(playlistId, session)
+            showNotice("Playlist deleted")
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, playlistName: String, track: QueueTrack) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            val added = userLibraryRepository.addTrackToPlaylist(playlistId, track, session)
+            _uiState.update { it.copy(playlistPickerTrack = null) }
+            showNotice(
+                if (added) "Added \"${track.title}\" to $playlistName"
+                else "\"${track.title}\" is already in $playlistName"
+            )
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, videoId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            userLibraryRepository.removeTrackFromPlaylist(playlistId, videoId, session)
+            showNotice("Removed track from playlist")
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            userLibraryRepository.clearHistory(session)
+            showNotice("Listening history cleared")
+        }
+    }
+
+    fun syncLibraryWithCloud() {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = runCatching { authClient.loadSavedSession() }.getOrNull()
+            if (session == null) {
+                showNotice("Sign in to your SD Music account to sync with Supabase")
+                openLogin()
+                return@launch
+            }
+            val result = userLibraryRepository.syncWithSupabase(session)
+            result.onSuccess { summary ->
+                showNotice(summary)
+            }.onFailure { err ->
+                showErrorNotice(err.message ?: "Cloud sync failed")
+            }
+        }
+    }
+
+    fun setNowPlayingStyle(style: NowPlayingStyle) {
+        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setNowPlayingStyle(style) }
+    }
+
+    fun setAppIconStyle(style: AppIconStyle) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setAppIconStyle(style)
+            showNotice("App icon theme set to ${style.label}")
+        }
+    }
+
+    fun setLyricsStyle(style: LyricsStyle) {
+        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setLyricsStyle(style) }
+    }
+
+    fun setAnimatedLyricsBackground(enabled: Boolean) {
+        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setAnimatedLyricsBackground(enabled) }
+    }
+
+    fun setPulseToTheBeat(enabled: Boolean) {
+        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setPulseToTheBeat(enabled) }
+    }
+
+    fun setEndlessQueue(enabled: Boolean) {
+        playerController.setEndlessQueue(enabled)
+        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setEndlessQueue(enabled) }
+    }
+
+    fun setPreferredAudioQuality(kbps: Int) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setPreferredAudioQuality(kbps)
+            showNotice("Audio quality set to $kbps kbps")
+        }
+    }
+
+    fun setMainLyricsProvider(provider: LyricsProviderPreference) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setMainLyricsProvider(provider)
+            playerState.value.activeTrack?.videoId?.let { userLibraryRepository.unmarkLyricsDeleted(it) }
+            playerController.setLyricsProvider(provider, reloadNow = true)
+            showNotice("Lyrics provider: ${provider.label}")
+        }
+    }
+
+    fun deleteLyricsForTrack(videoId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            userLibraryRepository.markLyricsDeleted(videoId)
+            if (playerState.value.activeTrack?.videoId == videoId) {
+                playerController.deleteCurrentTrackLyrics()
+            }
+            showNotice("Lyrics deleted for this song")
+        }
+    }
+
+    fun retryLyricsForCurrentTrack() {
+        viewModelScope.launch(vmErrorHandler) {
+            playerState.value.activeTrack?.videoId?.let { userLibraryRepository.unmarkLyricsDeleted(it) }
+            playerController.retryLyrics()
+        }
+    }
+
+    fun startRadioFromTrack(track: QueueTrack) {
+        playerController.startRadioFromTrack(track)
+        openNowPlaying()
+        showNotice("Starting radio from \"${track.title}\"")
+    }
+
+    fun playNextTrack(track: QueueTrack) {
+        playerController.playTrackNext(track)
+        showNotice("Playing \"${track.title}\" next")
+    }
+
+    fun addTrackToQueueDirect(track: QueueTrack) {
+        playerController.addTrackToQueue(track)
+        showNotice("Added \"${track.title}\" to queue")
+    }
+
     fun showNotice(message: String) {
         showNoticeInternal(message = message, isError = false, durationMs = 2400L)
     }
@@ -1409,7 +1688,9 @@ class MusicViewModel(
         private val preferencesRepository: MusicPreferencesRepository,
         private val playerController: MusicPlayerController,
         private val networkMonitor: NetworkMonitor,
-        private val appUpdateManager: AppUpdateManager
+        private val appUpdateManager: AppUpdateManager,
+        private val userLibraryRepository: UserLibraryRepository,
+        private val offlineDownloadManager: OfflineDownloadManager
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1419,7 +1700,9 @@ class MusicViewModel(
                 preferencesRepository = preferencesRepository,
                 playerController = playerController,
                 networkMonitor = networkMonitor,
-                appUpdateManager = appUpdateManager
+                appUpdateManager = appUpdateManager,
+                userLibraryRepository = userLibraryRepository,
+                offlineDownloadManager = offlineDownloadManager
             ) as T
         }
     }

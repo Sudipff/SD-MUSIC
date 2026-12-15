@@ -7,6 +7,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.SupabaseAuthClient
+import com.sdmusic.app.data.library.OfflineDownloadManager
+import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.repository.MusicRepository
@@ -48,8 +50,21 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         MusicRepository(MusicApiClient(apiHttpClient))
     }
 
+    val userLibraryRepository: UserLibraryRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        UserLibraryRepository(this, sharedHttpClient)
+    }
+
+    val offlineDownloadManager: OfflineDownloadManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        OfflineDownloadManager(this, sharedHttpClient, musicRepository, userLibraryRepository)
+    }
+
     val playerController: MusicPlayerController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        MusicPlayerController(this, musicRepository, networkMonitor)
+        MusicPlayerController(
+            context = this,
+            repository = musicRepository,
+            networkMonitor = networkMonitor,
+            offlineDownloadManager = offlineDownloadManager
+        )
     }
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

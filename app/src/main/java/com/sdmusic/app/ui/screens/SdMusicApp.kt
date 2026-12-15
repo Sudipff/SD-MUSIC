@@ -10,6 +10,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -17,8 +18,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,27 +31,41 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.sdmusic.app.data.model.MusicTrackMetadataResponse
+import kotlin.math.abs
+import com.sdmusic.app.data.model.MusicSearchItem
+import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.RepeatMode
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.ui.components.AddToPlaylistBottomSheet
 import com.sdmusic.app.ui.components.AppUpdatePromptHost
+import com.sdmusic.app.ui.components.BottomNavTab
+import com.sdmusic.app.ui.components.CreatePlaylistDialog
+import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.components.OfflineStatusBanner
+import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
@@ -70,14 +88,6 @@ private data class NavRouterSlice(
     val navDepth: Int,
     val currentScreen: MusicScreen,
     val canNavigateBack: Boolean
-)
-
-@Immutable
-private data class HomePlayerSlice(
-    val activeVideoId: String?,
-    val isPlaying: Boolean,
-    val trackMetadata: MusicTrackMetadataResponse?,
-    val metadataLoading: Boolean
 )
 
 @Immutable
@@ -105,6 +115,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                     navDepth = st.navStack.size,
                     currentScreen = st.currentScreen,
                     canNavigateBack = st.navStack.size > 1 ||
+                        st.currentScreen !is MusicScreen.Home ||
                         st.submittedQuery.isNotBlank() ||
                         st.isHeaderSearchOpen
                 )
@@ -117,6 +128,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 navDepth = navStack.size,
                 currentScreen = currentScreen,
                 canNavigateBack = navStack.size > 1 ||
+                    currentScreen !is MusicScreen.Home ||
                     submittedQuery.isNotBlank() ||
                     isHeaderSearchOpen
             )
@@ -158,7 +170,9 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 predictiveBackEdge = backEvent.swipeEdge
             }
             predictiveBackProgress = 0f
-            viewModel.navigateBack()
+            if (!viewModel.navigateBack()) {
+                viewModel.openHomeTab()
+            }
         } catch (e: CancellationException) {
             predictiveBackProgress = 0f
             throw e
@@ -166,20 +180,59 @@ fun SdMusicApp(viewModel: MusicViewModel) {
     }
 
     val currentScreen = navSlice.currentScreen
-    val showMiniPlayer = hasActiveTrack && currentScreen !is MusicScreen.NowPlaying
+    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying
+    val showMiniPlayer = hasActiveTrack && showBottomChrome
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
     val navTransitionState = remember(navSlice.navDepth, currentScreen) {
         NavTransitionState(depth = navSlice.navDepth, screen = currentScreen)
     }
 
+    var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
+    LaunchedEffect(currentScreen) {
+        isBottomNavHiddenByScroll = false
+    }
+
+    val hideThresholdPx = with(density) { 26.dp.toPx() }
+    val showThresholdPx = with(density) { 18.dp.toPx() }
+    val bottomChromeScrollConnection = remember(showBottomChrome, hideThresholdPx, showThresholdPx) {
+        var accumulatedDy = 0f
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!showBottomChrome) return Offset.Zero
+                val dy = consumed.y
+                val validInput = source == NestedScrollSource.UserInput ||
+                    (source == NestedScrollSource.SideEffect && abs(dy) > 2.5f)
+                if (!validInput) return Offset.Zero
+
+                if (dy < -0.5f) {
+                    accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
+                    if (accumulatedDy < -hideThresholdPx) {
+                        isBottomNavHiddenByScroll = true
+                        accumulatedDy = 0f
+                    }
+                } else if (dy > 0.5f || (source == NestedScrollSource.UserInput && available.y > 6f)) {
+                    val delta = if (dy > 0.5f) dy else available.y
+                    accumulatedDy = if (accumulatedDy < 0f) delta else accumulatedDy + delta
+                    if (accumulatedDy > showThresholdPx) {
+                        isBottomNavHiddenByScroll = false
+                        accumulatedDy = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = appBackgroundColor
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             val backTranslationPx = with(density) { 32.dp.toPx() }
             val backCornerPx = with(density) { 24.dp.toPx() }
 
@@ -194,9 +247,29 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                         initialState.screen is MusicScreen.NowPlaying &&
                             targetState.screen !is MusicScreen.NowPlaying
 
+                    fun tabOrder(screen: MusicScreen): Int? = when (screen) {
+                        is MusicScreen.Home -> 0
+                        is MusicScreen.Mix -> 1
+                        is MusicScreen.Library -> 2
+                        is MusicScreen.Search -> 3
+                        else -> null
+                    }
+                    val fromTab = tabOrder(initialState.screen)
+                    val toTab = tabOrder(targetState.screen)
+                    val isTabSwitch = fromTab != null && toTab != null && fromTab != toTab
+
                     when {
                         enteringPlayer -> SdMotion.modalPlayerEnterTransition(reducedMotion)
                         exitingPlayer -> SdMotion.modalPlayerExitTransition(reducedMotion)
+                        isTabSwitch && !reducedMotion -> {
+                            val dir = if (toTab!! > fromTab!!) 1 else -1
+                            (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { w -> (w * 0.08f * dir).toInt() } +
+                                scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                                (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { w -> (-w * 0.06f * dir).toInt() } +
+                                    scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.985f))
+                        }
                         targetState.depth > initialState.depth -> SdMotion.screenPushTransition(reducedMotion)
                         targetState.depth < initialState.depth -> SdMotion.screenPopTransition(reducedMotion)
                         else -> SdMotion.contentCrossfade(reducedMotion)
@@ -205,8 +278,9 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 label = "sd_music_screen_router",
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(bottomChromeScrollConnection)
                     .then(
-                        if (showMiniPlayer) {
+                        if (showBottomChrome) {
                             Modifier.backdropBlurSource(
                                 state = appBackdropBlurState,
                                 backgroundColor = appBackgroundColor
@@ -234,6 +308,9 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             ) { state ->
                 when (val screen = state.screen) {
                     is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
+                    is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
+                    is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
+                    is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
                     is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
                     is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
                     is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
@@ -243,11 +320,13 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 }
             }
 
-            // Bottom Overlay: Update Restart Banner + Offline Banner + Persistent Mini-Player Bar
+            // Bottom Overlay: Update/Offline Banners + Floating Liquid Glass Mini-Player + Liquid Bottom Nav Bar
             BottomOverlayHost(
                 viewModel = viewModel,
                 currentScreen = currentScreen,
                 showMiniPlayer = showMiniPlayer,
+                showBottomNav = showBottomChrome,
+                isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
                 appBackdropBlurState = appBackdropBlurState,
                 triggerRestartApp = triggerRestartApp,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -259,6 +338,9 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 modifier = Modifier.align(Alignment.TopCenter)
             )
 
+            // Global 14-option Track Action Sheet, Add-to-Playlist Picker, and Create Playlist Dialog
+            TrackOverlaysHost(viewModel = viewModel)
+
             UpdatePromptOverlayHost(
                 viewModel = viewModel,
                 context = context,
@@ -268,9 +350,19 @@ fun SdMusicApp(viewModel: MusicViewModel) {
     }
 }
 
+@Immutable
+private data class HomePlayerSlice(
+    val activeVideoId: String?,
+    val isPlaying: Boolean,
+    val trackMetadata: com.sdmusic.app.data.model.MusicTrackMetadataResponse?,
+    val metadataLoading: Boolean
+)
+
 @Composable
 private fun HomeScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val homePlayerFlow = remember(viewModel) {
         viewModel.playerState
@@ -297,53 +389,160 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
 
     val onRetryDiscovery = remember(viewModel) { { viewModel.loadInitialDiscovery(bypassCache = true) } }
     val onItemClick = remember(viewModel) {
-        { item: com.sdmusic.app.data.model.MusicSearchItem, queue: List<com.sdmusic.app.data.model.MusicSearchItem> ->
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             viewModel.handleItemClick(item, queue)
         }
     }
+    val onCreatePlaylist = remember(viewModel) { { viewModel.setCreatePlaylistDialogOpen(true) } }
 
     HomeDiscoverScreen(
         uiState = uiState,
+        libraryState = libraryState,
+        authUser = authState.user,
         activeVideoId = homePlayer.activeVideoId,
         isPlaying = homePlayer.isPlaying,
         activeTrackMetadata = homePlayer.trackMetadata,
         activeTrackMetadataLoading = homePlayer.metadataLoading,
         prefs = prefs,
-        onOpenSearch = viewModel::openHeaderSearch,
-        onCloseSearch = viewModel::closeSearch,
-        onSearchQueryChange = viewModel::onSearchQueryChanged,
-        onSubmitSearch = viewModel::submitSearch,
-        onSelectSearchFilter = viewModel::onSearchFilterSelected,
         onSelectMood = viewModel::selectMood,
         onRefreshPrepend = viewModel::pullToRefreshPrepend,
         onRetryDiscovery = onRetryDiscovery,
         onLoadMore = viewModel::loadMoreRecommendations,
         onItemClick = onItemClick,
         onPlayAllMixes = viewModel::playAllSongMixes,
-        onPlayNext = viewModel::playNext,
         onAddToQueue = viewModel::addToQueue,
+        onOpenTrackMenu = viewModel::openTrackMenu,
         onOpenArtist = viewModel::openArtist,
         onOpenAlbum = viewModel::openAlbum,
-        onOpenNowPlaying = viewModel::openNowPlaying,
+        onOpenAccount = viewModel::openLogin,
+        onCreatePlaylist = onCreatePlaylist,
         onOpenSettings = viewModel::openSettings,
         onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata
     )
 }
 
 @Composable
+private fun MixScreenRoute(viewModel: MusicViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val activeVideoFlow = remember(viewModel) {
+        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
+    }
+    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.playerState.value.activeTrack?.videoId
+    )
+    val onItemClick = remember(viewModel) {
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
+            viewModel.handleItemClick(item, queue)
+        }
+    }
+    val onCreatePlaylist = remember(viewModel) { { viewModel.setCreatePlaylistDialogOpen(true) } }
+
+    MixScreen(
+        uiState = uiState,
+        libraryState = libraryState,
+        activeVideoId = activeVideoId,
+        hasActiveTrack = activeVideoId != null,
+        onSelectMoodMix = { moodId ->
+            viewModel.selectMood(moodId)
+            viewModel.openHomeTab()
+        },
+        onPlayAllMixes = viewModel::playAllSongMixes,
+        onItemClick = onItemClick,
+        onStartRadio = viewModel::startRadioFromTrack,
+        onOpenTrackMenu = viewModel::openTrackMenu,
+        onCreatePlaylist = onCreatePlaylist,
+        onOpenSettings = viewModel::openSettings
+    )
+}
+
+@Composable
+private fun LibraryScreenRoute(viewModel: MusicViewModel) {
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val activeVideoFlow = remember(viewModel) {
+        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
+    }
+    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.playerState.value.activeTrack?.videoId
+    )
+    val onPlayTracks = remember(viewModel) {
+        { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
+    }
+    val onCreatePlaylist = remember(viewModel) {
+        { name: String -> viewModel.createPlaylist(name, null) }
+    }
+
+    LibraryScreen(
+        libraryState = libraryState,
+        downloadProgress = downloadProgress,
+        authState = authState,
+        activeVideoId = activeVideoId,
+        hasActiveTrack = activeVideoId != null,
+        onPlayTracks = onPlayTracks,
+        onOpenTrackMenu = viewModel::openTrackMenu,
+        onCreatePlaylist = onCreatePlaylist,
+        onRenamePlaylist = viewModel::renamePlaylist,
+        onDeletePlaylist = viewModel::deletePlaylist,
+        onRemoveFromPlaylist = viewModel::removeTrackFromPlaylist,
+        onDeleteDownload = viewModel::downloadOrDeleteTrack,
+        onUndoDislike = viewModel::toggleDislikeTrack,
+        onClearHistory = viewModel::clearHistory,
+        onSyncNow = viewModel::syncLibraryWithCloud,
+        onOpenSettings = viewModel::openSettings
+    )
+}
+
+@Composable
+private fun SearchScreenRoute(viewModel: MusicViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val activeVideoFlow = remember(viewModel) {
+        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
+    }
+    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.playerState.value.activeTrack?.videoId
+    )
+    val onBack = remember(viewModel) {
+        {
+            if (!viewModel.navigateBack()) {
+                viewModel.openHomeTab()
+            }
+        }
+    }
+    val onItemClick = remember(viewModel) {
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
+            viewModel.handleItemClick(item, queue)
+        }
+    }
+
+    SearchScreen(
+        uiState = uiState,
+        prefs = prefs,
+        activeVideoId = activeVideoId,
+        hasActiveTrack = activeVideoId != null,
+        onBack = onBack,
+        onQueryChange = viewModel::onSearchQueryChanged,
+        onSubmitSearch = viewModel::submitSearch,
+        onSelectFilter = viewModel::onSearchFilterSelected,
+        onItemClick = onItemClick,
+        onOpenTrackMenu = viewModel::openTrackMenu
+    )
+}
+
+@Composable
 private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
-    val favoritesFlow = remember(viewModel) {
-        viewModel.preferences.map { it.favoriteTrackIds }.distinctUntilChanged()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val likedIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.likedIds }.distinctUntilChanged()
     }
-    val favoriteIds by favoritesFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.preferences.value.favoriteTrackIds
+    val likedIds by likedIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.likedIds
     )
     val activeVideoId = playerState.activeTrack?.videoId
 
-    val onToggleFavorite = remember(viewModel) {
-        { vid: String, title: String -> viewModel.toggleFavoriteTrack(vid, title) }
-    }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onNext = remember(viewModel) { { viewModel.playerController.playNextTrack() } }
     val onToggleShuffle = remember(viewModel) {
@@ -371,7 +570,7 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         }
     }
     val onPlayMetadataTrack = remember(viewModel) {
-        { item: com.sdmusic.app.data.model.MusicSearchItem, queue: List<com.sdmusic.app.data.model.MusicSearchItem> ->
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             viewModel.handleItemClick(item, queue, openPlayerOnPlay = false)
         }
     }
@@ -379,8 +578,11 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
     NowPlayingScreen(
         playerState = playerState,
         progressStateFlow = viewModel.progressState,
-        isFavorite = activeVideoId != null && activeVideoId in favoriteIds,
-        onToggleFavorite = onToggleFavorite,
+        prefs = prefs,
+        isLiked = activeVideoId != null && activeVideoId in likedIds,
+        onToggleLike = viewModel::toggleLikeTrack,
+        onOpenTrackMenu = viewModel::openTrackMenu,
+        onOpenAddToPlaylist = viewModel::openPlaylistPicker,
         onBack = onBack,
         onSeek = viewModel.playerController::seekTo,
         onTogglePlayPause = viewModel.playerController::togglePlayPause,
@@ -388,13 +590,16 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         onPrevious = viewModel.playerController::playPreviousTrack,
         onToggleShuffle = onToggleShuffle,
         onCycleRepeat = onCycleRepeat,
+        onToggleEndlessQueue = viewModel::setEndlessQueue,
         onSetVolume = viewModel.playerController::setVolume,
         onVolumeChangeFinished = viewModel.playerController::onVolumeChangeFinished,
         onToggleMute = viewModel.playerController::toggleMute,
         onRetry = viewModel.playerController::retryCurrentTrack,
         onDismissError = viewModel.playerController::clearPlaybackError,
-        onRetryLyrics = viewModel.playerController::retryLyrics,
+        onRetryLyrics = viewModel::retryLyricsForCurrentTrack,
         onRetryMetadata = viewModel.playerController::retryMetadata,
+        onAdjustLyricsOffset = viewModel.playerController::adjustLyricsOffsetMs,
+        onResetLyricsOffset = viewModel.playerController::resetLyricsOffset,
         onPlayQueueIndex = viewModel.playerController::playQueueIndex,
         onPlayMetadataTrack = onPlayMetadataTrack,
         onQueueMetadataTrack = viewModel::addToQueue,
@@ -422,9 +627,7 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         { viewModel.openAlbum(screen.browseId, screen.titleHint) }
     }
     val onPlayTracks = remember(viewModel) {
-        { tracks: List<com.sdmusic.app.data.model.QueueTrack>, idx: Int ->
-            viewModel.playTracksQueue(tracks, idx)
-        }
+        { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
     }
 
     AlbumDetailScreen(
@@ -457,12 +660,12 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         { viewModel.openArtist(screen.browseId, screen.nameHint) }
     }
     val onItemClick = remember(viewModel) {
-        { item: com.sdmusic.app.data.model.MusicSearchItem, queue: List<com.sdmusic.app.data.model.MusicSearchItem> ->
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             viewModel.handleItemClick(item, queue)
         }
     }
     val onPlayTopSongs = remember(viewModel) {
-        { tracks: List<com.sdmusic.app.data.model.QueueTrack> -> viewModel.playTracksQueue(tracks, 0) }
+        { tracks: List<QueueTrack> -> viewModel.playTracksQueue(tracks, 0) }
     }
 
     ArtistDetailScreen(
@@ -496,9 +699,7 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         { viewModel.openPlaylist(screen.playlistId, screen.titleHint) }
     }
     val onPlayTracks = remember(viewModel) {
-        { tracks: List<com.sdmusic.app.data.model.QueueTrack>, idx: Int ->
-            viewModel.playTracksQueue(tracks, idx)
-        }
+        { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
     }
 
     PlaylistDetailScreen(
@@ -522,6 +723,7 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
 private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
@@ -544,20 +746,28 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
     SettingsScreen(
         prefs = prefs,
         authState = authState,
+        libraryState = libraryState,
         updateState = updateState,
         hasMiniPlayer = showMiniPlayer,
         onBack = onBack,
         onOpenAccount = viewModel::openLogin,
         onSignOut = viewModel::signOut,
         onUpdateDisplayName = viewModel::updateDisplayName,
+        onSyncLibraryNow = viewModel::syncLibraryWithCloud,
         onSelectSearchSource = viewModel::setSearchSource,
         onToggleLanguage = viewModel::toggleLanguage,
         onResetLanguages = viewModel::resetLanguages,
         onSelectThemeMode = viewModel::setThemeMode,
+        onSelectNowPlayingStyle = viewModel::setNowPlayingStyle,
+        onSelectAppIconStyle = viewModel::setAppIconStyle,
+        onSelectLyricsStyle = viewModel::setLyricsStyle,
+        onSetAnimatedLyricsBackground = viewModel::setAnimatedLyricsBackground,
+        onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
+        onSetEndlessQueue = viewModel::setEndlessQueue,
+        onSelectAudioQuality = viewModel::setPreferredAudioQuality,
+        onSelectLyricsProvider = viewModel::setMainLyricsProvider,
         onCheckForUpdates = onCheckForUpdates,
-        onNotify = viewModel::showNotice,
-        onRefreshFeed = onRefreshFeed,
-        onNotifyError = viewModel::showErrorNotice
+        onRefreshFeed = onRefreshFeed
     )
 }
 
@@ -590,6 +800,8 @@ private fun BottomOverlayHost(
     viewModel: MusicViewModel,
     currentScreen: MusicScreen,
     showMiniPlayer: Boolean,
+    showBottomNav: Boolean,
+    isBottomNavHiddenByScroll: Boolean,
     appBackdropBlurState: BackdropBlurState,
     triggerRestartApp: () -> Unit,
     modifier: Modifier = Modifier
@@ -604,11 +816,13 @@ private fun BottomOverlayHost(
 
     val offlineRetryAction: (() -> Unit)? = remember(viewModel, currentScreen) {
         when (currentScreen) {
-            is MusicScreen.Home -> {
+            is MusicScreen.Home, is MusicScreen.Mix -> {
+                { viewModel.loadInitialDiscovery(bypassCache = true) }
+            }
+            is MusicScreen.Search -> {
                 {
-                    val q = viewModel.uiState.value.submittedQuery
+                    val q = viewModel.uiState.value.submittedQuery.ifBlank { viewModel.uiState.value.searchQuery }
                     if (q.isNotBlank()) viewModel.submitSearch(q)
-                    else viewModel.loadInitialDiscovery(bypassCache = true)
                 }
             }
             is MusicScreen.NowPlaying -> viewModel.playerController::retryCurrentTrack
@@ -621,77 +835,145 @@ private fun BottomOverlayHost(
             is MusicScreen.Playlist -> {
                 { viewModel.openPlaylist(currentScreen.playlistId, currentScreen.titleHint) }
             }
-            is MusicScreen.Settings, is MusicScreen.Login -> null
+            is MusicScreen.Library, is MusicScreen.Settings, is MusicScreen.Login -> null
         }
     }
 
-    Column(
+    val activeBottomTab = when (currentScreen) {
+        is MusicScreen.Mix -> BottomNavTab.MIX
+        is MusicScreen.Library -> BottomNavTab.LIBRARY
+        is MusicScreen.Search -> BottomNavTab.SEARCH
+        else -> BottomNavTab.HOME
+    }
+
+    val density = LocalDensity.current
+    var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
+    val restingBottomAlignOffsetPx = with(density) { 7.dp.toPx() }
+    val navHideProgress by animateFloatAsState(
+        targetValue = if (isBottomNavHiddenByScroll && showBottomNav) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.86f,
+            stiffness = 380f
+        ),
+        label = "bottom_nav_scroll_hide_progress"
+    )
+    val navReservedBottomDp = with(density) { navBarHeightPx.toDp() }
+    val dockedEndPaddingDp = (76.dp * navHideProgress.coerceAtLeast(0f))
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
                 )
-            )
-            .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
-        horizontalAlignment = Alignment.CenterHorizontally
+            ),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
+        // Bottom Layer: Liquid Bottom Nav Bar (only 3-tab pill hides on scroll; Search circle stays in place)
         AnimatedVisibility(
-            visible = pendingRestart != null && !updateState.showRestartDialog,
-            enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
-            exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+            visible = showBottomNav,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
+            ) { it / 2 } +
+                fadeIn(tween(durationMillis = 220, delayMillis = 40, easing = SdMotion.StandardEasing)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate)
+            ) { it / 2 } +
+                fadeOut(tween(durationMillis = 160, easing = SdMotion.EmphasizedAccelerate)),
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            if (pendingRestart != null) {
+            LiquidBottomNavBar(
+                activeTab = activeBottomTab,
+                onSelectHome = viewModel::openHomeTab,
+                onSelectMix = viewModel::openMixTab,
+                onSelectLibrary = viewModel::openLibraryTab,
+                onSelectSearch = viewModel::openSearchScreen,
+                backdropBlurState = appBackdropBlurState,
+                navPillHideProgress = navHideProgress,
+                modifier = Modifier.onSizeChanged {
+                    if (it.height > 0) navBarHeightPx = it.height.toFloat()
+                }
+            )
+        }
+
+        // Upper Layer: Banners + MiniPlayer (glides & narrows smoothly into the 3-tab pill slot beside Search)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (showBottomNav) navReservedBottomDp else 0.dp)
+                .graphicsLayer {
+                    if (showBottomNav && navHideProgress > 0.001f) {
+                        translationY = navHideProgress * (navBarHeightPx - restingBottomAlignOffsetPx).coerceAtLeast(0f)
+                    }
+                }
+                .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
+            AnimatedVisibility(
+                visible = pendingRestart != null && !updateState.showRestartDialog,
+                enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                    fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
+                exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                    fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+            ) {
+                if (pendingRestart != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        UpdateRestartBanner(
+                            versionName = pendingRestart.manifest.versionName,
+                            onRestartApp = triggerRestartApp,
+                            modifier = Modifier.widthIn(max = 720.dp)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isOffline,
+                enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                    fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
+                exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                    fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    UpdateRestartBanner(
-                        versionName = pendingRestart.manifest.versionName,
-                        onRestartApp = triggerRestartApp,
+                    OfflineStatusBanner(
+                        onRetry = offlineRetryAction,
                         modifier = Modifier.widthIn(max = 720.dp)
                     )
                 }
             }
-        }
 
-        AnimatedVisibility(
-            visible = isOffline,
-            enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
-            exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
+            AnimatedVisibility(
+                visible = showMiniPlayer,
+                enter = slideInVertically(
+                    animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate)
+                ) { it / 2 } +
+                    fadeIn(tween(durationMillis = 240, delayMillis = 60, easing = SdMotion.StandardEasing)) +
+                    scaleIn(tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.93f),
+                exit = slideOutVertically(
+                    animationSpec = tween(durationMillis = 230, easing = SdMotion.EmphasizedAccelerate)
+                ) { it / 2 } +
+                    fadeOut(tween(durationMillis = 170, easing = SdMotion.EmphasizedAccelerate)) +
+                    scaleOut(tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.94f)
             ) {
-                OfflineStatusBanner(
-                    onRetry = offlineRetryAction,
-                    modifier = Modifier.widthIn(max = 720.dp)
+                MiniPlayerOverlaySlot(
+                    viewModel = viewModel,
+                    appBackdropBlurState = appBackdropBlurState,
+                    dockedEndPadding = if (showBottomNav) dockedEndPaddingDp else 0.dp
                 )
             }
-        }
-
-        AnimatedVisibility(
-            visible = showMiniPlayer,
-            enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeIn(tween(220, easing = SdMotion.EmphasizedDecelerate)) +
-                scaleIn(tween(260, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.96f),
-            exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                fadeOut(tween(170, easing = SdMotion.EmphasizedAccelerate))
-        ) {
-            MiniPlayerOverlaySlot(
-                viewModel = viewModel,
-                appBackdropBlurState = appBackdropBlurState
-            )
         }
     }
 }
@@ -699,23 +981,133 @@ private fun BottomOverlayHost(
 @Composable
 private fun MiniPlayerOverlaySlot(
     viewModel: MusicViewModel,
-    appBackdropBlurState: BackdropBlurState
+    appBackdropBlurState: BackdropBlurState,
+    dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val likedIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.likedIds }.distinctUntilChanged()
+    }
+    val likedIds by likedIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.likedIds
+    )
+    val track = playerState.activeTrack
     val onNext = remember(viewModel) { { viewModel.playerController.playNextTrack() } }
+    val onPrevious = remember(viewModel) { { viewModel.playerController.playPreviousTrack() } }
+    val onToggleLike = remember(viewModel, track) {
+        { if (track != null) viewModel.toggleLikeTrack(track) }
+    }
+
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp),
         contentAlignment = Alignment.Center
     ) {
         MiniPlayerBar(
             playerState = playerState,
             progressStateFlow = viewModel.progressState,
+            isLiked = track != null && track.videoId in likedIds,
+            onToggleLike = onToggleLike,
             onOpenNowPlaying = viewModel::openNowPlaying,
             onTogglePlayPause = viewModel.playerController::togglePlayPause,
             onNext = onNext,
-            onDismiss = viewModel.playerController::stopAndDismissPlayer,
+            onPrevious = onPrevious,
             backdropBlurState = appBackdropBlurState,
-            modifier = Modifier.widthIn(max = 720.dp)
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .padding(end = dockedEndPadding)
+        )
+    }
+}
+
+@Composable
+private fun TrackOverlaysHost(viewModel: MusicViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+    val menuTrack = uiState.activeMenuTrack
+    if (menuTrack != null) {
+        TrackOptionsBottomSheet(
+            track = menuTrack,
+            isLiked = menuTrack.videoId in libraryState.likedIds,
+            isDisliked = menuTrack.videoId in libraryState.dislikedIds,
+            isDownloaded = menuTrack.videoId in libraryState.offlineIds,
+            downloadProgress = downloadProgress[menuTrack.videoId],
+            currentLyricsProvider = prefs.mainLyricsProvider,
+            sleepTimerRemainingSec = playerState.sleepTimerRemainingSec,
+            sleepTimerEndOfTrack = playerState.sleepTimerEndOfTrack,
+            playbackSpeed = playerState.playbackSpeed,
+            playbackPitch = playerState.playbackPitch,
+            onDismiss = viewModel::closeTrackMenu,
+            onToggleLike = { viewModel.toggleLikeTrack(menuTrack) },
+            onToggleDislike = { viewModel.toggleDislikeTrack(menuTrack) },
+            onDownloadOrRemove = { viewModel.downloadOrDeleteTrack(menuTrack) },
+            onAddToPlaylist = { viewModel.openPlaylistPicker(menuTrack) },
+            onPlayNext = { viewModel.playNextTrack(menuTrack) },
+            onAddToQueue = { viewModel.addTrackToQueueDirect(menuTrack) },
+            onOpenArtist = {
+                val primaryArtist = menuTrack.artists.firstOrNull { !it.browseId.isNullOrBlank() }
+                if (primaryArtist?.browseId != null) {
+                    viewModel.openArtist(primaryArtist.browseId, primaryArtist.name)
+                } else {
+                    viewModel.openSearchScreen()
+                    viewModel.submitSearch(menuTrack.artist)
+                }
+            },
+            onOpenAlbum = {
+                val album = menuTrack.album
+                if (!album?.browseId.isNullOrBlank()) {
+                    viewModel.openAlbum(album!!.browseId!!, album.name)
+                } else {
+                    viewModel.openSearchScreen()
+                    viewModel.submitSearch(album?.name?.ifBlank { menuTrack.title } ?: menuTrack.title)
+                }
+            },
+            onStartRadio = { viewModel.startRadioFromTrack(menuTrack) },
+            onSelectLyricsProvider = viewModel::setMainLyricsProvider,
+            onDeleteLyrics = { viewModel.deleteLyricsForTrack(menuTrack.videoId) },
+            onSetSleepTimerMinutes = { mins ->
+                viewModel.playerController.startSleepTimer(mins)
+                viewModel.showNotice("Sleep timer set for $mins min")
+            },
+            onSetSleepTimerEndOfTrack = {
+                viewModel.playerController.startSleepTimerEndOfTrack()
+                viewModel.showNotice("Sleep timer: pause at end of track")
+            },
+            onCancelSleepTimer = {
+                viewModel.playerController.cancelSleepTimer()
+                viewModel.showNotice("Sleep timer turned off")
+            },
+            onSetSpeedPitch = { speed, pitch ->
+                viewModel.playerController.setPlaybackSpeedAndPitch(speed, pitch)
+            }
+        )
+    }
+
+    val pickerTrack = uiState.playlistPickerTrack
+    if (pickerTrack != null) {
+        AddToPlaylistBottomSheet(
+            track = pickerTrack,
+            playlists = libraryState.playlists,
+            onDismiss = viewModel::closePlaylistPicker,
+            onSelectPlaylist = { pl ->
+                viewModel.addTrackToPlaylist(pl.id, pl.name, pickerTrack)
+            },
+            onCreateNewPlaylist = { name ->
+                viewModel.createPlaylist(name, pickerTrack)
+            }
+        )
+    }
+
+    if (uiState.showCreatePlaylistDialog) {
+        CreatePlaylistDialog(
+            onCreate = { name -> viewModel.createPlaylist(name, null) },
+            onDismiss = { viewModel.setCreatePlaylistDialogOpen(false) }
         )
     }
 }

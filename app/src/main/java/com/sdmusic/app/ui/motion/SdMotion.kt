@@ -149,20 +149,20 @@ object SdMotion {
             return fadeIn(tween(140)) togetherWith fadeOut(tween(120))
         }
         val enter = slideInVertically(
-            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
-            initialOffsetY = { fullHeight -> (fullHeight * 0.18f).toInt() }
+            animationSpec = tween(durationMillis = 420, easing = EmphasizedDecelerate),
+            initialOffsetY = { fullHeight -> (fullHeight * 0.88f).toInt() }
         ) + fadeIn(
-            animationSpec = tween(durationMillis = 230, easing = StandardEasing)
+            animationSpec = tween(durationMillis = 240, easing = StandardEasing)
         ) + scaleIn(
-            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
-            initialScale = 0.95f
+            animationSpec = tween(durationMillis = 420, easing = EmphasizedDecelerate),
+            initialScale = 0.93f
         )
 
         val exit = scaleOut(
-            animationSpec = tween(durationMillis = 280, easing = StandardEasing),
-            targetScale = 0.96f
+            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
+            targetScale = 0.94f
         ) + fadeOut(
-            animationSpec = tween(durationMillis = 200, easing = EmphasizedAccelerate)
+            animationSpec = tween(durationMillis = 260, easing = StandardEasing)
         )
 
         return (enter togetherWith exit).apply {
@@ -175,24 +175,25 @@ object SdMotion {
             return fadeIn(tween(140)) togetherWith fadeOut(tween(120))
         }
         val enter = scaleIn(
-            animationSpec = tween(durationMillis = 300, easing = EmphasizedDecelerate),
-            initialScale = 0.96f
+            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
+            initialScale = 0.94f
         ) + fadeIn(
-            animationSpec = tween(durationMillis = 220, easing = StandardEasing)
+            animationSpec = tween(durationMillis = 280, easing = StandardEasing)
         )
 
         val exit = slideOutVertically(
-            animationSpec = tween(durationMillis = 300, easing = EmphasizedDecelerate),
-            targetOffsetY = { fullHeight -> (fullHeight * 0.22f).toInt() }
+            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
+            targetOffsetY = { fullHeight -> fullHeight }
         ) + fadeOut(
-            animationSpec = tween(durationMillis = 200, easing = EmphasizedAccelerate)
+            animationSpec = tween(durationMillis = 240, delayMillis = 70, easing = EmphasizedAccelerate)
         ) + scaleOut(
-            animationSpec = tween(durationMillis = 280, easing = EmphasizedAccelerate),
-            targetScale = 0.95f
+            animationSpec = tween(durationMillis = 340, easing = EmphasizedDecelerate),
+            targetScale = 0.94f
         )
 
         return (enter togetherWith exit).apply {
-            targetContentZIndex = 0f
+            // Keep exiting NowPlaying above the incoming Home/MiniPlayer screen while it glides down
+            targetContentZIndex = -1f
         }
     }
 

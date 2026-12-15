@@ -209,6 +209,22 @@ class MusicApiClient(
                 coversQuery = "chill road trip remix songs",
                 communityQuery = "road trip driving vibes playlist"
             ),
+            "sleep" to HomeMoodConfig(
+                label = "Sleep",
+                mixesQuery = "deep sleep peaceful ambient lullaby music",
+                speedDialQuery = "calm night sleep piano instrumental",
+                listenTogetherQuery = "soft bedtime acoustic sleep songs",
+                coversQuery = "slow dreamy lullaby ambient cover",
+                communityQuery = "peaceful sleep music playlist"
+            ),
+            "energize" to HomeMoodConfig(
+                label = "Energize",
+                mixesQuery = "energetic upbeat pop dance hits",
+                speedDialQuery = "high energy feel good boost songs",
+                listenTogetherQuery = "energize morning pump up hits",
+                coversQuery = "upbeat energetic edm pop remix",
+                communityQuery = "energize boost hits playlist"
+            ),
             "romance" to HomeMoodConfig(
                 label = "Romance",
                 mixesQuery = "romantic love songs acoustic",
@@ -225,6 +241,8 @@ class MusicApiClient(
             "feel-good" to "Bright hooks, sunny choruses, and upbeat rhythms built to lift the room.",
             "work-out" to "High-tempo anthems and driving beats paced for peak energy.",
             "relax" to "Warm acoustic cuts and unhurried melodies for winding down.",
+            "sleep" to "Gentle night-time textures, soft acoustics, and tranquil instrumentals for rest.",
+            "energize" to "Vibrant beats and uplifting choruses designed to recharge your mood.",
             "focus" to "Steady instrumental textures and low-distraction beats for deep work.",
             "party" to "Crowd-ready hooks, club remixes, and nonstop dancefloor momentum.",
             "commute" to "Smooth driving tracks and indie staples tailored for the road.",
@@ -2684,7 +2702,8 @@ class MusicApiClient(
     suspend fun getSyncedLyrics(
         title: String,
         artist: String = "",
-        videoId: String = ""
+        videoId: String = "",
+        preferredProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO
     ): MusicLyricsResponse {
         val cleanTitle = title
             .replace(Regex("\\([^)]*(?:official|video|audio|lyrics?|hd|4k|visualizer|remaster)[^)]*\\)", RegexOption.IGNORE_CASE), "")
@@ -2695,8 +2714,38 @@ class MusicApiClient(
         var transientError: Throwable? = null
         var anyNonErrorResponse = false
 
-        // 0. Cloudflare Worker lyrics lookup
-        if (cleanTitle.isNotEmpty()) {
+        // If user explicitly chose YouTube Music as main lyrics provider, try YTMusic first
+        if (preferredProvider == LyricsProviderPreference.YTMUSIC && isValidVideoId(videoId)) {
+            runCatching {
+                val song = getSongDetails(videoId)
+                val lid = song.lyricsBrowseId
+                if (!lid.isNullOrEmpty()) {
+                    val browse = postYtmInnertube("browse", JSONObject().put("browseId", lid))
+                    val sections = jsonArrayToObjectList(
+                        browse.optJSONObject("contents")
+                            ?.optJSONObject("sectionListRenderer")
+                            ?.optJSONArray("contents")
+                    )
+                    for (section in sections) {
+                        val desc = getRunsText(
+                            section.optJSONObject("musicDescriptionShelfRenderer")?.optJSONObject("description")
+                        ).trim()
+                        if (desc.isNotEmpty()) {
+                            return MusicLyricsResponse(
+                                title = cleanTitle.ifEmpty { song.title },
+                                artist = cleanArtist.ifEmpty { song.artists.firstOrNull()?.name.orEmpty() },
+                                synced = false,
+                                source = LyricsSource.YTMUSIC,
+                                plainLyrics = desc
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0. Cloudflare Worker lyrics lookup (skipped when LRCLIB is explicitly selected first)
+        if (cleanTitle.isNotEmpty() && preferredProvider != LyricsProviderPreference.LRCLIB) {
             val artistQuery = if (cleanArtist.isNotEmpty()) "&artist=${encodeUrl(cleanArtist)}" else ""
             val workerLyrics = fetchWorkerJson("/api/lyrics?track=${encodeUrl(cleanTitle)}$artistQuery")
             if (workerLyrics != null) {
