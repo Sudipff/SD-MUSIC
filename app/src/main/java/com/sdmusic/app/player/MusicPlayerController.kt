@@ -888,17 +888,22 @@ class MusicPlayerController(
             }
             .build()
 
+        val requestMetadata = MediaItem.RequestMetadata.Builder()
+            .setExtras(android.os.Bundle().apply {
+                putString("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            })
+            .build()
+
         val mediaItemBuilder = MediaItem.Builder()
             .setMediaId(track.videoId)
             .setUri(option.url)
             .setMediaMetadata(metadata)
+            .setRequestMetadata(requestMetadata)
 
-        // Only specify adaptive manifest MIME types; let DefaultExtractorsFactory sniff progressive audio bytes
-        if (option.mimeType.equals("application/x-mpegURL", ignoreCase = true) ||
-            option.mimeType.equals("application/dash+xml", ignoreCase = true)
-        ) {
+        if (option.mimeType.isNotBlank()) {
             mediaItemBuilder.setMimeType(option.mimeType)
         }
+
         val mediaItem = mediaItemBuilder.build()
 
         _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, isPlayableReady = false, playbackError = null) }
