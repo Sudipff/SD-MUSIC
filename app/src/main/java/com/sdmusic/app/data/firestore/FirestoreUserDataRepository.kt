@@ -1,0 +1,709 @@
+package com.sdmusic.app.data.firestore
+
+import android.content.Context
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.snapshots
+import com.sdmusic.app.R
+import com.sdmusic.app.data.model.HistoryEntry
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.data.prefs.MusicUserPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
+
+class FirestoreUserDataRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(expectedUserId: String): String {
+        val uid = auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+        check(uid == expectedUserId) { "Signed-in user changed; refusing cross-user operation." }
+        return uid
+    }
+
+    private fun userRoot(uid: String) = db.collection("users").document(uid)
+    private fun likedCollection(uid: String) = userRoot(uid).collection("liked_tracks")
+    private fun dislikedCollection(uid: String) = userRoot(uid).collection("disliked_tracks")
+    private fun playlistsCollection(uid: String) = userRoot(uid).collection("playlists")
+    private fun playlistTracksCollection(uid: String, playlistId: String) =
+        playlistsCollection(uid).document(playlistId).collection("tracks")
+    private fun historyCollection(uid: String) = userRoot(uid).collection("listening_history")
+    private fun deletedLyricsCollection(uid: String) = userRoot(uid).collection("deleted_lyrics")
+    private fun preferencesDocRef(uid: String) = userRoot(uid).collection("settings").document("preferences")
+
+    // -------------------------------------------------------------------------
+    // Disliked Tracks
+    // -------------------------------------------------------------------------
+    fun observeDislikedTracks(userId: String): Flow<List<QueueTrack>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/disliked_tracks"
+        emitAll(
+            dislikedCollection(uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot
+                        .toObjects(DislikedTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareByDescending<DislikedTrackDoc> { it.dislikedAtMs }
+                                .thenByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                        )
+                        .mapNotNull { it.toQueueTrack() }
+                }
+                .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    suspend fun saveDislikedTrack(
+        userId: String,
+        track: QueueTrack,
+        dislikedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/$userId/disliked_tracks/${track.videoId}"
+        var opType = OperationType.WRITE
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(track.videoId)) {
+                "Track videoId is invalid for Firestore document ID."
+            }
+            val docRef = dislikedCollection(uid).document(track.videoId)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                docRef.update(DislikedTrackDoc.toUpdateMap(track, dislikedAtMs)).await()
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(DislikedTrackDoc.toCreateMap(uid, track, dislikedAtMs)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeDislikedTrack(userId: String, videoId: String): Result<Unit> {
+        var docPath = "users/$userId/disliked_tracks/$videoId"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(videoId)) {
+                "Track videoId is invalid for Firestore document ID."
+            }
+            val docRef = dislikedCollection(uid).document(videoId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Playlists & Playlist Tracks
+    // -------------------------------------------------------------------------
+    fun observePlaylists(userId: String): Flow<List<UserPlaylist>> = callbackFlow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/playlists"
+        val playlistDocs = ConcurrentHashMap<String, UserPlaylistDoc>()
+        val tracksByPlaylist = ConcurrentHashMap<String, List<QueueTrack>>()
+        val trackRegistrations = ConcurrentHashMap<String, ListenerRegistration>()
+
+        fun emitAssembled() {
+            val assembled = playlistDocs.entries
+                .mapNotNull { (plId, doc) ->
+                    doc.toUserPlaylist(tracksByPlaylist[plId].orEmpty())
+                }
+                .sortedByDescending { it.updatedAtMs }
+            trySend(assembled)
+        }
+
+        val playlistsReg = playlistsCollection(uid).addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                if (auth.currentUser?.uid == uid) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                }
+                close(error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val docs = snapshot.toObjects(
+                UserPlaylistDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            val currentIds = HashSet<String>(docs.size)
+            docs.forEach { doc ->
+                val pid = doc.playlistId.ifBlank { doc.id }.trim()
+                if (FirestoreTrackMapHelper.isValidDocId(pid)) {
+                    currentIds.add(pid)
+                    playlistDocs[pid] = doc
+                }
+            }
+
+            // Detach listeners for deleted playlists
+            val removedIds = playlistDocs.keys.filter { it !in currentIds }
+            removedIds.forEach { oldId ->
+                playlistDocs.remove(oldId)
+                tracksByPlaylist.remove(oldId)
+                trackRegistrations.remove(oldId)?.remove()
+            }
+
+            // Attach listeners for newly discovered playlists
+            currentIds.forEach { pid ->
+                if (!trackRegistrations.containsKey(pid)) {
+                    val tracksPath = "$path/$pid/tracks"
+                    val reg = playlistTracksCollection(uid, pid).addSnapshotListener { trSnap, trErr ->
+                        if (trErr != null) {
+                            if (auth.currentUser?.uid == uid) {
+                                handleFirestoreError(trErr, OperationType.LIST, tracksPath)
+                            }
+                            return@addSnapshotListener
+                        }
+                        if (trSnap != null) {
+                            val sortedTracks = trSnap
+                                .toObjects(
+                                    PlaylistTrackDoc::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                )
+                                .sortedWith(
+                                    compareBy<PlaylistTrackDoc> { it.position }
+                                        .thenBy { it.addedAtMs }
+                                )
+                                .mapNotNull { it.toQueueTrack() }
+                            tracksByPlaylist[pid] = sortedTracks
+                            emitAssembled()
+                        }
+                    }
+                    trackRegistrations[pid] = reg
+                }
+            }
+
+            emitAssembled()
+        }
+
+        awaitClose {
+            playlistsReg.remove()
+            trackRegistrations.values.forEach { it.remove() }
+            trackRegistrations.clear()
+        }
+    }
+
+    suspend fun savePlaylistFull(userId: String, playlist: UserPlaylist): Result<Unit> {
+        var docPath = "users/$userId/playlists/${playlist.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(playlist.id)) {
+                "Playlist ID is invalid for Firestore."
+            }
+            val plRef = playlistsCollection(uid).document(playlist.id)
+            docPath = plRef.path
+            val existingPl = plRef.get().await()
+            val batch = db.batch()
+            if (existingPl.exists()) {
+                batch.update(
+                    plRef,
+                    UserPlaylistDoc.toUpdateMap(name = playlist.name, updatedAtMs = playlist.updatedAtMs)
+                )
+            } else {
+                batch.set(
+                    plRef,
+                    UserPlaylistDoc.toCreateMap(
+                        userId = uid,
+                        playlistId = playlist.id,
+                        name = playlist.name,
+                        createdAtMs = playlist.createdAtMs,
+                        updatedAtMs = playlist.updatedAtMs
+                    )
+                )
+            }
+
+            val existingTracksSnap = playlistTracksCollection(uid, playlist.id).get().await()
+            val existingTrackIds = existingTracksSnap.documents.map { it.id }.toSet()
+
+            playlist.tracks.forEachIndexed { idx, track ->
+                if (FirestoreTrackMapHelper.isValidDocId(track.videoId)) {
+                    val trRef = playlistTracksCollection(uid, playlist.id).document(track.videoId)
+                    if (track.videoId in existingTrackIds) {
+                        batch.update(trRef, PlaylistTrackDoc.toUpdateMap(track, idx, playlist.updatedAtMs))
+                    } else {
+                        batch.set(
+                            trRef,
+                            PlaylistTrackDoc.toCreateMap(
+                                userId = uid,
+                                playlistId = playlist.id,
+                                track = track,
+                                position = idx,
+                                addedAtMs = playlist.updatedAtMs
+                            )
+                        )
+                    }
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renamePlaylist(
+        userId: String,
+        playlistId: String,
+        newName: String,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val docPath = "users/$userId/playlists/$playlistId"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(playlistId)) {
+                "Playlist ID is invalid."
+            }
+            val cleanName = newName.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Playlist name cannot be empty." }
+            playlistsCollection(uid)
+                .document(playlistId)
+                .update(UserPlaylistDoc.toUpdateMap(name = cleanName, updatedAtMs = updatedAtMs))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePlaylist(userId: String, playlistId: String): Result<Unit> {
+        val docPath = "users/$userId/playlists/$playlistId"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(playlistId)) {
+                "Playlist ID is invalid."
+            }
+            val tracksSnap = playlistTracksCollection(uid, playlistId).get().await()
+            val batch = db.batch()
+            tracksSnap.documents.forEach { batch.delete(it.reference) }
+            batch.delete(playlistsCollection(uid).document(playlistId))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addTrackToPlaylist(
+        userId: String,
+        playlist: UserPlaylist,
+        track: QueueTrack,
+        position: Int,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val docPath = "users/$userId/playlists/${playlist.id}/tracks/${track.videoId}"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(playlist.id)) { "Invalid playlistId" }
+            require(FirestoreTrackMapHelper.isValidDocId(track.videoId)) { "Invalid videoId" }
+
+            val plRef = playlistsCollection(uid).document(playlist.id)
+            val trRef = playlistTracksCollection(uid, playlist.id).document(track.videoId)
+            val existingPl = plRef.get().await()
+            val existingTr = trRef.get().await()
+
+            val batch = db.batch()
+            if (existingPl.exists()) {
+                batch.update(plRef, UserPlaylistDoc.toUpdateMap(updatedAtMs = updatedAtMs))
+            } else {
+                batch.set(
+                    plRef,
+                    UserPlaylistDoc.toCreateMap(
+                        userId = uid,
+                        playlistId = playlist.id,
+                        name = playlist.name,
+                        createdAtMs = playlist.createdAtMs,
+                        updatedAtMs = updatedAtMs
+                    )
+                )
+            }
+            if (existingTr.exists()) {
+                batch.update(trRef, PlaylistTrackDoc.toUpdateMap(track, position, updatedAtMs))
+            } else {
+                batch.set(
+                    trRef,
+                    PlaylistTrackDoc.toCreateMap(uid, playlist.id, track, position, updatedAtMs)
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(
+        userId: String,
+        playlistId: String,
+        videoId: String,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val docPath = "users/$userId/playlists/$playlistId/tracks/$videoId"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(playlistId)) { "Invalid playlistId" }
+            require(FirestoreTrackMapHelper.isValidDocId(videoId)) { "Invalid videoId" }
+
+            val plRef = playlistsCollection(uid).document(playlistId)
+            val trRef = playlistTracksCollection(uid, playlistId).document(videoId)
+            val existingPl = plRef.get().await()
+            val batch = db.batch()
+            batch.delete(trRef)
+            if (existingPl.exists()) {
+                batch.update(plRef, UserPlaylistDoc.toUpdateMap(updatedAtMs = updatedAtMs))
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Listening History
+    // -------------------------------------------------------------------------
+    fun observeHistory(userId: String): Flow<List<HistoryEntry>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/listening_history"
+        emitAll(
+            historyCollection(uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot
+                        .toObjects(HistoryTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .mapNotNull { it.toHistoryEntry() }
+                        .sortedByDescending { it.playedAtMs }
+                        .take(120)
+                }
+                .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    suspend fun saveHistoryEntry(
+        userId: String,
+        entry: HistoryEntry
+    ): Result<Unit> {
+        var docPath = "users/$userId/listening_history/${entry.track.videoId}"
+        var opType = OperationType.WRITE
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(entry.track.videoId)) {
+                "Invalid track videoId"
+            }
+            val docRef = historyCollection(uid).document(entry.track.videoId)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                docRef.update(
+                    HistoryTrackDoc.toUpdateMap(entry.track, entry.playedAtMs, entry.playCount)
+                ).await()
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(
+                    HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearHistory(userId: String): Result<Unit> {
+        val path = "users/$userId/listening_history"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = historyCollection(uid).get().await()
+            if (snap.documents.isNotEmpty()) {
+                snap.documents.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Deleted Lyrics
+    // -------------------------------------------------------------------------
+    fun observeDeletedLyricsIds(userId: String): Flow<Set<String>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/deleted_lyrics"
+        emitAll(
+            deletedLyricsCollection(uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot
+                        .toObjects(DeletedLyricsDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .mapNotNull { doc -> doc.resolvedVideoId().takeIf { it.isNotEmpty() } }
+                        .toSet()
+                }
+                .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    suspend fun markLyricsDeleted(
+        userId: String,
+        videoId: String,
+        deletedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/$userId/deleted_lyrics/$videoId"
+        var opType = OperationType.WRITE
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(videoId)) { "Invalid videoId" }
+            val docRef = deletedLyricsCollection(uid).document(videoId)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                docRef.update(DeletedLyricsDoc.toUpdateMap(deletedAtMs)).await()
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(DeletedLyricsDoc.toCreateMap(uid, videoId, deletedAtMs)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unmarkLyricsDeleted(userId: String, videoId: String): Result<Unit> {
+        var docPath = "users/$userId/deleted_lyrics/$videoId"
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(videoId)) { "Invalid videoId" }
+            val docRef = deletedLyricsCollection(uid).document(videoId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // User Settings & Profile Preferences
+    // -------------------------------------------------------------------------
+    fun observePreferences(userId: String): Flow<CloudUserSettings?> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/settings/preferences"
+        emitAll(
+            preferencesDocRef(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) {
+                        null
+                    } else {
+                        val doc = snapshot.toObject(
+                            UserPreferencesDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                        doc?.let {
+                            CloudUserSettings(
+                                prefs = it.toMusicUserPreferences(),
+                                displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() }
+                            )
+                        }
+                    }
+                }
+                .catch { error -> handleStreamError(error, OperationType.GET, path, uid) }
+        )
+    }
+
+    suspend fun savePreferences(
+        userId: String,
+        prefs: MusicUserPreferences,
+        displayName: String?,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/$userId/settings/preferences"
+        var opType = OperationType.WRITE
+        return try {
+            val uid = requireUserId(userId)
+            val docRef = preferencesDocRef(uid)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                docRef.update(UserPreferencesDoc.toUpdateMap(prefs, displayName, updatedAtMs)).await()
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(UserPreferencesDoc.toCreateMap(uid, prefs, displayName, updatedAtMs)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Full One-Shot Fetch for Manual Cloud Sync
+    // -------------------------------------------------------------------------
+    suspend fun fetchAllAccountDataOnce(userId: String): Result<CloudAccountSnapshot> {
+        val rootPath = "users/$userId"
+        return try {
+            val uid = requireUserId(userId)
+
+            val likedSnap = likedCollection(uid).get().await()
+            val liked = likedSnap
+                .toObjects(LikedTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(
+                    compareByDescending<LikedTrackDoc> { it.likedAtMs }
+                        .thenByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                )
+                .mapNotNull { it.toQueueTrack() }
+
+            val dislikedSnap = dislikedCollection(uid).get().await()
+            val disliked = dislikedSnap
+                .toObjects(DislikedTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(
+                    compareByDescending<DislikedTrackDoc> { it.dislikedAtMs }
+                        .thenByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                )
+                .mapNotNull { it.toQueueTrack() }
+
+            val playlistsSnap = playlistsCollection(uid).get().await()
+            val playlistDocs = playlistsSnap.toObjects(
+                UserPlaylistDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            val playlists = playlistDocs.mapNotNull { plDoc ->
+                val pid = plDoc.playlistId.ifBlank { plDoc.id }.trim()
+                if (!FirestoreTrackMapHelper.isValidDocId(pid)) return@mapNotNull null
+                val tracksSnap = playlistTracksCollection(uid, pid).get().await()
+                val tracks = tracksSnap
+                    .toObjects(PlaylistTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareBy<PlaylistTrackDoc> { it.position }.thenBy { it.addedAtMs })
+                    .mapNotNull { it.toQueueTrack() }
+                plDoc.toUserPlaylist(tracks)
+            }.sortedByDescending { it.updatedAtMs }
+
+            val historySnap = historyCollection(uid).get().await()
+            val history = historySnap
+                .toObjects(HistoryTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .mapNotNull { it.toHistoryEntry() }
+                .sortedByDescending { it.playedAtMs }
+                .take(120)
+
+            val deletedSnap = deletedLyricsCollection(uid).get().await()
+            val deletedLyrics = deletedSnap
+                .toObjects(DeletedLyricsDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .mapNotNull { it.resolvedVideoId().takeIf { id -> id.isNotEmpty() } }
+                .toSet()
+
+            val prefsSnap = preferencesDocRef(uid).get().await()
+            val settings = if (prefsSnap.exists()) {
+                prefsSnap.toObject(
+                    UserPreferencesDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )?.let {
+                    CloudUserSettings(
+                        prefs = it.toMusicUserPreferences(),
+                        displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() }
+                    )
+                }
+            } else {
+                null
+            }
+
+            Result.success(
+                CloudAccountSnapshot(
+                    likedTracks = liked,
+                    dislikedTracks = disliked,
+                    playlists = playlists,
+                    history = history,
+                    deletedLyricsVideoIds = deletedLyrics,
+                    settings = settings
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, rootPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun handleStreamError(
+        error: Throwable,
+        operationType: OperationType,
+        path: String,
+        uid: String
+    ): Nothing {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, operationType, path)
+        }
+        throw error
+    }
+}

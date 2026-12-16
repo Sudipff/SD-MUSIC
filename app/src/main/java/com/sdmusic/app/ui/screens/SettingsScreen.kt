@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +41,10 @@ import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 
 private const val DEVELOPER_LOGO_URL =
     "https://ouzymmnemjkzogggkqul.supabase.co/storage/v1/object/sign/Love%20dates/1792895968215.png?token=eyJraWQiOiJjOGJmZTE2ZS0yZWIyLTRiMTMtOWU4OC05NDZlYjFlNmIzYzIiLCJhbGciOiJIUzUxMiJ9.eyJ1cmwiOiJMb3ZlIGRhdGVzLzE3OTI4OTU5NjgyMTUucG5nIiwic2NvcGUiOiJkb3dubG9hZCIsImlhdCI6MTc5NzI1ODE0OSwiZXhwIjo0OTUwODU4MTQ5fQ.Ani8kccon-9X_C92X0aftf5ra7N5Sq1gGNRYyXPzww8lJYUAZFLBFwL1dl4o7BTkJ4Z-6ZhcjVirQ7e1LURM0w"
@@ -115,6 +119,7 @@ fun SettingsScreen(
     onSetAnimatedLyricsBackground: (Boolean) -> Unit,
     onSetPulseToTheBeat: (Boolean) -> Unit,
     onSetEndlessQueue: (Boolean) -> Unit,
+    onSetKeepPlaybackWhenAppClosed: (Boolean) -> Unit = {},
     onSelectAudioQuality: (Int) -> Unit,
     onSelectLyricsProvider: (LyricsProviderPreference) -> Unit,
     onCheckForUpdates: () -> Unit = {},
@@ -158,7 +163,7 @@ fun SettingsScreen(
 
     // Visibility per row based on live search filter
     val showAccountRow = matches("account", "sign in", "profile", "sd music", "device", "login")
-    val showSyncRow = matches("library sync", "cloud", "supabase", "backup", "likes", "playlists", "history")
+    val showSyncRow = matches("library sync", "cloud", "firebase", "backup", "likes", "playlists", "history", "settings", "preferences")
     val showAccountGroup = showAccountRow || showSyncRow
 
     val showThemeRow = matches("theme", "dark", "light", "system", "appearance")
@@ -175,9 +180,10 @@ fun SettingsScreen(
     val showQualityRow = matches("audio quality", "kbps", "bitrate", "sound", "high quality")
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
+    val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
-        showLyricsProviderRow || showEndlessRow || showRefreshRow
+        showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow || showRefreshRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
     val showDevRow = matches("developer", "sudip debnath", "about", "credits")
@@ -206,91 +212,70 @@ fun SettingsScreen(
 
     val syncSubtitle = remember(isSignedIn, libraryState) {
         if (!isSignedIn) {
-            "Not signed in · Share likes, playlists and history with cloud"
+            "Not signed in · Sync likes, playlists, history and settings"
         } else if (libraryState.isSyncing) {
-            "Syncing liked songs with Firebase..."
+            "Syncing library & settings with Firebase..."
         } else if (!libraryState.syncError.isNullOrBlank()) {
             "Saved locally · Tap to retry cloud sync"
         } else {
-            "${libraryState.syncStatusText} · ${libraryState.likedTracks.size} likes, ${libraryState.playlists.size} playlists"
+            "${libraryState.syncStatusText} · ${libraryState.likedTracks.size} likes, ${libraryState.playlists.size} playlists & settings"
         }
     }
 
-    Box(
+    val headerBlurState = rememberBackdropBlurState()
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgBase)
-            .drawBehind {
-                // Atmospheric dark teal top-left glow matching Screenshot 1
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            colors.topGlow.copy(alpha = if (colors.isDark) 0.62f else 0.45f),
-                            colors.topGlow.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.12f, size.height * 0.08f),
-                        radius = size.maxDimension * 0.72f
-                    )
-                )
-            }
-            .statusBarsPadding()
             .testTag("settings_screen")
     ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val outerHPad = responsive.screenPadding
+        val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
+        val rowHPad = if (responsive.isNarrow) 12.dp else 14.dp
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .backdropBlurSource(headerBlurState, colors.bgBase)
+                .background(colors.bgBase)
+                .drawBehind {
+                    // Atmospheric dark teal top-left glow
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.topGlow.copy(alpha = if (colors.isDark) 0.62f else 0.45f),
+                                colors.topGlow.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.12f, size.height * 0.08f),
+                            radius = size.maxDimension * 0.72f
+                        )
+                    )
+                },
             contentAlignment = Alignment.TopCenter
         ) {
-            val responsive = remember(maxWidth, maxHeight) {
-                calculateResponsiveSpec(maxWidth, maxHeight)
-            }
-            val outerHPad = responsive.screenPadding
-            val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
-            val rowHPad = if (responsive.isNarrow) 12.dp else 14.dp
-
             LazyColumn(
                 modifier = Modifier
                     .widthIn(max = 720.dp)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .testTag("settings_lazy_list"),
                 contentPadding = PaddingValues(
                     start = outerHPad,
                     end = outerHPad,
-                    top = 4.dp,
+                    top = effectiveHeaderTopPad + 6.dp,
                     bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
-                // Header: < Settings
-                item(key = "settings_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("settings_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = "Back",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-
                 // Rounded Search settings bar
                 item(key = "settings_search") {
                     Surface(
@@ -334,7 +319,9 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Medium
                                     ),
                                     cursorBrush = SolidColor(colors.skyAccent),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_search_field")
                                 )
                             }
                             if (searchQuery.isNotEmpty()) {
@@ -530,6 +517,22 @@ fun SettingsScreen(
                                 )
                                 added = true
                             }
+                            if (showBackgroundPlayRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsToggleRow(
+                                    title = "Background playback after close",
+                                    subtitle = if (prefs.keepPlaybackWhenAppClosed) {
+                                        "Keep playing music when closed from Recents"
+                                    } else {
+                                        "Stop music and close player when removed from Recents"
+                                    },
+                                    checked = prefs.keepPlaybackWhenAppClosed,
+                                    colors = colors,
+                                    onCheckedChange = onSetKeepPlaybackWhenAppClosed,
+                                    testTag = "settings_background_playback_toggle"
+                                )
+                                added = true
+                            }
                             if (showRefreshRow) {
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                                 SettingsActionRow(
@@ -562,8 +565,8 @@ fun SettingsScreen(
                 // LARGE ABOUT THE DEVELOPER CARD (preserving current theme)
                 if (showDevRow) {
                     item(key = "section_about_developer_card") {
-                        val devAvatarOuter = if (responsive.isNarrow) 86.dp else 94.dp
-                        val devAvatarInner = if (responsive.isNarrow) 78.dp else 86.dp
+                        val devAvatarOuter = if (responsive.isNarrow) 104.dp else 116.dp
+                        val devAvatarInner = if (responsive.isNarrow) 96.dp else 108.dp
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -635,7 +638,7 @@ fun SettingsScreen(
                                                     .size(devAvatarInner)
                                                     .clip(CircleShape),
                                                 shape = ArtworkShape.CIRCLE,
-                                                decodeSizePx = 280
+                                                decodeSizePx = 320
                                             )
                                         }
 
@@ -668,32 +671,6 @@ fun SettingsScreen(
                                             textAlign = TextAlign.Center,
                                             lineHeight = 19.sp
                                         )
-
-                                        Spacer(Modifier.height(14.dp))
-
-                                        HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
-
-                                        Spacer(Modifier.height(12.dp))
-
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            DeveloperBadgeChip(
-                                                label = "v$appVersion",
-                                                colors = colors,
-                                                highlighted = true
-                                            )
-                                            DeveloperBadgeChip(
-                                                label = "Liquid Glass",
-                                                colors = colors
-                                            )
-                                            DeveloperBadgeChip(
-                                                label = "Firebase Sync",
-                                                colors = colors
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -724,6 +701,45 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = headerBlurState,
+            fallbackBackgroundColor = colors.bgBase,
+            blurRadius = 15.dp,
+            accentTint = colors.skyAccent,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = outerHPad, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("settings_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Back",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
             }
         }
     }
@@ -942,35 +958,6 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showDeveloperDialog = false }) { Text("Close") }
             }
-        )
-    }
-}
-
-@Composable
-private fun DeveloperBadgeChip(
-    label: String,
-    colors: DarkGlassSettingsColors,
-    highlighted: Boolean = false
-) {
-    Surface(
-        shape = CircleShape,
-        color = if (highlighted) {
-            colors.skyAccent.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
-        } else {
-            colors.searchBg
-        },
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = if (highlighted) colors.skyAccent.copy(alpha = 0.42f) else colors.cardBorder
-        )
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (highlighted) colors.skyAccent else colors.textSecondary,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
 }

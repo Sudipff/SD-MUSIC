@@ -40,7 +40,8 @@ class MainActivity : ComponentActivity() {
             appUpdateManager = app.appUpdateManager,
             userLibraryRepository = app.userLibraryRepository,
             offlineDownloadManager = app.offlineDownloadManager,
-            firestoreLikedTracksRepository = app.firestoreLikedTracksRepository
+            firestoreLikedTracksRepository = app.firestoreLikedTracksRepository,
+            firestoreUserDataRepository = app.firestoreUserDataRepository
         )
     }
 

@@ -18,7 +18,10 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,6 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -37,8 +41,11 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 
 @Composable
@@ -70,11 +77,18 @@ fun SearchScreen(
         }
     }
 
+    val headerBlurState = rememberBackdropBlurState()
+    val bgColor = MaterialTheme.colorScheme.background
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 104.dp)
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
+            .background(bgColor),
         contentAlignment = Alignment.TopCenter
     ) {
         val responsive = remember(maxWidth, maxHeight) {
@@ -82,119 +96,14 @@ fun SearchScreen(
         }
         val hPad = responsive.screenPadding
 
-        Column(
-            modifier = Modifier
-                .widthIn(max = responsive.contentMaxWidth)
-                .fillMaxSize()
-        ) {
-        // Dark pill Search top bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (responsive.isNarrow) 8.dp else 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("search_screen_back")) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .clip(CircleShape)
-                    .background(if (isDark) Color(0xFF1A1E26) else MaterialTheme.colorScheme.surfaceVariant)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-                Box(modifier = Modifier.weight(1f)) {
-                    if (uiState.searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search songs, artists, albums...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = uiState.searchQuery,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                keyboard?.hide()
-                                onSubmitSearch(uiState.searchQuery)
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .testTag("search_screen_input")
-                    )
-                }
-                if (uiState.searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onQueryChange("") },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Filter chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = hPad),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 8.dp)
-        ) {
-            items(activeFilters, key = { it.id.ifEmpty { "all" } }) { filter ->
-                val selected = uiState.searchFilter == filter.id
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) Color(0xFF8FD3FE)
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .clickable { onSelectFilter(filter.id) }
-                        .padding(horizontal = 15.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = filter.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-
         LazyColumn(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
+                .backdropBlurSource(headerBlurState, bgColor)
                 .imePadding(),
-            contentPadding = PaddingValues(bottom = bottomClearance),
+            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // Live suggestions when typing
@@ -340,6 +249,124 @@ fun SearchScreen(
                 }
             }
         }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = headerBlurState,
+            fallbackBackgroundColor = bgColor,
+            blurRadius = 26.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.contentMaxWidth)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (responsive.isNarrow) 8.dp else 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("search_screen_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isDark) Color(0xFF1A1E26).copy(alpha = 0.72f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
+                            )
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (uiState.searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search songs, artists, albums...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = uiState.searchQuery,
+                                onValueChange = onQueryChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        keyboard?.hide()
+                                        onSubmitSearch(uiState.searchQuery)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .testTag("search_screen_input")
+                            )
+                        }
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onQueryChange("") },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = hPad),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 10.dp)
+                ) {
+                    items(activeFilters, key = { it.id.ifEmpty { "all" } }) { filter ->
+                        val selected = uiState.searchFilter == filter.id
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) Color(0xFF8FD3FE)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                )
+                                .clickable { onSelectFilter(filter.id) }
+                                .padding(horizontal = 15.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

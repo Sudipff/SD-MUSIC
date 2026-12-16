@@ -533,6 +533,10 @@ class MusicPlayerController(
         scope.launch { retryCurrentTrack() }
     }
 
+    override fun stopPlaybackOnTaskRemoved() {
+        stopAndDismissPlayer()
+    }
+
     fun syncPlaybackStateFromController() {
         val player = currentPlayer() ?: return
         val st = _state.value
@@ -1719,6 +1723,8 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        endlessQueueJob?.cancel()
+        sleepTimerJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
@@ -1729,7 +1735,9 @@ class MusicPlayerController(
                 volume = it.volume,
                 isMuted = it.isMuted,
                 shuffleEnabled = it.shuffleEnabled,
-                repeatMode = it.repeatMode
+                repeatMode = it.repeatMode,
+                endlessQueue = it.endlessQueue,
+                lyricsProvider = it.lyricsProvider
             )
         }
         currentPlayer()?.let {

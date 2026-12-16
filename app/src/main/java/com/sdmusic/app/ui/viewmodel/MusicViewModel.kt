@@ -13,6 +13,7 @@ import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
+import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
@@ -118,7 +119,8 @@ class MusicViewModel(
     private val appUpdateManager: AppUpdateManager,
     private val userLibraryRepository: UserLibraryRepository,
     private val offlineDownloadManager: OfflineDownloadManager,
-    private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository
+    private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
+    private val firestoreUserDataRepository: FirestoreUserDataRepository
 ) : ViewModel() {
 
     private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
@@ -181,8 +183,8 @@ class MusicViewModel(
     private var lastLoadedHadPersonalization: Boolean = false
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
-    private var likedTracksListenerJob: Job? = null
-    private var activeLikedListenerUid: String? = null
+    private var cloudSyncJob: Job? = null
+    private var activeCloudSyncUid: String? = null
     private var authStateUnsubscribe: (() -> Unit)? = null
     private val initialLibraryLoadJob: Job
 
@@ -190,7 +192,10 @@ class MusicViewModel(
         playerController.onTrackStarted = { startedTrack ->
             viewModelScope.launch(vmErrorHandler) {
                 val session = authClient.currentSession()
-                userLibraryRepository.recordHistory(startedTrack, session)
+                val entry = userLibraryRepository.recordHistory(startedTrack, session)
+                activeUid()?.let { uid ->
+                    firestoreUserDataRepository.saveHistoryEntry(uid, entry)
+                }
             }
         }
         playerController.isLyricsDeleted = { videoId ->
@@ -214,9 +219,9 @@ class MusicViewModel(
         authStateUnsubscribe = authClient.observeAuthState { fbUser ->
             _authState.update { it.copy(user = fbUser, isRestoring = false) }
             if (fbUser != null && fbUser.id.isNotBlank()) {
-                startObservingLikedTracks(fbUser.id)
+                startObservingCloudAccount(fbUser.id)
             } else {
-                stopObservingLikedTracks()
+                stopObservingCloudAccount()
             }
         }
 
@@ -345,7 +350,7 @@ class MusicViewModel(
                     )
                 }
                 showNotice("Signed in as ${user.displayName}")
-                startObservingLikedTracks(user.id)
+                startObservingCloudAccount(user.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AppException.AuthException) {
@@ -380,6 +385,11 @@ class MusicViewModel(
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val updated = authClient.updateDisplayName(trimmed)
+                firestoreUserDataRepository.savePreferences(
+                    userId = updated.id,
+                    prefs = preferencesRepository.preferencesFlow.first(),
+                    displayName = updated.displayName
+                )
                 _authState.update {
                     it.copy(
                         user = updated,
@@ -407,10 +417,10 @@ class MusicViewModel(
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 withContext(NonCancellable) {
-                    stopObservingLikedTracks()
+                    stopObservingCloudAccount()
                     authClient.signOut()
-                    userLibraryRepository.clearLikedTracksOnSignOut()
-                    preferencesRepository.setFavoriteTrackIds(emptySet())
+                    userLibraryRepository.clearAccountDataOnSignOut()
+                    preferencesRepository.resetToDefaults()
                 }
                 _authState.update {
                     it.copy(
@@ -434,63 +444,155 @@ class MusicViewModel(
         }
     }
 
-    private fun startObservingLikedTracks(uid: String) {
+    private fun activeUid(): String? = authClient.currentUser()?.id?.takeIf { it.isNotBlank() }
+
+    private suspend fun persistPreferencesToCloudIfSignedIn() {
+        val uid = activeUid() ?: return
+        val latest = preferencesRepository.preferencesFlow.first()
+        val displayName = authClient.currentUser()?.displayName
+        firestoreUserDataRepository.savePreferences(uid, latest, displayName)
+    }
+
+    private suspend fun migrateGuestDataIfPresent(uid: String) {
+        val guestData = userLibraryRepository.getGuestLibraryForMigration() ?: return
+        guestData.likedTracks.forEach { firestoreLikedTracksRepository.saveLikedTrack(uid, it) }
+        guestData.dislikedTracks.forEach { firestoreUserDataRepository.saveDislikedTrack(uid, it) }
+        guestData.playlists.forEach { firestoreUserDataRepository.savePlaylistFull(uid, it) }
+        guestData.history.take(60).forEach { firestoreUserDataRepository.saveHistoryEntry(uid, it) }
+        guestData.deletedLyricsVideoIds.forEach { firestoreUserDataRepository.markLyricsDeleted(uid, it) }
+    }
+
+    private fun startObservingCloudAccount(uid: String) {
         if (uid.isBlank()) return
-        if (activeLikedListenerUid == uid && likedTracksListenerJob?.isActive == true) return
-        stopObservingLikedTracks()
-        activeLikedListenerUid = uid
-        likedTracksListenerJob = viewModelScope.launch(vmErrorHandler) {
+        if (activeCloudSyncUid == uid && cloudSyncJob?.isActive == true) return
+        stopObservingCloudAccount()
+        activeCloudSyncUid = uid
+        cloudSyncJob = viewModelScope.launch(vmErrorHandler) {
             initialLibraryLoadJob.join()
             userLibraryRepository.setCloudSyncStatus(
                 isSyncing = true,
-                statusText = "Syncing liked songs with Firebase..."
+                statusText = "Syncing library & settings with Firebase..."
             )
-            val guestLikes = userLibraryRepository.getGuestLikedTracksForMigration()
-            guestLikes.forEach { guestTrack ->
-                firestoreLikedTracksRepository.saveLikedTrack(uid, guestTrack)
-            }
-            var isFirstCloudSnapshot = true
-            firestoreLikedTracksRepository.observeLikedTracks(uid)
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    userLibraryRepository.setCloudSyncStatus(
-                        isSyncing = false,
-                        statusText = "Saved locally · Firebase sync pending",
-                        syncError = rootError.localizedMessage ?: "Failed to sync liked songs."
-                    )
-                }
-                .collect { remoteLiked ->
-                    val firstSnapshot = isFirstCloudSnapshot
-                    isFirstCloudSnapshot = false
-                    userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
-                    preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
-                    // Only personalize on the very first cloud restore during startup if the initial feed wasn't personalized yet.
-                    // Subsequent like/unlike updates must NOT reload the Home screen.
-                    if (firstSnapshot && !lastLoadedHadPersonalization && lastLoadedFeedKey.isNotEmpty()) {
-                        val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-                        if (nextProfile.hasPersonalization) {
-                            loadInitialDiscovery(bypassCache = false)
+
+            migrateGuestDataIfPresent(uid)
+
+            var isFirstLikedSnapshot = true
+            var isFirstPrefsSnapshot = true
+
+            // 1. Liked tracks stream
+            launch {
+                firestoreLikedTracksRepository.observeLikedTracks(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync liked songs.") }
+                    .collect { remoteLiked ->
+                        val firstSnapshot = isFirstLikedSnapshot
+                        isFirstLikedSnapshot = false
+                        userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
+                        preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
+                        // Only personalize on first cloud restore if initial feed had no personalization yet.
+                        if (firstSnapshot && !lastLoadedHadPersonalization && lastLoadedFeedKey.isNotEmpty()) {
+                            val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                            if (nextProfile.hasPersonalization) {
+                                loadInitialDiscovery(bypassCache = false)
+                            }
                         }
                     }
-                }
+            }
+
+            // 2. Disliked tracks stream
+            launch {
+                firestoreUserDataRepository.observeDislikedTracks(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync disliked songs.") }
+                    .collect { remoteDisliked ->
+                        userLibraryRepository.replaceDislikedTracksFromFirebase(remoteDisliked, ownerUid = uid)
+                    }
+            }
+
+            // 3. Custom playlists & playlist tracks stream
+            launch {
+                firestoreUserDataRepository.observePlaylists(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync playlists.") }
+                    .collect { remotePlaylists ->
+                        userLibraryRepository.replacePlaylistsFromFirebase(remotePlaylists, ownerUid = uid)
+                    }
+            }
+
+            // 4. Listening history stream
+            launch {
+                firestoreUserDataRepository.observeHistory(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync listening history.") }
+                    .collect { remoteHistory ->
+                        userLibraryRepository.replaceHistoryFromFirebase(remoteHistory, ownerUid = uid)
+                    }
+            }
+
+            // 5. Deleted lyrics markers stream
+            launch {
+                firestoreUserDataRepository.observeDeletedLyricsIds(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync lyrics preferences.") }
+                    .collect { remoteDeletedLyrics ->
+                        userLibraryRepository.replaceDeletedLyricsFromFirebase(remoteDeletedLyrics, ownerUid = uid)
+                    }
+            }
+
+            // 6. All user Settings & displayName stream (never writes back from collector -> no loop)
+            launch {
+                firestoreUserDataRepository.observePreferences(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync settings.") }
+                    .collect { remoteSettings ->
+                        val firstSnapshot = isFirstPrefsSnapshot
+                        isFirstPrefsSnapshot = false
+                        if (remoteSettings == null) {
+                            if (firstSnapshot) {
+                                val currentPrefs = preferencesRepository.preferencesFlow.first()
+                                firestoreUserDataRepository.savePreferences(
+                                    userId = uid,
+                                    prefs = currentPrefs,
+                                    displayName = authClient.currentUser()?.displayName
+                                )
+                            }
+                        } else {
+                            val currentPrefs = preferencesRepository.preferencesFlow.first()
+                            if (!currentPrefs.sameSettingsAs(remoteSettings.prefs)) {
+                                preferencesRepository.applyCloudPreferences(remoteSettings.prefs)
+                            }
+                            val cloudName = remoteSettings.displayName
+                            val currentUser = authClient.currentUser()
+                            if (firstSnapshot && !cloudName.isNullOrBlank() && currentUser != null && currentUser.displayName != cloudName) {
+                                runCatching { authClient.updateDisplayName(cloudName) }
+                                    .onSuccess { updatedUser ->
+                                        _authState.update { st -> st.copy(user = updatedUser) }
+                                    }
+                            }
+                        }
+                    }
+            }
         }
     }
 
-    private fun stopObservingLikedTracks() {
-        likedTracksListenerJob?.cancel()
-        likedTracksListenerJob = null
-        activeLikedListenerUid = null
+    private fun handleStreamFailure(error: Throwable, fallbackMsg: String) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        userLibraryRepository.setCloudSyncStatus(
+            isSyncing = false,
+            statusText = "Saved locally · Firebase sync pending",
+            syncError = rootError.localizedMessage ?: fallbackMsg
+        )
+    }
+
+    private fun stopObservingCloudAccount() {
+        cloudSyncJob?.cancel()
+        cloudSyncJob = null
+        activeCloudSyncUid = null
     }
 
     override fun onCleared() {
         super.onCleared()
         authStateUnsubscribe?.invoke()
         authStateUnsubscribe = null
-        stopObservingLikedTracks()
+        stopObservingCloudAccount()
     }
 
     // -------------------------------------------------------------------------
@@ -622,6 +724,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSearchSource(source)
+                persistPreferencesToCloudIfSignedIn()
                 showNotice("Music source switched to ${source.displayName}")
             } catch (e: CancellationException) {
                 throw e
@@ -637,6 +740,7 @@ class MusicViewModel(
                 val current = preferences.value.selectedLanguages
                 val next = if (langId in current) current - langId else (current + langId).take(8)
                 preferencesRepository.setSelectedLanguages(next)
+                persistPreferencesToCloudIfSignedIn()
                 val labels = next.map { id ->
                     MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
                 }
@@ -656,6 +760,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSelectedLanguages(emptyList())
+                persistPreferencesToCloudIfSignedIn()
                 showNotice("Music languages reset to All Languages")
             } catch (e: CancellationException) {
                 throw e
@@ -669,6 +774,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setThemeMode(mode)
+                persistPreferencesToCloudIfSignedIn()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -681,6 +787,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setAppMode(mode)
+                persistPreferencesToCloudIfSignedIn()
                 showNotice("Switched to ${getAppModeLabel(mode)}")
             } catch (e: CancellationException) {
                 throw e
@@ -1440,6 +1547,7 @@ class MusicViewModel(
 
     fun toggleLikeTrack(track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
+            val wasDisliked = track.videoId in libraryState.value.dislikedIds
             val session = authClient.currentSession()
             val added = userLibraryRepository.toggleLike(track, session)
             // Keep legacy favoriteTrackIds in sync too
@@ -1447,9 +1555,12 @@ class MusicViewModel(
             if (added != isCurrentlyFav) {
                 preferencesRepository.toggleFavoriteTrack(track.videoId)
             }
-            val uid = authClient.currentUser()?.id?.takeIf { it.isNotBlank() }
+            val uid = activeUid()
             if (uid != null) {
                 val cloudResult = if (added) {
+                    if (wasDisliked) {
+                        firestoreUserDataRepository.removeDislikedTrack(uid, track.videoId)
+                    }
                     firestoreLikedTracksRepository.saveLikedTrack(uid, track)
                 } else {
                     firestoreLikedTracksRepository.removeLikedTrack(uid, track.videoId)
@@ -1472,8 +1583,23 @@ class MusicViewModel(
 
     fun toggleDislikeTrack(track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
+            val wasLiked = track.videoId in libraryState.value.likedIds
             val session = authClient.currentSession()
             val added = userLibraryRepository.toggleDislike(track, session)
+            if (added && track.videoId in preferences.value.favoriteTrackIds) {
+                preferencesRepository.toggleFavoriteTrack(track.videoId)
+            }
+            val uid = activeUid()
+            if (uid != null) {
+                if (added) {
+                    if (wasLiked) {
+                        firestoreLikedTracksRepository.removeLikedTrack(uid, track.videoId)
+                    }
+                    firestoreUserDataRepository.saveDislikedTrack(uid, track)
+                } else {
+                    firestoreUserDataRepository.removeDislikedTrack(uid, track.videoId)
+                }
+            }
             if (added) {
                 showNotice("Disliked \"${track.title}\" — recommended less often")
                 if (playerState.value.activeTrack?.videoId == track.videoId) {
@@ -1515,7 +1641,16 @@ class MusicViewModel(
             val session = authClient.currentSession()
             val created = userLibraryRepository.createPlaylist(name, initialTrack, session)
             _uiState.update { it.copy(showCreatePlaylistDialog = false, playlistPickerTrack = null) }
-            showNotice("Created playlist \"${created.name}\"")
+            val uid = activeUid()
+            if (uid != null) {
+                firestoreUserDataRepository.savePlaylistFull(uid, created)
+                    .onSuccess { showNotice("Created playlist \"${created.name}\"") }
+                    .onFailure { err ->
+                        showErrorNotice("Saved locally, Firebase sync failed: ${err.localizedMessage ?: "Try again"}")
+                    }
+            } else {
+                showNotice("Created playlist \"${created.name}\"")
+            }
         }
     }
 
@@ -1523,6 +1658,10 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             userLibraryRepository.renamePlaylist(playlistId, newName, session)
+            val uid = activeUid()
+            if (uid != null) {
+                firestoreUserDataRepository.renamePlaylist(uid, playlistId, newName)
+            }
             showNotice("Playlist renamed")
         }
     }
@@ -1531,19 +1670,32 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             userLibraryRepository.deletePlaylist(playlistId, session)
+            val uid = activeUid()
+            if (uid != null) {
+                firestoreUserDataRepository.deletePlaylist(uid, playlistId)
+            }
             showNotice("Playlist deleted")
         }
     }
 
     fun addTrackToPlaylist(playlistId: String, playlistName: String, track: QueueTrack) {
         viewModelScope.launch(vmErrorHandler) {
-            val session = authClient.currentSession()
-            val added = userLibraryRepository.addTrackToPlaylist(playlistId, track, session)
+            val addRes = userLibraryRepository.addTrackToPlaylistWithMeta(playlistId, track)
             _uiState.update { it.copy(playlistPickerTrack = null) }
-            showNotice(
-                if (added) "Added \"${track.title}\" to $playlistName"
-                else "\"${track.title}\" is already in $playlistName"
-            )
+            if (addRes.added) {
+                val uid = activeUid()
+                val pl = addRes.playlist
+                if (uid != null && pl != null) {
+                    firestoreUserDataRepository.addTrackToPlaylist(uid, pl, track, addRes.position)
+                        .onFailure { err ->
+                            showErrorNotice("Saved locally, Firebase sync failed: ${err.localizedMessage ?: "Try again"}")
+                            return@launch
+                        }
+                }
+                showNotice("Added \"${track.title}\" to $playlistName")
+            } else {
+                showNotice("\"${track.title}\" is already in $playlistName")
+            }
         }
     }
 
@@ -1551,6 +1703,9 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             userLibraryRepository.removeTrackFromPlaylist(playlistId, videoId, session)
+            activeUid()?.let { uid ->
+                firestoreUserDataRepository.removeTrackFromPlaylist(uid, playlistId, videoId)
+            }
             showNotice("Removed track from playlist")
         }
     }
@@ -1559,6 +1714,9 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
             userLibraryRepository.clearHistory(session)
+            activeUid()?.let { uid ->
+                firestoreUserDataRepository.clearHistory(uid)
+            }
             showNotice("Listening history cleared")
         }
     }
@@ -1567,25 +1725,41 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val user = authClient.currentUser()
             if (user == null || user.id.isBlank()) {
-                showNotice("Sign in with Google to sync liked songs with Firebase")
+                showNotice("Sign in with Google to sync library & settings with Firebase")
                 openLogin()
                 return@launch
             }
             val uid = user.id
             userLibraryRepository.setCloudSyncStatus(
                 isSyncing = true,
-                statusText = "Syncing liked songs with Firebase..."
+                statusText = "Syncing library & settings with Firebase..."
             )
-            val guestLikes = userLibraryRepository.getGuestLikedTracksForMigration()
-            guestLikes.forEach { guestTrack ->
-                firestoreLikedTracksRepository.saveLikedTrack(uid, guestTrack)
-            }
-            val result = firestoreLikedTracksRepository.fetchLikedTracksOnce(uid)
-            result.onSuccess { remoteLiked ->
-                userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
-                preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
-                startObservingLikedTracks(uid)
-                showNotice("Synced ${remoteLiked.size} liked songs with Firebase")
+            migrateGuestDataIfPresent(uid)
+            val result = firestoreUserDataRepository.fetchAllAccountDataOnce(uid)
+            result.onSuccess { snapshot ->
+                userLibraryRepository.replaceAllAccountLibraryFromFirebase(
+                    likedTracks = snapshot.likedTracks,
+                    dislikedTracks = snapshot.dislikedTracks,
+                    playlists = snapshot.playlists,
+                    history = snapshot.history,
+                    deletedLyricsVideoIds = snapshot.deletedLyricsVideoIds,
+                    ownerUid = uid
+                )
+                preferencesRepository.setFavoriteTrackIds(snapshot.likedTracks.mapTo(HashSet()) { it.videoId })
+                val remoteSettings = snapshot.settings
+                if (remoteSettings == null) {
+                    val currentPrefs = preferencesRepository.preferencesFlow.first()
+                    firestoreUserDataRepository.savePreferences(uid, currentPrefs, user.displayName)
+                } else {
+                    val currentPrefs = preferencesRepository.preferencesFlow.first()
+                    if (!currentPrefs.sameSettingsAs(remoteSettings.prefs)) {
+                        preferencesRepository.applyCloudPreferences(remoteSettings.prefs)
+                    }
+                }
+                startObservingCloudAccount(uid)
+                showNotice(
+                    "Synced · ${snapshot.likedTracks.size} likes, ${snapshot.playlists.size} playlists & settings"
+                )
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Firebase sync failed"
                 userLibraryRepository.setCloudSyncStatus(
@@ -1599,36 +1773,64 @@ class MusicViewModel(
     }
 
     fun setNowPlayingStyle(style: NowPlayingStyle) {
-        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setNowPlayingStyle(style) }
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setNowPlayingStyle(style)
+            persistPreferencesToCloudIfSignedIn()
+        }
     }
 
     fun setAppIconStyle(style: AppIconStyle) {
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAppIconStyle(style)
+            persistPreferencesToCloudIfSignedIn()
             showNotice("App icon theme set to ${style.label}")
         }
     }
 
     fun setLyricsStyle(style: LyricsStyle) {
-        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setLyricsStyle(style) }
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setLyricsStyle(style)
+            persistPreferencesToCloudIfSignedIn()
+        }
     }
 
     fun setAnimatedLyricsBackground(enabled: Boolean) {
-        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setAnimatedLyricsBackground(enabled) }
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setAnimatedLyricsBackground(enabled)
+            persistPreferencesToCloudIfSignedIn()
+        }
     }
 
     fun setPulseToTheBeat(enabled: Boolean) {
-        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setPulseToTheBeat(enabled) }
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setPulseToTheBeat(enabled)
+            persistPreferencesToCloudIfSignedIn()
+        }
     }
 
     fun setEndlessQueue(enabled: Boolean) {
         playerController.setEndlessQueue(enabled)
-        viewModelScope.launch(vmErrorHandler) { preferencesRepository.setEndlessQueue(enabled) }
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setEndlessQueue(enabled)
+            persistPreferencesToCloudIfSignedIn()
+        }
+    }
+
+    fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setKeepPlaybackWhenAppClosed(enabled)
+            persistPreferencesToCloudIfSignedIn()
+            showNotice(
+                if (enabled) "Background playback on app close enabled"
+                else "Music will stop when app is closed"
+            )
+        }
     }
 
     fun setPreferredAudioQuality(kbps: Int) {
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setPreferredAudioQuality(kbps)
+            persistPreferencesToCloudIfSignedIn()
             showNotice("Audio quality set to $kbps kbps")
         }
     }
@@ -1636,7 +1838,11 @@ class MusicViewModel(
     fun setMainLyricsProvider(provider: LyricsProviderPreference) {
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setMainLyricsProvider(provider)
-            playerState.value.activeTrack?.videoId?.let { userLibraryRepository.unmarkLyricsDeleted(it) }
+            persistPreferencesToCloudIfSignedIn()
+            playerState.value.activeTrack?.videoId?.let { vid ->
+                userLibraryRepository.unmarkLyricsDeleted(vid)
+                activeUid()?.let { uid -> firestoreUserDataRepository.unmarkLyricsDeleted(uid, vid) }
+            }
             playerController.setLyricsProvider(provider, reloadNow = true)
             showNotice("Lyrics provider: ${provider.label}")
         }
@@ -1645,6 +1851,7 @@ class MusicViewModel(
     fun deleteLyricsForTrack(videoId: String) {
         viewModelScope.launch(vmErrorHandler) {
             userLibraryRepository.markLyricsDeleted(videoId)
+            activeUid()?.let { uid -> firestoreUserDataRepository.markLyricsDeleted(uid, videoId) }
             if (playerState.value.activeTrack?.videoId == videoId) {
                 playerController.deleteCurrentTrackLyrics()
             }
@@ -1654,7 +1861,10 @@ class MusicViewModel(
 
     fun retryLyricsForCurrentTrack() {
         viewModelScope.launch(vmErrorHandler) {
-            playerState.value.activeTrack?.videoId?.let { userLibraryRepository.unmarkLyricsDeleted(it) }
+            playerState.value.activeTrack?.videoId?.let { vid ->
+                userLibraryRepository.unmarkLyricsDeleted(vid)
+                activeUid()?.let { uid -> firestoreUserDataRepository.unmarkLyricsDeleted(uid, vid) }
+            }
             playerController.retryLyrics()
         }
     }
@@ -1706,7 +1916,8 @@ class MusicViewModel(
         private val appUpdateManager: AppUpdateManager,
         private val userLibraryRepository: UserLibraryRepository,
         private val offlineDownloadManager: OfflineDownloadManager,
-        private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository
+        private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
+        private val firestoreUserDataRepository: FirestoreUserDataRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1719,7 +1930,8 @@ class MusicViewModel(
                 appUpdateManager = appUpdateManager,
                 userLibraryRepository = userLibraryRepository,
                 offlineDownloadManager = offlineDownloadManager,
-                firestoreLikedTracksRepository = firestoreLikedTracksRepository
+                firestoreLikedTracksRepository = firestoreLikedTracksRepository,
+                firestoreUserDataRepository = firestoreUserDataRepository
             ) as T
         }
     }

@@ -15,7 +15,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -30,6 +32,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
@@ -626,6 +630,150 @@ fun GlossyGlassSurface(
             .border(width = 1.dp, brush = rimBorderBrush, shape = shape)
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
+    }
+}
+
+/**
+ * Full-width edge-to-edge Liquid Glass top header bar with live GPU backdrop blur (API 31+)
+ * and refractive translucent tint + bottom glass catchlight rim, so any content scrolling
+ * underneath blurs and refracts visibly through the header.
+ */
+@Composable
+fun LiquidGlassTopHeaderBar(
+    backdropBlurState: BackdropBlurState,
+    modifier: Modifier = Modifier,
+    fallbackBackgroundColor: Color = MaterialTheme.colorScheme.background,
+    blurRadius: Dp = 15.dp,
+    accentTint: Color = MaterialTheme.colorScheme.primary,
+    onHeightChanged: ((Int) -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val isDark = isSdDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val useLiveBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val glassTintBrush = remember(isDark, useLiveBlur, scheme.surface, fallbackBackgroundColor) {
+        val baseColor = if (fallbackBackgroundColor != Color.Unspecified) {
+            fallbackBackgroundColor
+        } else {
+            scheme.background
+        }
+        if (isDark) {
+            if (useLiveBlur) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to baseColor.copy(alpha = 0.16f),
+                        0.56f to scheme.surface.copy(alpha = 0.11f),
+                        0.86f to scheme.surface.copy(alpha = 0.07f),
+                        1.00f to Color.Transparent
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to baseColor.copy(alpha = 0.68f),
+                        0.68f to scheme.surface.copy(alpha = 0.44f),
+                        1.00f to baseColor.copy(alpha = 0.08f)
+                    )
+                )
+            }
+        } else {
+            if (useLiveBlur) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.White.copy(alpha = 0.24f),
+                        0.56f to Color.White.copy(alpha = 0.16f),
+                        0.86f to scheme.surface.copy(alpha = 0.09f),
+                        1.00f to Color.Transparent
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.White.copy(alpha = 0.72f),
+                        0.68f to scheme.surface.copy(alpha = 0.50f),
+                        1.00f to baseColor.copy(alpha = 0.10f)
+                    )
+                )
+            }
+        }
+    }
+
+    val specularSheenBrush = remember(isDark, accentTint) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.White.copy(alpha = if (isDark) 0.13f else 0.34f),
+                0.38f to Color.White.copy(alpha = if (isDark) 0.04f else 0.12f),
+                0.72f to accentTint.copy(alpha = if (isDark) 0.04f else 0.03f),
+                1.00f to Color.White.copy(alpha = if (isDark) 0.07f else 0.20f)
+            )
+        )
+    }
+
+    val bottomRimBrush = remember(isDark, accentTint) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                if (isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.76f),
+                accentTint.copy(alpha = if (isDark) 0.18f else 0.16f),
+                if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.72f),
+                Color.Transparent
+            )
+        )
+    }
+
+    val radialAccentColors = remember(isDark, accentTint) {
+        listOf(
+            accentTint.copy(alpha = if (isDark) 0.08f else 0.06f),
+            Color.Transparent
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (onHeightChanged != null) {
+                    Modifier.onSizeChanged { onHeightChanged(it.height) }
+                } else {
+                    Modifier
+                }
+            )
+            .clipToBounds()
+            .then(
+                if (useLiveBlur) {
+                    Modifier.backdropBlurTarget(
+                        state = backdropBlurState,
+                        blurRadius = blurRadius,
+                        fallbackBackgroundColor = fallbackBackgroundColor
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .background(glassTintBrush)
+            .drawBehind {
+                drawRect(brush = specularSheenBrush)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = radialAccentColors,
+                        center = Offset(size.width * 0.22f, 0f),
+                        radius = size.width * 0.72f
+                    )
+                )
+                val y = (size.height - 0.75.dp.toPx()).coerceAtLeast(0f)
+                drawLine(
+                    brush = bottomRimBrush,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 0.75.dp.toPx()
+                )
+            }
+            .statusBarsPadding()
+    ) {
+        CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
             content()
         }
     }

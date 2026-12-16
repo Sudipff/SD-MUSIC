@@ -16,6 +16,7 @@ data class TasteStyleOption(
 
 @Immutable
 data class UserTasteProfile(
+    val explicitLanguages: List<String> = emptyList(),
     val topLanguages: List<String> = emptyList(),
     val languageWeights: Map<String, Double> = emptyMap(),
     val topStyles: List<TasteStyleOption> = emptyList(),
@@ -32,7 +33,7 @@ data class UserTasteProfile(
     val signature: String = ""
 ) {
     val hasPersonalization: Boolean
-        get() = seedVideoIds.isNotEmpty() || topArtists.isNotEmpty() || topLanguages.isNotEmpty() || topStyles.isNotEmpty()
+        get() = explicitLanguages.isNotEmpty() || seedVideoIds.isNotEmpty() || topArtists.isNotEmpty() || topLanguages.isNotEmpty() || topStyles.isNotEmpty()
 }
 
 /**
@@ -258,12 +259,14 @@ object UserTasteAnalyzer {
         val trackScores = HashMap<String, Double>()
         val heavilyPlayed = HashSet<String>()
 
+        val normalizedExplicitLangs = selectedLanguages
+            .map { it.trim().lowercase() }
+            .filter { it in LANGUAGE_LABEL_MAP }
+            .distinct()
+
         // Explicit language settings always receive top priority boost
-        selectedLanguages.forEachIndexed { idx, rawLang ->
-            val id = rawLang.trim().lowercase()
-            if (id in LANGUAGE_LABEL_MAP) {
-                langScores[id] = (langScores[id] ?: 0.0) + (28.0 - idx * 3.0).coerceAtLeast(10.0)
-            }
+        normalizedExplicitLangs.forEachIndexed { idx, id ->
+            langScores[id] = (langScores[id] ?: 0.0) + (30.0 - idx * 1.5).coerceAtLeast(18.0)
         }
 
         val dislikedIds = libraryState.dislikedIds
@@ -378,6 +381,8 @@ object UserTasteAnalyzer {
         )
 
         val signature = buildString {
+            append(normalizedExplicitLangs.joinToString(","))
+            append('|')
             append(sortedLangs.joinToString(","))
             append('|')
             append(sortedStyles.take(2).joinToString(",") { it.id })
@@ -388,6 +393,7 @@ object UserTasteAnalyzer {
         }
 
         return UserTasteProfile(
+            explicitLanguages = normalizedExplicitLangs,
             topLanguages = sortedLangs,
             languageWeights = langScores,
             topStyles = sortedStyles,
@@ -407,8 +413,9 @@ object UserTasteAnalyzer {
 
     /**
      * Scores and re-orders candidate tracks so songs matching the user's preferred
-     * languages, favorite artists, and dominant styles rise smartly to the top,
-     * while preventing any single artist from monopolizing the top slots.
+     * languages (prioritizing most-viewed / most-played hits), favorite artists, and dominant
+     * styles rise smartly to the top, while preventing any single artist or single language
+     * from monopolizing the top slots when multiple languages are selected.
      */
     fun rankAndDiversify(
         items: List<MusicSearchItem>,
@@ -421,6 +428,8 @@ object UserTasteAnalyzer {
             } else items
         }
 
+        val explicitSet = profile.explicitLanguages.toSet()
+        val hasExplicitLangs = explicitSet.isNotEmpty()
         val maxLangW = (profile.languageWeights.values.maxOrNull() ?: 1.0).coerceAtLeast(1.0)
         val maxStyleW = (profile.styleWeights.values.maxOrNull() ?: 1.0).coerceAtLeast(1.0)
         val maxArtistW = (profile.artistWeights.values.maxOrNull() ?: 1.0).coerceAtLeast(1.0)
@@ -428,7 +437,9 @@ object UserTasteAnalyzer {
         data class ScoredItem(
             val item: MusicSearchItem,
             val primaryArtistKey: String,
+            val matchedExplicitLang: String?,
             val score: Double,
+            val viewCount: Long,
             val originalIndex: Int
         )
 
@@ -443,17 +454,37 @@ object UserTasteAnalyzer {
 
             var score = 0.0
 
-            // 1. Language match (strongest signal so user's preferred language leads)
+            // 1. Language match (strongest signal so user's preferred languages lead)
             val detectedLangs = detectLanguages(text, artistBlob)
             var bestLangScore = 0.0
+            var matchedExplicitLang: String? = null
+            var matchedExplicitConf = 0.0
             for ((langId, conf) in detectedLangs) {
-                val w = profile.languageWeights[langId] ?: continue
-                val normalized = (w / maxLangW) * conf
-                if (normalized > bestLangScore) bestLangScore = normalized
+                val w = profile.languageWeights[langId] ?: 0.0
+                if (w > 0.0) {
+                    val normalized = (w / maxLangW) * conf
+                    if (normalized > bestLangScore) bestLangScore = normalized
+                }
+                if (langId in explicitSet && conf > matchedExplicitConf) {
+                    matchedExplicitConf = conf
+                    matchedExplicitLang = langId
+                }
             }
-            score += bestLangScore * 38.0
+            score += bestLangScore * if (hasExplicitLangs) 42.0 else 36.0
 
-            // 2. Favorite artist affinity (or penalty for disliked artists)
+            // Penalize tracks detected as an unrelated explicit language when the user selected specific languages
+            if (hasExplicitLangs && detectedLangs.isNotEmpty() && matchedExplicitLang == null) {
+                score -= 24.0
+            }
+
+            // 2. View / Play count popularity boost (most-viewed hits rise cleanly to the top)
+            val viewCount = extractItemViewCount(item)
+            if (viewCount > 0L) {
+                val logPopularity = (ln(viewCount.toDouble() + 1.0) - 6.0).coerceAtLeast(0.0)
+                score += logPopularity * if (hasExplicitLangs) 3.4 else 1.2
+            }
+
+            // 3. Favorite artist affinity (or penalty for disliked artists)
             var bestArtistScore = 0.0
             var isDislikedArtist = false
             for (artist in artists) {
@@ -468,10 +499,10 @@ object UserTasteAnalyzer {
             if (isDislikedArtist) {
                 score -= 45.0
             } else {
-                score += bestArtistScore * 32.0
+                score += bestArtistScore * 28.0
             }
 
-            // 3. Genre / Style match
+            // 4. Genre / Style match
             val detectedStyles = detectStyles(text)
             var bestStyleScore = 0.0
             for (style in detectedStyles) {
@@ -479,38 +510,51 @@ object UserTasteAnalyzer {
                 val normalized = w / maxStyleW
                 if (normalized > bestStyleScore) bestStyleScore = normalized
             }
-            score += bestStyleScore * 20.0
+            score += bestStyleScore * 18.0
 
-            // 4. Freshness balance: keep recommendations discovering similar tracks rather than repeating the exact same song
-            if (vid != null && vid in profile.heavilyPlayedVideoIds) {
-                score -= 6.0
-            } else if (vid != null && vid in profile.likedVideoIds) {
-                score -= 2.5
+            // 5. Mild freshness balance without hiding blockbuster tracks when languages are explicitly selected
+            if (!hasExplicitLangs) {
+                if (vid != null && vid in profile.heavilyPlayedVideoIds) {
+                    score -= 6.0
+                } else if (vid != null && vid in profile.likedVideoIds) {
+                    score -= 2.5
+                }
             }
 
-            // 5. Gentle preservation of original upstream relevance ordering for ties
+            // 6. Gentle preservation of upstream relevance ordering
             score += (1.0 - (index.toDouble() / (items.size + 4))) * 6.0
 
-            ScoredItem(item, primaryArtistKey, score, index)
+            ScoredItem(item, primaryArtistKey, matchedExplicitLang, score, viewCount, index)
         }.sortedWith(
             compareByDescending<ScoredItem> { it.score }
+                .thenByDescending { it.viewCount }
                 .thenBy { it.originalIndex }
         )
 
-        // Diversity pass: avoid 4+ songs by the exact same artist back-to-back at the very top
+        // Diversity pass: prevent one artist OR one language from monopolizing the top slots
         val topPick = mutableListOf<MusicSearchItem>()
         val overflow = mutableListOf<MusicSearchItem>()
         val artistCounts = HashMap<String, Int>()
+        val langCounts = HashMap<String, Int>()
+        val multiLangCapWindow = maxOf(10, profile.explicitLanguages.size * 3)
+        val maxPerLangInTop = if (profile.explicitLanguages.size > 1) {
+            ((multiLangCapWindow + profile.explicitLanguages.size - 1) / profile.explicitLanguages.size).coerceAtLeast(2)
+        } else Int.MAX_VALUE
 
         for (entry in scored) {
-            val key = entry.primaryArtistKey
-            if (key.isNotEmpty() && topPick.size < 10) {
-                val count = artistCounts[key] ?: 0
-                if (count >= maxSameArtistInTop) {
+            val artistKey = entry.primaryArtistKey
+            val langKey = entry.matchedExplicitLang
+            if (topPick.size < multiLangCapWindow) {
+                val aCount = if (artistKey.isNotEmpty()) artistCounts[artistKey] ?: 0 else 0
+                val lCount = if (langKey != null && topPick.size < multiLangCapWindow) langCounts[langKey] ?: 0 else 0
+                if ((artistKey.isNotEmpty() && aCount >= maxSameArtistInTop && topPick.size < 10) ||
+                    (langKey != null && lCount >= maxPerLangInTop)
+                ) {
                     overflow.add(entry.item)
                     continue
                 }
-                artistCounts[key] = count + 1
+                if (artistKey.isNotEmpty()) artistCounts[artistKey] = aCount + 1
+                if (langKey != null) langCounts[langKey] = lCount + 1
             }
             topPick.add(entry.item)
         }
@@ -623,10 +667,11 @@ object UserTasteAnalyzer {
         topArtists: List<String>
     ): String? {
         val parts = mutableListOf<String>()
+        val langLimit = if (explicitLanguages.isNotEmpty()) explicitLanguages.size else 2
         val langLabels = (explicitLanguages.ifEmpty { topLanguages.take(2) })
             .mapNotNull { LANGUAGE_LABEL_MAP[it.trim().lowercase()] }
             .distinct()
-            .take(2)
+            .take(langLimit)
 
         if (langLabels.isNotEmpty()) {
             parts.add(langLabels.joinToString(" & "))
@@ -635,7 +680,11 @@ object UserTasteAnalyzer {
         if (parts.size < 2) {
             topArtists.firstOrNull()?.let { parts.add(it) }
         }
-        return if (parts.isEmpty()) null else "For you · ${parts.joinToString(" · ")}"
+        return when {
+            parts.isEmpty() -> null
+            explicitLanguages.isNotEmpty() -> "Most viewed · ${parts.joinToString(" · ")}"
+            else -> "For you · ${parts.joinToString(" · ")}"
+        }
     }
 
     private fun buildTrackText(track: QueueTrack): String = buildString {
@@ -671,12 +720,42 @@ object UserTasteAnalyzer {
         return raw.flatMap(::splitArtists).map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
     }
 
+    fun parseViewCount(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        val normalized = raw
+            .replace(THOUSANDS_COMMA_REGEX, "")
+            .trim()
+        val match = VIEW_COUNT_NUMBER_REGEX.find(normalized) ?: return 0L
+        val number = match.groupValues[1].toDoubleOrNull() ?: return 0L
+        val suffix = match.groupValues[2].uppercase()
+        val multiplier = when (suffix) {
+            "B" -> 1_000_000_000.0
+            "M" -> 1_000_000.0
+            "K" -> 1_000.0
+            else -> 1.0
+        }
+        return (number * multiplier).toLong().coerceAtLeast(0L)
+    }
+
+    fun extractItemViewCount(item: MusicSearchItem): Long {
+        val direct = parseViewCount(item.views)
+        if (direct > 0L) return direct
+        if (SUBTITLE_VIEWS_HINT_REGEX.containsMatchIn(item.subtitle)) {
+            val fromSub = parseViewCount(item.subtitle)
+            if (fromSub > 0L) return fromSub
+        }
+        return 0L
+    }
+
     private fun splitArtists(raw: String): List<String> =
         raw.split(ARTIST_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.length >= 2 }
 
     private val ARTIST_SPLIT_REGEX = Regex("[,&×]|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bx\\b", RegexOption.IGNORE_CASE)
+    private val THOUSANDS_COMMA_REGEX = Regex(",(?=\\d{3}\\b)")
+    private val VIEW_COUNT_NUMBER_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*([BMK])?(?=\\s*(?:views?|plays?|listeners?|\\+|$))", RegexOption.IGNORE_CASE)
+    private val SUBTITLE_VIEWS_HINT_REGEX = Regex("views?|plays?|listeners?", RegexOption.IGNORE_CASE)
     private val LATIN_ENGLISH_HINT_REGEX = Regex(
         "\\b(the|love|night|heart|baby|you|me|my|your|we|never|always|forever|feel|time|life|dream|dance|stay|away|back|down|light|dark|fire|star|stars|world|home|alone|again|still|broken)\\b",
         RegexOption.IGNORE_CASE

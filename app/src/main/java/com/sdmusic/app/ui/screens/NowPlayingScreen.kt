@@ -90,6 +90,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.max
@@ -362,22 +363,6 @@ fun NowPlayingScreen(
                         0.00f to Color.Black.copy(alpha = 0.14f),
                         0.48f to Color.Black.copy(alpha = 0.24f),
                         1.00f to Color.Black.copy(alpha = 0.42f)
-                    )
-                )
-        )
-
-        // Smooth top scrim so status bar date/time, battery & signal stay crisp over blurred art
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(statusTopPad + 48.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.46f),
-                        0.50f to Color.Black.copy(alpha = 0.24f),
-                        0.82f to Color.Black.copy(alpha = 0.06f),
-                        1.00f to Color.Transparent
                     )
                 )
         )
@@ -820,52 +805,63 @@ private fun NowPlayingCompactHeader(
     onToggleLike: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    Row(
+    GlossyGlassSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 10.dp,
+        frostedAlpha = 0.22f,
+        specularStrength = 1.45f,
+        forceDarkGlass = true
     ) {
-        ArtworkImage(
-            url = artworkUrl,
-            contentDescription = title,
+        Row(
             modifier = Modifier
-                .size(54.dp)
-                .clickable(onClick = onClickArtwork),
-            shape = ArtworkShape.ROUNDED,
-            decodeSizePx = 220
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ArtworkImage(
+                url = artworkUrl,
+                contentDescription = title,
+                modifier = Modifier
+                    .size(50.dp)
+                    .clickable(onClick = onClickArtwork),
+                shape = ArtworkShape.ROUNDED,
+                decodeSizePx = 220
             )
-            Text(
-                text = artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(38.dp).testTag("np_header_add_playlist")) {
-            Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
-        }
-        IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp).testTag("np_header_star_like")) {
-            Icon(
-                imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                contentDescription = if (isLiked) "Liked" else "Like",
-                tint = if (isLiked) Color(0xFFFDE047) else Color.White,
-                modifier = Modifier.size(23.dp)
-            )
-        }
-        IconButton(onClick = onMoreClick, modifier = Modifier.size(38.dp).testTag("np_header_more")) {
-            Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, modifier = Modifier.size(23.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(38.dp).testTag("np_header_add_playlist")) {
+                Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp).testTag("np_header_star_like")) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = if (isLiked) "Liked" else "Like",
+                    tint = if (isLiked) Color(0xFFFDE047) else Color.White,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+            IconButton(onClick = onMoreClick, modifier = Modifier.size(38.dp).testTag("np_header_more")) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, modifier = Modifier.size(23.dp))
+            }
         }
     }
 }

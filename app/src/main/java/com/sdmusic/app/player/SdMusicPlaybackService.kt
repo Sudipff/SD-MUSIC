@@ -30,6 +30,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.sdmusic.app.MainActivity
 import com.sdmusic.app.R
 import com.sdmusic.app.SdMusicApplication
+import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,7 @@ interface PlaybackActionDelegate {
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
     fun resumeOrRetryFromSession()
+    fun stopPlaybackOnTaskRemoved()
 }
 
 /**
@@ -52,11 +54,13 @@ interface PlaybackActionDelegate {
  * MediaStyle system notification tray controls (play/pause/skip/seek), lock-screen
  * artwork/controls, Bluetooth/headset media button handling, and automatic audio focus.
  */
-class SdMusicPlaybackService : MediaSessionService() {
+open class SdMusicPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var bitmapExecutor: java.util.concurrent.ExecutorService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var stoppedForTaskRemoval = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -234,12 +238,21 @@ class SdMusicPlaybackService : MediaSessionService() {
         _activePlayerFlow.value = forwardingPlayer
     }
 
-    private fun playbackDelegate(): PlaybackActionDelegate? {
+    protected open fun playbackDelegate(): PlaybackActionDelegate? {
         return (applicationContext as? SdMusicApplication)?.playerController
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        stoppedForTaskRemoval = false
+        return super.onStartCommand(intent, flags, startId)
     }
 
     @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (stoppedForTaskRemoval) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            return
+        }
         val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
         super.onUpdateNotification(session, startInForegroundRequired || isTransitioning)
     }
@@ -250,7 +263,9 @@ class SdMusicPlaybackService : MediaSessionService() {
      */
     @OptIn(UnstableApi::class)
     fun triggerNotificationRefresh() {
+        if (stoppedForTaskRemoval) return
         mainHandler.post {
+            if (stoppedForTaskRemoval) return@post
             val session = mediaSession ?: return@post
             val player = session.player
             val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
@@ -284,8 +299,29 @@ class SdMusicPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    protected open fun shouldKeepPlaybackWhenAppClosed(): Boolean {
+        return MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(applicationContext)
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
+        if (!shouldKeepPlaybackWhenAppClosed()) {
+            stoppedForTaskRemoval = true
+            playbackDelegate()?.stopPlaybackOnTaskRemoved()
+            player?.let {
+                it.playWhenReady = false
+                it.stop()
+                it.clearMediaItems()
+            }
+            runCatching {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(PLAYBACK_NOTIFICATION_ID)
+            }
+            stopSelf()
+            return
+        }
         val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
         if (!isTransitioning && (
                 player == null ||

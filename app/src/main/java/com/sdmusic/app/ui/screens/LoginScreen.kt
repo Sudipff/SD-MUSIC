@@ -16,20 +16,28 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.springTouchScale
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     authState: AuthUiState,
@@ -40,60 +48,36 @@ fun LoginScreen(
     onDismissError: () -> Unit = {}
 ) {
     val user = authState.user
+    val headerBlurState = rememberBackdropBlurState()
+    val bgColor = MaterialTheme.colorScheme.background
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            .background(bgColor)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter
     ) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = if (user != null) "Your Account" else "Sign In to SD MUSIC",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("login_back_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-            },
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-            )
-        )
-
-        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            val isCompact = maxWidth < 360.dp
-            val hPad = if (isCompact) 12.dp else 16.dp
-            val bottomPad = navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
+        val isCompact = maxWidth < 360.dp
+        val hPad = if (isCompact) 12.dp else 16.dp
+        val bottomPad = navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
 
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxSize()
+                .backdropBlurSource(headerBlurState, bgColor)
                 .imePadding(),
             contentPadding = PaddingValues(
                 start = hPad,
                 end = hPad,
-                top = 16.dp,
+                top = effectiveHeaderTopPad + 12.dp,
                 bottom = bottomPad
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -341,6 +325,40 @@ fun LoginScreen(
                 }
             }
         }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = headerBlurState,
+            fallbackBackgroundColor = bgColor,
+            blurRadius = 24.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("login_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back"
+                    )
+                }
+                Text(
+                    text = if (user != null) "Your Account" else "Sign In to SD MUSIC",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

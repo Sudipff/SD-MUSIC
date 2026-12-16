@@ -70,6 +70,354 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DislikedTrack": {
+      "title": "DislikedTrack",
+      "description": "A music track disliked by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Unique track video ID (matches document ID)."
+        },
+        "title": {
+          "type": "string"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "thumbnail": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string"
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "albumName": {
+          "type": "string"
+        },
+        "albumBrowseId": {
+          "type": "string"
+        },
+        "artistBrowseId": {
+          "type": "string"
+        },
+        "dislikedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the track was disliked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "title",
+        "artist",
+        "thumbnail",
+        "dislikedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "A custom user-created playlist header document.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "playlistId": {
+          "type": "string",
+          "description": "Unique playlist ID matching document ID."
+        },
+        "name": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "playlistId",
+        "name",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlaylistTrack": {
+      "title": "PlaylistTrack",
+      "description": "A track belonging to a user's custom playlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "playlistId": {
+          "type": "string"
+        },
+        "videoId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "thumbnail": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string"
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "albumName": {
+          "type": "string"
+        },
+        "albumBrowseId": {
+          "type": "string"
+        },
+        "artistBrowseId": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "addedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "playlistId",
+        "videoId",
+        "title",
+        "artist",
+        "thumbnail",
+        "position",
+        "addedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListeningHistoryTrack": {
+      "title": "ListeningHistoryTrack",
+      "description": "A played track recorded in the user's listening history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "videoId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "thumbnail": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string"
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "albumName": {
+          "type": "string"
+        },
+        "albumBrowseId": {
+          "type": "string"
+        },
+        "artistBrowseId": {
+          "type": "string"
+        },
+        "playedAtMs": {
+          "type": "integer"
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "title",
+        "artist",
+        "thumbnail",
+        "playedAtMs",
+        "playCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeletedLyricsEntry": {
+      "title": "DeletedLyricsEntry",
+      "description": "Tracks whose lyrics were deleted/hidden by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "videoId": {
+          "type": "string"
+        },
+        "deletedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "deletedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "All app settings and profile preferences synced per user account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "searchSource": {
+          "type": "string",
+          "enum": ["ytmusic", "youtube"]
+        },
+        "selectedLanguages": {
+          "type": "array"
+        },
+        "preferredAudioQuality": {
+          "type": "integer"
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["system", "light", "dark"]
+        },
+        "appMode": {
+          "type": "string",
+          "enum": ["full", "music"]
+        },
+        "nowPlayingStyle": {
+          "type": "string",
+          "enum": ["apple_music", "classic"]
+        },
+        "appIconStyle": {
+          "type": "string",
+          "enum": ["liquid_glass", "classic_dark", "indigo_glow"]
+        },
+        "lyricsStyle": {
+          "type": "string",
+          "enum": ["apple_music", "centered", "compact"]
+        },
+        "animatedLyricsBackground": {
+          "type": "boolean"
+        },
+        "pulseToTheBeat": {
+          "type": "boolean"
+        },
+        "endlessQueue": {
+          "type": "boolean"
+        },
+        "keepPlaybackWhenAppClosed": {
+          "type": "boolean"
+        },
+        "mainLyricsProvider": {
+          "type": "string",
+          "enum": ["auto", "lrclib", "ytmusic", "worker"]
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "preferencesUpdatedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "searchSource",
+        "selectedLanguages",
+        "preferredAudioQuality",
+        "themeMode",
+        "appMode",
+        "nowPlayingStyle",
+        "appIconStyle",
+        "lyricsStyle",
+        "animatedLyricsBackground",
+        "pulseToTheBeat",
+        "endlessQueue",
+        "mainLyricsProvider",
+        "preferencesUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -78,6 +426,42 @@
         "$ref": "#/entities/LikedTrack"
       },
       "description": "Per-user collection of liked tracks keyed by videoId."
+    },
+    "/users/{userId}/disliked_tracks/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/DislikedTrack"
+      },
+      "description": "Per-user collection of disliked tracks keyed by videoId."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": {
+        "$ref": "#/entities/UserPlaylist"
+      },
+      "description": "Per-user collection of custom playlists keyed by playlistId."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/PlaylistTrack"
+      },
+      "description": "Tracks belonging to a specific user playlist, keyed by videoId."
+    },
+    "/users/{userId}/listening_history/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/ListeningHistoryTrack"
+      },
+      "description": "Per-user listening history tracks keyed by videoId."
+    },
+    "/users/{userId}/deleted_lyrics/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/DeletedLyricsEntry"
+      },
+      "description": "Per-user list of tracks whose lyrics were deleted."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/UserPreferences"
+      },
+      "description": "Per-user settings document (document ID 'preferences')."
     }
   }
 }

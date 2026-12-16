@@ -12,7 +12,7 @@ enum class AppMode(val value: String, val label: String) {
 
 fun getAppModeLabel(mode: AppMode): String = mode.label
 
-val AUDIO_QUALITY_KBPS_OPTIONS: List<Int> = listOf(64, 96, 160, 256, 320)
+val AUDIO_QUALITY_KBPS_OPTIONS: List<Int> = listOf(64, 96, 128, 160, 192, 256, 320)
 
 fun normalizeAudioQuality(kbps: Int): Int =
     if (kbps in AUDIO_QUALITY_KBPS_OPTIONS) kbps else 64

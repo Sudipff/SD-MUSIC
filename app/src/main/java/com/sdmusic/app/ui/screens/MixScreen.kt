@@ -13,12 +13,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +35,7 @@ import com.sdmusic.app.data.model.toQueueTrack
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -68,11 +73,16 @@ fun MixScreen(
             .take(12)
     }
 
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
-            .statusBarsPadding()
     ) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
@@ -80,18 +90,22 @@ fun MixScreen(
         val hPad = responsive.screenPadding
         val sectionGap = if (responsive.isNarrow) 16.dp else 20.dp
 
-        LazyColumn(
+        Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor),
-            contentPadding = PaddingValues(
-                top = 66.dp,
-                bottom = bottomClearance
-            ),
-            verticalArrangement = Arrangement.spacedBy(sectionGap)
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = responsive.contentMaxWidth)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = effectiveHeaderTopPad + 6.dp,
+                    bottom = bottomClearance
+                ),
+                verticalArrangement = Arrangement.spacedBy(sectionGap)
+            ) {
             // Quick Radio Starter Banner
             item(key = "mix_hero") {
                 val heroGradient = remember {
@@ -320,40 +334,47 @@ fun MixScreen(
                 }
             }
         }
+        }
 
-        // Floating Liquid Glass Top Header
-        Row(
-            modifier = Modifier
-                .widthIn(max = responsive.contentMaxWidth)
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .padding(horizontal = hPad, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        // Floating Liquid Glass Top Header with live refractive blur
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = headerBlurState,
+            fallbackBackgroundColor = bgColor,
+            blurRadius = 15.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Text(
-                text = "Mix",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold
-            )
-
-            GlossyGlassSurface(
-                shape = CircleShape,
-                shadowElevation = 10.dp,
-                frostedAlpha = if (isDark) 0.30f else 0.58f,
-                specularStrength = 1.5f,
-                backdropBlurState = headerBlurState,
-                blurRadius = 30.dp
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.contentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = "Mix",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+
+                GlossyGlassSurface(
+                    shape = CircleShape,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = if (isDark) 0.18f else 0.34f,
+                    specularStrength = 1.5f
                 ) {
-                    IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(42.dp)) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(42.dp)) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
+                        }
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        }
                     }
                 }
             }

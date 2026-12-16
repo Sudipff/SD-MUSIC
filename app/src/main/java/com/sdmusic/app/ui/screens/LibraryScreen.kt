@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,6 +31,7 @@ import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -95,11 +97,16 @@ fun LibraryScreen(
             onOpenTrackMenu = onOpenTrackMenu
         )
     } else {
+        val density = LocalDensity.current
+        val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        var headerHeightPx by remember { mutableIntStateOf(0) }
+        val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+        val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(bgColor)
-                .statusBarsPadding()
         ) {
             val responsive = remember(maxWidth, maxHeight) {
                 calculateResponsiveSpec(maxWidth, maxHeight)
@@ -107,18 +114,22 @@ fun LibraryScreen(
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 12.dp else 16.dp
 
-            LazyColumn(
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxSize()
                     .backdropBlurSource(headerBlurState, bgColor),
-                contentPadding = PaddingValues(
-                    top = 66.dp,
-                    bottom = bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(sectionGap)
+                contentAlignment = Alignment.TopCenter
             ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .widthIn(max = responsive.contentMaxWidth)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = effectiveHeaderTopPad + 6.dp,
+                        bottom = bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(sectionGap)
+                ) {
                 // Filter chips row
                 item(key = "library_filters") {
                     LazyRow(
@@ -479,40 +490,47 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
 
-            // Floating Liquid Glass Top Header
-            Row(
-                modifier = Modifier
-                    .widthIn(max = responsive.contentMaxWidth)
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = hPad, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            // Floating Liquid Glass Top Header with live refractive blur
+            LiquidGlassTopHeaderBar(
+                backdropBlurState = headerBlurState,
+                fallbackBackgroundColor = bgColor,
+                blurRadius = 15.dp,
+                onHeightChanged = { headerHeightPx = it },
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                Text(
-                    text = "Library",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold
-                )
-
-                GlossyGlassSurface(
-                    shape = CircleShape,
-                    shadowElevation = 10.dp,
-                    frostedAlpha = if (isDark) 0.30f else 0.58f,
-                    specularStrength = 1.5f,
-                    backdropBlurState = headerBlurState,
-                    blurRadius = 30.dp
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = responsive.contentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = "Library",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    GlossyGlassSurface(
+                        shape = CircleShape,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = if (isDark) 0.18f else 0.34f,
+                        specularStrength = 1.5f
                     ) {
-                        IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(42.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
-                        }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(42.dp)) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
+                            }
+                            IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                            }
                         }
                     }
                 }
@@ -556,35 +574,32 @@ private fun UserPlaylistDetailView(
     onRemoveTrack: (String) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
-    LazyColumn(
+    val detailBlurState = rememberBackdropBlurState()
+    val detailBg = MaterialTheme.colorScheme.background
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottomClearance),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(detailBg)
     ) {
-        item(key = "upl_topbar") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                Row {
-                    IconButton(onClick = onRename) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Rename playlist")
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete playlist")
-                    }
-                }
-            }
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
         }
+
+        LazyColumn(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.contentMaxWidth)
+                .fillMaxSize()
+                .backdropBlurSource(detailBlurState, detailBg),
+            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         item(key = "upl_header") {
             Column(
                 modifier = Modifier
@@ -658,6 +673,50 @@ private fun UserPlaylistDetailView(
                         }
                     }
                 )
+            }
+        }
+        }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = detailBlurState,
+            fallbackBackgroundColor = detailBg,
+            blurRadius = 15.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.contentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = responsive.screenPadding, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row {
+                    IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Rename playlist")
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete playlist")
+                    }
+                }
             }
         }
     }

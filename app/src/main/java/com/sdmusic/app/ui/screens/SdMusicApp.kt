@@ -153,6 +153,15 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         initialValue = viewModel.playerState.value.activeTrack != null
     )
 
+    val isPlayingFlow = remember(viewModel) {
+        viewModel.playerState
+            .map { it.isPlaying }
+            .distinctUntilChanged()
+    }
+    val isPlaying by isPlayingFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.playerState.value.isPlaying
+    )
+
     val triggerRestartApp = remember(context, viewModel) {
         {
             val activity = context.findActivity()
@@ -198,13 +207,15 @@ fun SdMusicApp(viewModel: MusicViewModel) {
     }
 
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
-    LaunchedEffect(currentScreen) {
-        isBottomNavHiddenByScroll = false
+    LaunchedEffect(currentScreen, isPlaying) {
+        if (!isPlaying) {
+            isBottomNavHiddenByScroll = false
+        }
     }
 
     val hideThresholdPx = with(density) { 26.dp.toPx() }
     val showThresholdPx = with(density) { 18.dp.toPx() }
-    val bottomChromeScrollConnection = remember(showBottomChrome, hideThresholdPx, showThresholdPx) {
+    val bottomChromeScrollConnection = remember(showBottomChrome, isPlaying, hideThresholdPx, showThresholdPx) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -212,7 +223,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (!showBottomChrome) return Offset.Zero
+                if (!showBottomChrome || !isPlaying) return Offset.Zero
                 val dy = consumed.y
                 val validInput = source == NestedScrollSource.UserInput ||
                     (source == NestedScrollSource.SideEffect && abs(dy) > 2.5f)
@@ -773,6 +784,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSetAnimatedLyricsBackground = viewModel::setAnimatedLyricsBackground,
         onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
         onSetEndlessQueue = viewModel::setEndlessQueue,
+        onSetKeepPlaybackWhenAppClosed = viewModel::setKeepPlaybackWhenAppClosed,
         onSelectAudioQuality = viewModel::setPreferredAudioQuality,
         onSelectLyricsProvider = viewModel::setMainLyricsProvider,
         onCheckForUpdates = onCheckForUpdates,

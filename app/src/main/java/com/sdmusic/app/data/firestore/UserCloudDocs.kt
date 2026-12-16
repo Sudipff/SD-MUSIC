@@ -1,0 +1,452 @@
+package com.sdmusic.app.data.firestore
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+import com.sdmusic.app.data.model.AppIconStyle
+import com.sdmusic.app.data.model.AppMode
+import com.sdmusic.app.data.model.AppThemeMode
+import com.sdmusic.app.data.model.HistoryEntry
+import com.sdmusic.app.data.model.LyricsProviderPreference
+import com.sdmusic.app.data.model.LyricsStyle
+import com.sdmusic.app.data.model.MusicAlbumRef
+import com.sdmusic.app.data.model.MusicArtistRef
+import com.sdmusic.app.data.model.MusicSearchSource
+import com.sdmusic.app.data.model.NowPlayingStyle
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.data.model.normalizeAudioQuality
+import com.sdmusic.app.data.model.normalizeMusicLanguages
+import com.sdmusic.app.data.prefs.MusicUserPreferences
+
+internal object FirestoreTrackMapHelper {
+    private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
+
+    fun isValidDocId(id: String): Boolean =
+        id.length in 1..128 && VALID_ID_REGEX.matches(id)
+
+    fun toQueueTrack(
+        resolvedId: String,
+        title: String,
+        artist: String,
+        thumbnail: String,
+        duration: String?,
+        durationSeconds: Long?,
+        albumName: String?,
+        albumBrowseId: String?,
+        artistBrowseId: String?
+    ): QueueTrack? {
+        val cleanId = resolvedId.trim()
+        if (cleanId.isEmpty()) return null
+        val resolvedArtist = artist.trim().ifBlank { "Unknown Artist" }
+        val resolvedArtistId = artistBrowseId?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedAlbum = albumName?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedAlbumId = albumBrowseId?.trim()?.takeIf { it.isNotBlank() }
+        return QueueTrack(
+            videoId = cleanId,
+            title = title.trim().ifBlank { "Untitled" },
+            artist = resolvedArtist,
+            artists = listOf(MusicArtistRef(name = resolvedArtist, browseId = resolvedArtistId)),
+            album = if (resolvedAlbum != null) MusicAlbumRef(resolvedAlbum, resolvedAlbumId) else null,
+            thumbnail = thumbnail.trim(),
+            duration = duration?.trim()?.takeIf { it.isNotBlank() },
+            durationSeconds = durationSeconds?.takeIf { it > 0L }?.toInt()
+        )
+    }
+
+    fun baseTrackFields(track: QueueTrack): MutableMap<String, Any?> {
+        val cleanTitle = track.title.trim().ifBlank { "Untitled" }.take(300)
+        val cleanArtist = track.artist.trim().ifBlank { "Unknown Artist" }.take(300)
+        val cleanThumbnail = track.thumbnail.trim().take(1000)
+        val cleanDuration = track.duration?.trim()?.takeIf { it.isNotBlank() }?.take(32)
+        val cleanDurationSec = track.durationSeconds?.takeIf { it in 0..86400 }?.toLong()
+        val cleanAlbumName = track.album?.name?.trim()?.takeIf { it.isNotBlank() }?.take(200)
+        val cleanAlbumBrowseId = track.album?.browseId?.trim()?.takeIf { it.isNotBlank() }?.take(128)
+        val cleanArtistBrowseId = track.artists.firstOrNull()?.browseId?.trim()?.takeIf { it.isNotBlank() }?.take(128)
+
+        return mutableMapOf(
+            "title" to cleanTitle,
+            "artist" to cleanArtist,
+            "thumbnail" to cleanThumbnail,
+            "duration" to cleanDuration,
+            "durationSeconds" to cleanDurationSec,
+            "albumName" to cleanAlbumName,
+            "albumBrowseId" to cleanAlbumBrowseId,
+            "artistBrowseId" to cleanArtistBrowseId
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DislikedTrackDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val videoId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val thumbnail: String = "",
+    val duration: String? = null,
+    val durationSeconds: Long? = null,
+    val albumName: String? = null,
+    val albumBrowseId: String? = null,
+    val artistBrowseId: String? = null,
+    val dislikedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toQueueTrack(): QueueTrack? = FirestoreTrackMapHelper.toQueueTrack(
+        resolvedId = videoId.ifBlank { id },
+        title = title,
+        artist = artist,
+        thumbnail = thumbnail,
+        duration = duration,
+        durationSeconds = durationSeconds,
+        albumName = albumName,
+        albumBrowseId = albumBrowseId,
+        artistBrowseId = artistBrowseId
+    )
+
+    companion object {
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(userId: String, track: QueueTrack, dislikedAtMs: Long): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("userId", userId)
+                put("videoId", track.videoId)
+                put("dislikedAtMs", dislikedAtMs.coerceAtLeast(0L))
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(track: QueueTrack, dislikedAtMs: Long): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("dislikedAtMs", dislikedAtMs.coerceAtLeast(0L))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserPlaylistDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val playlistId: String = "",
+    val name: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toUserPlaylist(tracks: List<QueueTrack>): UserPlaylist? {
+        val resolvedId = playlistId.ifBlank { id }.trim()
+        if (resolvedId.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        return UserPlaylist(
+            id = resolvedId,
+            name = name.trim().ifBlank { "My Playlist" },
+            createdAtMs = if (createdAtMs > 0L) createdAtMs else now,
+            updatedAtMs = if (updatedAtMs > 0L) updatedAtMs else now,
+            tracks = tracks
+        )
+    }
+
+    companion object {
+        fun toCreateMap(
+            userId: String,
+            playlistId: String,
+            name: String,
+            createdAtMs: Long,
+            updatedAtMs: Long
+        ): Map<String, Any> = mapOf(
+            "userId" to userId,
+            "playlistId" to playlistId,
+            "name" to name.trim().ifBlank { "My Playlist" }.take(80),
+            "createdAtMs" to createdAtMs.coerceAtLeast(0L),
+            "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun toUpdateMap(name: String? = null, updatedAtMs: Long): Map<String, Any> {
+            val map = mutableMapOf<String, Any>(
+                "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!name.isNullOrBlank()) {
+                map["name"] = name.trim().take(80)
+            }
+            return map
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PlaylistTrackDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val playlistId: String = "",
+    val videoId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val thumbnail: String = "",
+    val duration: String? = null,
+    val durationSeconds: Long? = null,
+    val albumName: String? = null,
+    val albumBrowseId: String? = null,
+    val artistBrowseId: String? = null,
+    val position: Long = 0L,
+    val addedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toQueueTrack(): QueueTrack? = FirestoreTrackMapHelper.toQueueTrack(
+        resolvedId = videoId.ifBlank { id },
+        title = title,
+        artist = artist,
+        thumbnail = thumbnail,
+        duration = duration,
+        durationSeconds = durationSeconds,
+        albumName = albumName,
+        albumBrowseId = albumBrowseId,
+        artistBrowseId = artistBrowseId
+    )
+
+    companion object {
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(
+            userId: String,
+            playlistId: String,
+            track: QueueTrack,
+            position: Int,
+            addedAtMs: Long
+        ): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("userId", userId)
+                put("playlistId", playlistId)
+                put("videoId", track.videoId)
+                put("position", position.coerceIn(0, 10000).toLong())
+                put("addedAtMs", addedAtMs.coerceAtLeast(0L))
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(
+            track: QueueTrack,
+            position: Int,
+            addedAtMs: Long
+        ): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("position", position.coerceIn(0, 10000).toLong())
+                put("addedAtMs", addedAtMs.coerceAtLeast(0L))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class HistoryTrackDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val videoId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val thumbnail: String = "",
+    val duration: String? = null,
+    val durationSeconds: Long? = null,
+    val albumName: String? = null,
+    val albumBrowseId: String? = null,
+    val artistBrowseId: String? = null,
+    val playedAtMs: Long = 0L,
+    val playCount: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toHistoryEntry(): HistoryEntry? {
+        val track = FirestoreTrackMapHelper.toQueueTrack(
+            resolvedId = videoId.ifBlank { id },
+            title = title,
+            artist = artist,
+            thumbnail = thumbnail,
+            duration = duration,
+            durationSeconds = durationSeconds,
+            albumName = albumName,
+            albumBrowseId = albumBrowseId,
+            artistBrowseId = artistBrowseId
+        ) ?: return null
+        return HistoryEntry(
+            track = track,
+            playedAtMs = if (playedAtMs > 0L) playedAtMs else (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
+            playCount = playCount.coerceAtLeast(1L).toInt()
+        )
+    }
+
+    companion object {
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(
+            userId: String,
+            track: QueueTrack,
+            playedAtMs: Long,
+            playCount: Int
+        ): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("userId", userId)
+                put("videoId", track.videoId)
+                put("playedAtMs", playedAtMs.coerceAtLeast(0L))
+                put("playCount", playCount.coerceIn(1, 1_000_000).toLong())
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(
+            track: QueueTrack,
+            playedAtMs: Long,
+            playCount: Int
+        ): Map<String, Any> =
+            FirestoreTrackMapHelper.baseTrackFields(track).apply {
+                put("playedAtMs", playedAtMs.coerceAtLeast(0L))
+                put("playCount", playCount.coerceIn(1, 1_000_000).toLong())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }.filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DeletedLyricsDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val videoId: String = "",
+    val deletedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedVideoId(): String = videoId.ifBlank { id }.trim()
+
+    companion object {
+        fun toCreateMap(userId: String, videoId: String, deletedAtMs: Long): Map<String, Any> = mapOf(
+            "userId" to userId,
+            "videoId" to videoId,
+            "deletedAtMs" to deletedAtMs.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun toUpdateMap(deletedAtMs: Long): Map<String, Any> = mapOf(
+            "deletedAtMs" to deletedAtMs.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserPreferencesDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val searchSource: String = MusicSearchSource.YTMUSIC.apiValue,
+    val selectedLanguages: List<String> = emptyList(),
+    val preferredAudioQuality: Long = 64L,
+    val themeMode: String = AppThemeMode.DARK.value,
+    val appMode: String = AppMode.MUSIC.value,
+    val nowPlayingStyle: String = NowPlayingStyle.APPLE_MUSIC.value,
+    val appIconStyle: String = AppIconStyle.LIQUID_GLASS.value,
+    val lyricsStyle: String = LyricsStyle.APPLE_MUSIC.value,
+    val animatedLyricsBackground: Boolean = true,
+    val pulseToTheBeat: Boolean = false,
+    val endlessQueue: Boolean = true,
+    val keepPlaybackWhenAppClosed: Boolean = true,
+    val mainLyricsProvider: String = LyricsProviderPreference.AUTO.value,
+    val displayName: String? = null,
+    val preferencesUpdatedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toMusicUserPreferences(): MusicUserPreferences = MusicUserPreferences(
+        searchSource = MusicSearchSource.fromValue(searchSource),
+        selectedLanguages = normalizeMusicLanguages(selectedLanguages),
+        preferredAudioQuality = normalizeAudioQuality(preferredAudioQuality.toInt()),
+        themeMode = AppThemeMode.fromValue(themeMode),
+        appMode = AppMode.fromValue(appMode),
+        favoriteTrackIds = emptySet(),
+        nowPlayingStyle = NowPlayingStyle.fromValue(nowPlayingStyle),
+        appIconStyle = AppIconStyle.fromValue(appIconStyle),
+        lyricsStyle = LyricsStyle.fromValue(lyricsStyle),
+        animatedLyricsBackground = animatedLyricsBackground,
+        pulseToTheBeat = pulseToTheBeat,
+        endlessQueue = endlessQueue,
+        keepPlaybackWhenAppClosed = keepPlaybackWhenAppClosed,
+        mainLyricsProvider = LyricsProviderPreference.fromValue(mainLyricsProvider)
+    )
+
+    companion object {
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(
+            userId: String,
+            prefs: MusicUserPreferences,
+            displayName: String?,
+            updatedAtMs: Long
+        ): Map<String, Any> = toCommonMap(prefs, displayName, updatedAtMs).apply {
+            put("userId", userId)
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }.filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(
+            prefs: MusicUserPreferences,
+            displayName: String?,
+            updatedAtMs: Long
+        ): Map<String, Any> = toCommonMap(prefs, displayName, updatedAtMs).apply {
+            put("updatedAt", FieldValue.serverTimestamp())
+        }.filterValues { it != null } as Map<String, Any>
+
+        private fun toCommonMap(
+            prefs: MusicUserPreferences,
+            displayName: String?,
+            updatedAtMs: Long
+        ): MutableMap<String, Any?> {
+            val cleanLanguages = normalizeMusicLanguages(prefs.selectedLanguages)
+            val cleanName = displayName?.trim()?.takeIf { it.isNotBlank() }?.take(60)
+            return mutableMapOf(
+                "searchSource" to prefs.searchSource.apiValue,
+                "selectedLanguages" to cleanLanguages,
+                "preferredAudioQuality" to normalizeAudioQuality(prefs.preferredAudioQuality).toLong(),
+                "themeMode" to prefs.themeMode.value,
+                "appMode" to prefs.appMode.value,
+                "nowPlayingStyle" to prefs.nowPlayingStyle.value,
+                "appIconStyle" to prefs.appIconStyle.value,
+                "lyricsStyle" to prefs.lyricsStyle.value,
+                "animatedLyricsBackground" to prefs.animatedLyricsBackground,
+                "pulseToTheBeat" to prefs.pulseToTheBeat,
+                "endlessQueue" to prefs.endlessQueue,
+                "keepPlaybackWhenAppClosed" to prefs.keepPlaybackWhenAppClosed,
+                "mainLyricsProvider" to prefs.mainLyricsProvider.value,
+                "displayName" to cleanName,
+                "preferencesUpdatedAtMs" to updatedAtMs.coerceAtLeast(0L)
+            )
+        }
+    }
+}
+
+data class CloudUserSettings(
+    val prefs: MusicUserPreferences,
+    val displayName: String? = null
+)
+
+data class CloudAccountSnapshot(
+    val likedTracks: List<QueueTrack>,
+    val dislikedTracks: List<QueueTrack>,
+    val playlists: List<UserPlaylist>,
+    val history: List<HistoryEntry>,
+    val deletedLyricsVideoIds: Set<String>,
+    val settings: CloudUserSettings?
+)

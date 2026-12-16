@@ -27,13 +27,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isValidLikedTrack(data) {
+    function isValidTrackCommon(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.videoId is string && isValidId(data.videoId) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
              data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 300 &&
              data.thumbnail is string && data.thumbnail.size() <= 1000 &&
-             data.likedAtMs is int && data.likedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              (!('duration' in data) || (data.duration is string && data.duration.size() <= 32)) &&
@@ -41,6 +40,69 @@ service cloud.firestore {
              (!('albumName' in data) || (data.albumName is string && data.albumName.size() <= 200)) &&
              (!('albumBrowseId' in data) || (data.albumBrowseId is string && data.albumBrowseId.size() <= 128)) &&
              (!('artistBrowseId' in data) || (data.artistBrowseId is string && data.artistBrowseId.size() <= 128));
+    }
+
+    function isValidLikedTrack(data) {
+      return isValidTrackCommon(data) &&
+             data.likedAtMs is int && data.likedAtMs >= 0;
+    }
+
+    function isValidDislikedTrack(data) {
+      return isValidTrackCommon(data) &&
+             data.dislikedAtMs is int && data.dislikedAtMs >= 0;
+    }
+
+    function isValidUserPlaylist(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.playlistId is string && isValidId(data.playlistId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPlaylistTrack(data) {
+      return isValidTrackCommon(data) &&
+             data.playlistId is string && isValidId(data.playlistId) &&
+             data.position is int && data.position >= 0 && data.position <= 10000 &&
+             data.addedAtMs is int && data.addedAtMs >= 0;
+    }
+
+    function isValidHistoryTrack(data) {
+      return isValidTrackCommon(data) &&
+             data.playedAtMs is int && data.playedAtMs >= 0 &&
+             data.playCount is int && data.playCount >= 1 && data.playCount <= 1000000;
+    }
+
+    function isValidDeletedLyrics(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoId is string && isValidId(data.videoId) &&
+             data.deletedAtMs is int && data.deletedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.searchSource in ['ytmusic', 'youtube'] &&
+             data.selectedLanguages is list && data.selectedLanguages.size() <= 8 &&
+             (data.selectedLanguages.size() == 0 || data.selectedLanguages[0] is string) &&
+             data.preferredAudioQuality in [64, 96, 128, 160, 192, 256, 320] &&
+             data.themeMode in ['system', 'light', 'dark'] &&
+             data.appMode in ['full', 'music'] &&
+             data.nowPlayingStyle in ['apple_music', 'classic'] &&
+             data.appIconStyle in ['liquid_glass', 'classic_dark', 'indigo_glow'] &&
+             data.lyricsStyle in ['apple_music', 'centered', 'compact'] &&
+             data.animatedLyricsBackground is bool &&
+             data.pulseToTheBeat is bool &&
+             data.endlessQueue is bool &&
+             data.mainLyricsProvider in ['auto', 'lrclib', 'ytmusic', 'worker'] &&
+             data.preferencesUpdatedAtMs is int && data.preferencesUpdatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('keepPlaybackWhenAppClosed' in data) || data.keepPlaybackWhenAppClosed is bool) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60));
     }
 
     match /users/{userId}/liked_tracks/{videoId} {
@@ -74,6 +136,206 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+
+    match /users/{userId}/disliked_tracks/{videoId} {
+      allow get: if isOwner(userId) && isValidId(videoId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().videoId == videoId &&
+                       incoming().keys().hasAll([
+                         'userId', 'videoId', 'title', 'artist', 'thumbnail', 'dislikedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'videoId', 'title', 'artist', 'thumbnail',
+                         'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                         'dislikedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDislikedTrack(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       isValidDislikedTrack(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'artist', 'thumbnail',
+                         'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                         'dislikedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+
+    match /users/{userId}/playlists/{playlistId} {
+      allow get: if isOwner(userId) && isValidId(playlistId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(playlistId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().playlistId == playlistId &&
+                       incoming().keys().hasAll([
+                         'userId', 'playlistId', 'name', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'playlistId', 'name', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserPlaylist(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(playlistId) &&
+                       isValidUserPlaylist(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().playlistId == existing().playlistId &&
+                       incoming().createdAtMs == existing().createdAtMs &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(playlistId);
+
+      match /tracks/{videoId} {
+        allow get: if isOwner(userId) && isValidId(playlistId) && isValidId(videoId);
+        allow list: if isOwner(userId) && isValidId(playlistId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidId(videoId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().playlistId == playlistId &&
+                         incoming().videoId == videoId &&
+                         incoming().keys().hasAll([
+                           'userId', 'playlistId', 'videoId', 'title', 'artist', 'thumbnail',
+                           'position', 'addedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'playlistId', 'videoId', 'title', 'artist', 'thumbnail',
+                           'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                           'position', 'addedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPlaylistTrack(incoming()) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/playlists/$(playlistId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidId(videoId) &&
+                         isValidPlaylistTrack(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().playlistId == existing().playlistId &&
+                         incoming().videoId == existing().videoId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'artist', 'thumbnail',
+                           'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                           'position', 'addedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(playlistId) && isValidId(videoId);
+      }
+    }
+
+    match /users/{userId}/listening_history/{videoId} {
+      allow get: if isOwner(userId) && isValidId(videoId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().videoId == videoId &&
+                       incoming().keys().hasAll([
+                         'userId', 'videoId', 'title', 'artist', 'thumbnail', 'playedAtMs', 'playCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'videoId', 'title', 'artist', 'thumbnail',
+                         'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                         'playedAtMs', 'playCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidHistoryTrack(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       isValidHistoryTrack(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'artist', 'thumbnail',
+                         'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
+                         'playedAtMs', 'playCount', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+
+    match /users/{userId}/deleted_lyrics/{videoId} {
+      allow get: if isOwner(userId) && isValidId(videoId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().videoId == videoId &&
+                       incoming().keys().hasAll([
+                         'userId', 'videoId', 'deletedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'videoId', 'deletedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDeletedLyrics(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       isValidDeletedLyrics(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deletedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && settingId == 'preferences';
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       settingId == 'preferences' &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'searchSource', 'selectedLanguages', 'preferredAudioQuality',
+                         'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
+                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'mainLyricsProvider',
+                         'preferencesUpdatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'searchSource', 'selectedLanguages', 'preferredAudioQuality',
+                         'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
+                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'keepPlaybackWhenAppClosed',
+                         'mainLyricsProvider', 'displayName', 'preferencesUpdatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserPreferences(incoming());
+
+      allow update: if isOwner(userId) &&
+                       settingId == 'preferences' &&
+                       isValidUserPreferences(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'searchSource', 'selectedLanguages', 'preferredAudioQuality',
+                         'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
+                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'keepPlaybackWhenAppClosed',
+                         'mainLyricsProvider', 'displayName', 'preferencesUpdatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && settingId == 'preferences';
     }
   }
 }

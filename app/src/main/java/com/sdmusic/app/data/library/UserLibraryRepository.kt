@@ -47,9 +47,32 @@ data class UserLibraryState(
     val syncError: String? = null
 )
 
+@Immutable
+data class GuestLibraryMigrationData(
+    val likedTracks: List<QueueTrack>,
+    val dislikedTracks: List<QueueTrack>,
+    val playlists: List<UserPlaylist>,
+    val history: List<HistoryEntry>,
+    val deletedLyricsVideoIds: Set<String>
+) {
+    val isEmpty: Boolean
+        get() = likedTracks.isEmpty() &&
+            dislikedTracks.isEmpty() &&
+            playlists.isEmpty() &&
+            history.isEmpty() &&
+            deletedLyricsVideoIds.isEmpty()
+}
+
+@Immutable
+data class PlaylistTrackAddition(
+    val added: Boolean,
+    val playlist: UserPlaylist? = null,
+    val position: Int = 0
+)
+
 /**
  * Local-first JSON repository for Likes, Dislikes, Custom Playlists, Listening History,
- * and Offline Downloads, with real two-way Supabase PostgREST cloud sync.
+ * Deleted Lyrics markers, and Offline Downloads, paired with per-account Firebase Firestore sync.
  */
 class UserLibraryRepository(
     private val context: Context,
@@ -62,7 +85,7 @@ class UserLibraryRepository(
     private val libraryDir: File by lazy { File(context.filesDir, "sd_library").apply { mkdirs() } }
     private val libraryFile: File by lazy { File(libraryDir, "library_v1.json") }
     @Volatile
-    private var likedOwnerUid: String = ""
+    private var cloudOwnerUid: String = ""
 
     private val _state = MutableStateFlow(UserLibraryState())
     val state: StateFlow<UserLibraryState> = _state.asStateFlow()
@@ -87,7 +110,9 @@ class UserLibraryRepository(
                     }
                 }
                 val lastSynced = root.optLong("lastSyncedAtMs", 0L).takeIf { it > 0L }
-                likedOwnerUid = root.optString("likedOwnerUid", "").trim()
+                cloudOwnerUid = root.optString("cloudOwnerUid", "")
+                    .ifBlank { root.optString("likedOwnerUid", "") }
+                    .trim()
 
                 _state.value = UserLibraryState(
                     likedTracks = liked,
@@ -119,7 +144,8 @@ class UserLibraryRepository(
                     put("offlineTracks", encodeOfflineTracks(snapshot.offlineTracks))
                     put("deletedLyricsVideoIds", JSONArray(snapshot.deletedLyricsVideoIds.toList()))
                     put("lastSyncedAtMs", snapshot.lastSyncedAtMs ?: 0L)
-                    put("likedOwnerUid", likedOwnerUid)
+                    put("cloudOwnerUid", cloudOwnerUid)
+                    put("likedOwnerUid", cloudOwnerUid)
                 }
                 val temp = File(libraryDir, "library_v1.tmp")
                 temp.writeText(root.toString())
@@ -171,10 +197,23 @@ class UserLibraryRepository(
     }
 
     fun getGuestLikedTracksForMigration(): List<QueueTrack> =
-        if (likedOwnerUid.isBlank()) _state.value.likedTracks else emptyList()
+        if (cloudOwnerUid.isBlank()) _state.value.likedTracks else emptyList()
+
+    fun getGuestLibraryForMigration(): GuestLibraryMigrationData? {
+        if (cloudOwnerUid.isNotBlank()) return null
+        val cur = _state.value
+        val migration = GuestLibraryMigrationData(
+            likedTracks = cur.likedTracks,
+            dislikedTracks = cur.dislikedTracks,
+            playlists = cur.playlists,
+            history = cur.history,
+            deletedLyricsVideoIds = cur.deletedLyricsVideoIds
+        )
+        return if (migration.isEmpty) null else migration
+    }
 
     suspend fun replaceLikedTracksFromFirebase(tracks: List<QueueTrack>, ownerUid: String) {
-        likedOwnerUid = ownerUid
+        cloudOwnerUid = ownerUid
         val likedIdSet = tracks.mapTo(HashSet()) { it.videoId }
         val now = System.currentTimeMillis()
         val updated = _state.updateAndGet { cur ->
@@ -186,19 +225,116 @@ class UserLibraryRepository(
                 dislikedIds = nextDisliked.mapTo(HashSet()) { it.videoId },
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase · ${tracks.size} liked",
+                syncStatusText = "Synced with Firebase",
                 syncError = null
             )
         }
         persistToDisk(updated)
     }
 
-    suspend fun clearLikedTracksOnSignOut() {
-        likedOwnerUid = ""
+    suspend fun replaceDislikedTracksFromFirebase(tracks: List<QueueTrack>, ownerUid: String) {
+        cloudOwnerUid = ownerUid
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            val filtered = tracks.filterNot { it.videoId in cur.likedIds }
+            cur.copy(
+                dislikedTracks = filtered,
+                dislikedIds = filtered.mapTo(HashSet()) { it.videoId },
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun replacePlaylistsFromFirebase(playlists: List<UserPlaylist>, ownerUid: String) {
+        cloudOwnerUid = ownerUid
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                playlists = playlists,
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun replaceHistoryFromFirebase(history: List<HistoryEntry>, ownerUid: String) {
+        cloudOwnerUid = ownerUid
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                history = history,
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun replaceDeletedLyricsFromFirebase(deletedIds: Set<String>, ownerUid: String) {
+        cloudOwnerUid = ownerUid
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                deletedLyricsVideoIds = deletedIds,
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun replaceAllAccountLibraryFromFirebase(
+        likedTracks: List<QueueTrack>,
+        dislikedTracks: List<QueueTrack>,
+        playlists: List<UserPlaylist>,
+        history: List<HistoryEntry>,
+        deletedLyricsVideoIds: Set<String>,
+        ownerUid: String
+    ) {
+        cloudOwnerUid = ownerUid
+        val likedIdSet = likedTracks.mapTo(HashSet()) { it.videoId }
+        val filteredDisliked = dislikedTracks.filterNot { it.videoId in likedIdSet }
+        val now = System.currentTimeMillis()
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                likedTracks = likedTracks,
+                likedIds = likedIdSet,
+                dislikedTracks = filteredDisliked,
+                dislikedIds = filteredDisliked.mapTo(HashSet()) { it.videoId },
+                playlists = playlists,
+                history = history,
+                deletedLyricsVideoIds = deletedLyricsVideoIds,
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun clearAccountDataOnSignOut() {
+        cloudOwnerUid = ""
         val updated = _state.updateAndGet { cur ->
             cur.copy(
                 likedTracks = emptyList(),
                 likedIds = emptySet(),
+                dislikedTracks = emptyList(),
+                dislikedIds = emptySet(),
+                playlists = emptyList(),
+                history = emptyList(),
+                deletedLyricsVideoIds = emptySet(),
                 isSyncing = false,
                 lastSyncedAtMs = null,
                 syncStatusText = "Not signed in · Sign in to sync with Firebase",
@@ -206,6 +342,10 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
+    }
+
+    suspend fun clearLikedTracksOnSignOut() {
+        clearAccountDataOnSignOut()
     }
 
     fun setCloudSyncStatus(isSyncing: Boolean, statusText: String? = null, syncError: String? = null) {
@@ -347,39 +487,49 @@ class UserLibraryRepository(
         }
     }
 
-    suspend fun addTrackToPlaylist(playlistId: String, track: QueueTrack, session: AuthSession?): Boolean {
+    suspend fun addTrackToPlaylistWithMeta(playlistId: String, track: QueueTrack): PlaylistTrackAddition {
         var added = false
         val now = System.currentTimeMillis()
         var position = 0
+        var targetPlaylist: UserPlaylist? = null
         val updated = _state.updateAndGet { cur ->
             cur.copy(
                 playlists = cur.playlists.map { pl ->
                     if (pl.id != playlistId) pl
-                    else if (pl.tracks.any { it.videoId == track.videoId }) pl
-                    else {
+                    else if (pl.tracks.any { it.videoId == track.videoId }) {
+                        targetPlaylist = pl
+                        pl
+                    } else {
                         added = true
                         position = pl.tracks.size
-                        pl.copy(tracks = pl.tracks + track, updatedAtMs = now)
+                        val nextPl = pl.copy(tracks = pl.tracks + track, updatedAtMs = now)
+                        targetPlaylist = nextPl
+                        nextPl
                     }
                 }
             )
         }
         if (added) {
             persistToDisk(updated)
-            if (session.canSyncWithSupabase()) {
-                val activeSession = session!!
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        upsertRow(
-                            activeSession,
-                            "sd_playlist_tracks",
-                            playlistTrackRowJson(activeSession.user.id, playlistId, track, position)
-                        )
-                    }
+        }
+        return PlaylistTrackAddition(added = added, playlist = targetPlaylist, position = position)
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, track: QueueTrack, session: AuthSession?): Boolean {
+        val result = addTrackToPlaylistWithMeta(playlistId, track)
+        if (result.added && session.canSyncWithSupabase()) {
+            val activeSession = session!!
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    upsertRow(
+                        activeSession,
+                        "sd_playlist_tracks",
+                        playlistTrackRowJson(activeSession.user.id, playlistId, track, result.position)
+                    )
                 }
             }
         }
-        return added
+        return result.added
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: String, videoId: String, session: AuthSession?) {
@@ -408,13 +558,14 @@ class UserLibraryRepository(
         }
     }
 
-    suspend fun recordHistory(track: QueueTrack, session: AuthSession?) {
+    suspend fun recordHistory(track: QueueTrack, session: AuthSession?): HistoryEntry {
         val now = System.currentTimeMillis()
-        var nextCount = 1
+        var createdEntry = HistoryEntry(track = track, playedAtMs = now, playCount = 1)
         val updated = _state.updateAndGet { cur ->
             val existing = cur.history.firstOrNull { it.track.videoId == track.videoId }
-            nextCount = (existing?.playCount ?: 0) + 1
+            val nextCount = (existing?.playCount ?: 0) + 1
             val entry = HistoryEntry(track = track, playedAtMs = now, playCount = nextCount)
+            createdEntry = entry
             val nextList = (listOf(entry) + cur.history.filterNot { it.track.videoId == track.videoId }).take(120)
             cur.copy(history = nextList)
         }
@@ -427,12 +578,13 @@ class UserLibraryRepository(
                         activeSession,
                         "sd_listening_history",
                         trackRowJson(activeSession.user.id, track)
-                            .put("played_at_ms", now)
-                            .put("play_count", nextCount)
+                            .put("played_at_ms", createdEntry.playedAtMs)
+                            .put("play_count", createdEntry.playCount)
                     )
                 }
             }
         }
+        return createdEntry
     }
 
     suspend fun clearHistory(session: AuthSession?) {

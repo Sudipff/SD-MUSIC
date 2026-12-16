@@ -13,10 +13,17 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,7 +35,10 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -47,59 +57,28 @@ fun PlaylistDetailScreen(
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit
 ) {
+    val headerBlurState = rememberBackdropBlurState()
+    val bgColor = MaterialTheme.colorScheme.background
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            .background(bgColor)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter
     ) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = playlistDetails?.title ?: titleHint ?: "Playlist",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-            },
-            actions = {
-                if (playlistDetails != null) {
-                    IconButton(
-                        onClick = onRefreshPrepend,
-                        enabled = !isPullRefreshing,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch fresh tracks")
-                    }
-                }
-            },
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-            )
-        )
-
-        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            val responsive = remember(maxWidth, maxHeight) {
-                calculateResponsiveSpec(maxWidth, maxHeight)
-            }
-            val hPad = responsive.horizontalMargin
-            val heroArtSize = responsive.heroArtSize
-            val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val hPad = responsive.horizontalMargin
+        val heroArtSize = responsive.heroArtSize
+        val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
 
         val stateKey = when {
             isLoading && playlistDetails == null -> 0
@@ -110,7 +89,10 @@ fun PlaylistDetailScreen(
         AnimatedContent(
             targetState = stateKey,
             transitionSpec = { SdMotion.contentCrossfade() },
-            label = "playlist_detail_state"
+            label = "playlist_detail_state",
+            modifier = Modifier
+                .fillMaxSize()
+                .backdropBlurSource(headerBlurState, bgColor)
         ) { state ->
         when (state) {
             0 -> {
@@ -147,25 +129,37 @@ fun PlaylistDetailScreen(
                     }
                 }
 
-                PullToRefreshBox(
-                    isRefreshing = isPullRefreshing,
-                    onRefresh = onRefreshPrepend,
-                    modifier = Modifier
-                        .widthIn(max = responsive.contentMaxWidth)
-                        .fillMaxSize()
-                ) {
-                    val listState = rememberLazyListState()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = hPad,
-                            end = hPad,
-                            top = 8.dp,
-                            bottom = bottomPad
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                val pullRefreshState = rememberPullToRefreshState()
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    PullToRefreshBox(
+                        isRefreshing = isPullRefreshing,
+                        onRefresh = onRefreshPrepend,
+                        state = pullRefreshState,
+                        indicator = {
+                            PullToRefreshDefaults.Indicator(
+                                state = pullRefreshState,
+                                isRefreshing = isPullRefreshing,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = effectiveHeaderTopPad + 4.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .widthIn(max = responsive.contentMaxWidth)
+                            .fillMaxSize()
                     ) {
+                        val listState = rememberLazyListState()
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = hPad,
+                                end = hPad,
+                                top = effectiveHeaderTopPad + 8.dp,
+                                bottom = bottomPad
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                         item(key = "playlist_header", contentType = "playlist_header") {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
@@ -364,10 +358,54 @@ fun PlaylistDetailScreen(
                         }
                     }
                 }
+                }
             }
             else -> Unit
         }
         }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = headerBlurState,
+            fallbackBackgroundColor = bgColor,
+            blurRadius = 24.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("playlist_detail_back_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = playlistDetails?.title ?: titleHint ?: "Playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (playlistDetails != null) {
+                    IconButton(
+                        onClick = onRefreshPrepend,
+                        enabled = !isPullRefreshing,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("playlist_detail_refresh_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch fresh tracks")
+                    }
+                }
+            }
         }
     }
 }

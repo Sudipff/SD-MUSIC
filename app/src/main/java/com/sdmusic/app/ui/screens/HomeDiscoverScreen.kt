@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +61,7 @@ import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -120,6 +122,9 @@ fun HomeDiscoverScreen(
             shelf.copy(items = shelf.items.filter { it.videoId == null || it.videoId !in dislikedIds })
         }.filter { it.items.isNotEmpty() }
     }
+    val spotlightTrackList = remember(filteredSections, filteredSongMixes) {
+        filteredSections.getOrNull(0)?.items?.take(8) ?: filteredSongMixes.drop(8).take(8)
+    }
 
     val effectiveMetadata = activeTrackMetadata ?: uiState.spotlightMetadata
     val effectiveMetadataLoading = if (activeTrackMetadata != null) {
@@ -135,11 +140,16 @@ fun HomeDiscoverScreen(
         }
     }
 
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 62.dp)
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(screenBackgroundColor)
-            .statusBarsPadding()
     ) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
@@ -157,7 +167,7 @@ fun HomeDiscoverScreen(
                     isRefreshing = uiState.isPullRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 66.dp)
+                        .padding(top = effectiveHeaderTopPad + 4.dp)
                 )
             },
             modifier = Modifier
@@ -186,7 +196,7 @@ fun HomeDiscoverScreen(
                         .fillMaxSize()
                         .testTag("home_discover_lazy_column"),
                     contentPadding = PaddingValues(
-                        top = 72.dp,
+                        top = effectiveHeaderTopPad + 6.dp,
                         bottom = feedBottomPad
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
@@ -576,6 +586,65 @@ fun HomeDiscoverScreen(
                     }
                 }
 
+                // 5.5 Spotlight curated track list & See More button (right above Featured Spotlight)
+                if (spotlightTrackList.isNotEmpty()) {
+                    item(key = "home_spotlight_track_list_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Spotlight curated tracks",
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    }
+                    item(key = "home_spotlight_track_list") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            spotlightTrackList.forEach { item ->
+                                HomeSongMixRow(
+                                    item = item,
+                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                    hPad = hPad,
+                                    onClick = { onItemClick(item, spotlightTrackList) },
+                                    onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                )
+                            }
+                        }
+                    }
+                    item(key = "home_spotlight_see_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoadMore,
+                                enabled = !uiState.recLoadingMore,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                modifier = Modifier.testTag("home_spotlight_see_more_button")
+                            ) {
+                                if (uiState.recLoadingMore) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading more...")
+                                } else {
+                                    Text("See More", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 6. Featured Spotlight Hero Card
                 val spotlight = uiState.discoverSpotlight
                 if (spotlight != null) {
@@ -633,51 +702,44 @@ fun HomeDiscoverScreen(
             }
         }
 
-        // Smooth gradient fade overlay so scrolling content melts into the floating header
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(112.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to screenBackgroundColor.copy(alpha = 0.96f),
-                        0.46f to screenBackgroundColor.copy(alpha = 0.78f),
-                        0.76f to screenBackgroundColor.copy(alpha = 0.34f),
-                        1.00f to Color.Transparent
-                    )
-                )
-                .testTag("home_header_gradient_overlay")
-        )
-
-        // FLOATING LIQUID GLASS TOP HEADER (exact match to Screenshots 2, 4, 6!)
-        HomeFloatingLiquidHeader(
-            authUser = authUser,
-            selectedMood = uiState.selectedMood,
-            moodRailExpanded = moodRailExpanded,
-            isDark = isDark,
+        // Full-width refractive Liquid Glass Top Header blurring scrolling cards underneath
+        LiquidGlassTopHeaderBar(
             backdropBlurState = headerBackdropBlurState,
-            onToggleMoodRail = {
-                moodRailExpanded = !moodRailExpanded
-                if (!moodRailExpanded && uiState.selectedMood != "all") {
-                    onSelectMood("all")
-                }
-            },
-            onSelectAll = {
-                moodRailExpanded = false
-                onSelectMood("all")
-            },
-            onSelectMood = { moodId ->
-                onSelectMood(moodId)
-            },
-            onOpenAccount = onOpenAccount,
-            onCreatePlaylist = onCreatePlaylist,
-            onOpenSettings = onOpenSettings,
+            fallbackBackgroundColor = screenBackgroundColor,
+            blurRadius = 15.dp,
+            onHeightChanged = { headerHeightPx = it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        )
+                .testTag("home_header_gradient_overlay")
+        ) {
+            HomeFloatingLiquidHeader(
+                authUser = authUser,
+                selectedMood = uiState.selectedMood,
+                moodRailExpanded = moodRailExpanded,
+                isDark = isDark,
+                onToggleMoodRail = {
+                    moodRailExpanded = !moodRailExpanded
+                    if (!moodRailExpanded && uiState.selectedMood != "all") {
+                        onSelectMood("all")
+                    }
+                },
+                onSelectAll = {
+                    moodRailExpanded = false
+                    onSelectMood("all")
+                },
+                onSelectMood = { moodId ->
+                    onSelectMood(moodId)
+                },
+                onOpenAccount = onOpenAccount,
+                onCreatePlaylist = onCreatePlaylist,
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.contentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad, vertical = 9.dp)
+            )
+        }
     }
 }
 
@@ -687,7 +749,6 @@ private fun HomeFloatingLiquidHeader(
     selectedMood: String,
     moodRailExpanded: Boolean,
     isDark: Boolean,
-    backdropBlurState: BackdropBlurState,
     onToggleMoodRail: () -> Unit,
     onSelectAll: () -> Unit,
     onSelectMood: (String) -> Unit,
@@ -774,10 +835,9 @@ private fun HomeFloatingLiquidHeader(
                 .testTag("home_pill_all"),
             shape = CircleShape,
             shadowElevation = if (allSelected) 6.dp else 10.dp,
-            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.30f else 0.56f,
+            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.18f else 0.34f,
             specularStrength = if (allSelected) 0.3f else 1.55f,
-            backdropBlurState = if (allSelected) null else backdropBlurState,
-            blurRadius = 30.dp
+            backdropBlurState = null
         ) {
             Box(
                 modifier = Modifier
@@ -826,10 +886,9 @@ private fun HomeFloatingLiquidHeader(
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
                         shadowElevation = 10.dp,
-                        frostedAlpha = if (isDark) 0.30f else 0.56f,
+                        frostedAlpha = if (isDark) 0.18f else 0.34f,
                         specularStrength = 1.55f,
-                        backdropBlurState = backdropBlurState,
-                        blurRadius = 30.dp
+                        backdropBlurState = null
                     ) {
                         Box(
                             modifier = Modifier
@@ -856,10 +915,9 @@ private fun HomeFloatingLiquidHeader(
                             .testTag("home_right_actions_pill"),
                         shape = CircleShape,
                         shadowElevation = 12.dp,
-                        frostedAlpha = if (isDark) 0.30f else 0.58f,
+                        frostedAlpha = if (isDark) 0.18f else 0.36f,
                         specularStrength = 1.65f,
-                        backdropBlurState = backdropBlurState,
-                        blurRadius = 32.dp
+                        backdropBlurState = null
                     ) {
                         Row(
                             modifier = Modifier
@@ -905,10 +963,9 @@ private fun HomeFloatingLiquidHeader(
                         .testTag("home_expanded_mood_rail"),
                     shape = CircleShape,
                     shadowElevation = 12.dp,
-                    frostedAlpha = if (isDark) 0.30f else 0.58f,
+                    frostedAlpha = if (isDark) 0.18f else 0.36f,
                     specularStrength = 1.6f,
-                    backdropBlurState = backdropBlurState,
-                    blurRadius = 32.dp
+                    backdropBlurState = null
                 ) {
                     LazyRow(
                         state = moodListState,

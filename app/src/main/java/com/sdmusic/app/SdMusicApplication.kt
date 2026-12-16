@@ -8,6 +8,7 @@ import coil.memory.MemoryCache
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
+import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.network.MusicApiClient
@@ -37,6 +38,10 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     val firestoreLikedTracksRepository: FirestoreLikedTracksRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         FirestoreLikedTracksRepository(this)
+    }
+
+    val firestoreUserDataRepository: FirestoreUserDataRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirestoreUserDataRepository(this)
     }
 
     val preferencesRepository: MusicPreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

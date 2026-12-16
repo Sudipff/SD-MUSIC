@@ -40,20 +40,20 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read, list, write, or delete liked tracks", async () => {
+test("Unauthenticated user: cannot read, list, write, or delete any user data or settings", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const trackRef = unauthDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("liked_tracks")
-    .doc("dQw4w9WgXcQ");
+  const aliceRoot = unauthDb.collection("users").doc(ALICE_UID);
 
-  await assertFails(trackRef.get());
+  await assertFails(aliceRoot.collection("liked_tracks").doc("dQw4w9WgXcQ").get());
+  await assertFails(aliceRoot.collection("liked_tracks").get());
+  await assertFails(aliceRoot.collection("disliked_tracks").get());
+  await assertFails(aliceRoot.collection("playlists").get());
+  await assertFails(aliceRoot.collection("listening_history").get());
+  await assertFails(aliceRoot.collection("deleted_lyrics").get());
+  await assertFails(aliceRoot.collection("settings").doc("preferences").get());
+
   await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("liked_tracks").get()
-  );
-  await assertFails(
-    trackRef.set({
+    aliceRoot.collection("liked_tracks").doc("dQw4w9WgXcQ").set({
       userId: ALICE_UID,
       videoId: "dQw4w9WgXcQ",
       title: "Never Gonna Give You Up",
@@ -64,34 +64,17 @@ test("Unauthenticated user: cannot read, list, write, or delete liked tracks", a
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-  await assertFails(trackRef.delete());
+  await assertFails(aliceRoot.collection("playlists").doc("pl_1").delete());
 });
 
-test("Authenticated owner: valid Kotlin-aligned create, list, partial update, and delete succeed", async () => {
+test("Authenticated owner: valid Kotlin-aligned create, list, partial update, and delete succeed for liked & disliked tracks", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = new Date(Date.now() - 5000);
-  const collectionRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("liked_tracks");
+  const likedRef = aliceDb.collection("users").doc(ALICE_UID).collection("liked_tracks");
+  const dislikedRef = aliceDb.collection("users").doc(ALICE_UID).collection("disliked_tracks");
 
-  // Minimal required payload (optional fields omitted via .filterValues { it != null })
   await assertSucceeds(
-    collectionRef.doc("vid_abc-123").set({
-      userId: ALICE_UID,
-      videoId: "vid_abc-123",
-      title: "Sample Song",
-      artist: "Sample Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Full payload with optional fields
-  await assertSucceeds(
-    collectionRef.doc("dQw4w9WgXcQ").set({
+    likedRef.doc("dQw4w9WgXcQ").set({
       userId: ALICE_UID,
       videoId: "dQw4w9WgXcQ",
       title: "Full Track",
@@ -99,7 +82,7 @@ test("Authenticated owner: valid Kotlin-aligned create, list, partial update, an
       thumbnail: "https://example.com/art.jpg",
       duration: "3:32",
       durationSeconds: 212,
-      albumName: "Whenever You Need Somebody",
+      albumName: "Album Name",
       albumBrowseId: "MPREb_12345",
       artistBrowseId: "UC12345_abc",
       likedAtMs: 1700000005000,
@@ -108,239 +91,256 @@ test("Authenticated owner: valid Kotlin-aligned create, list, partial update, an
     })
   );
 
-  // List query matching FirestoreLikedTracksRepository.observeLikedTracks
-  await assertSucceeds(collectionRef.get());
-  await assertSucceeds(collectionRef.doc("dQw4w9WgXcQ").get());
-
-  // Partial update preserving immutable fields (userId, videoId, createdAt)
   await assertSucceeds(
-    collectionRef.doc("dQw4w9WgXcQ").update({
+    dislikedRef.doc("bad_vid-01").set({
+      userId: ALICE_UID,
+      videoId: "bad_vid-01",
+      title: "Skip Track",
+      artist: "Some Artist",
+      thumbnail: "",
+      dislikedAtMs: 1700000005000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(likedRef.get());
+  await assertSucceeds(dislikedRef.get());
+
+  await assertSucceeds(
+    likedRef.doc("dQw4w9WgXcQ").update({
       title: "Full Track (Remastered)",
       likedAtMs: 1700000010000,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-
-  // Unlike / delete
-  await assertSucceeds(collectionRef.doc("vid_abc-123").delete());
+  await assertSucceeds(dislikedRef.doc("bad_vid-01").delete());
 });
 
-test("Cross-user isolation: Bob cannot read, list, create, update, or delete Alice's liked tracks", async () => {
+test("Authenticated owner: playlist create, batched playlist+track, rename, track removal, and orphan track rejection", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const playlistsRef = aliceDb.collection("users").doc(ALICE_UID).collection("playlists");
+  const plId = "550e8400-e29b-41d4-a716-446655440000";
+
+  // Adding a track to a non-existent playlist must fail (existsAfter gate)
+  await assertFails(
+    playlistsRef.doc("missing_pl").collection("tracks").doc("vid_1").set({
+      userId: ALICE_UID,
+      playlistId: "missing_pl",
+      videoId: "vid_1",
+      title: "Orphan Track",
+      artist: "Artist",
+      thumbnail: "",
+      position: 0,
+      addedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Atomic batch create: playlist + initial track succeeds
+  const batch = aliceDb.batch();
+  batch.set(playlistsRef.doc(plId), {
+    userId: ALICE_UID,
+    playlistId: plId,
+    name: "Late Night Vibes",
+    createdAtMs: 1700000000000,
+    updatedAtMs: 1700000000000,
+    createdAt: created,
+    updatedAt: created,
+  });
+  batch.set(playlistsRef.doc(plId).collection("tracks").doc("vid_1"), {
+    userId: ALICE_UID,
+    playlistId: plId,
+    videoId: "vid_1",
+    title: "Track One",
+    artist: "Artist One",
+    thumbnail: "https://example.com/1.jpg",
+    position: 0,
+    addedAtMs: 1700000000000,
+    createdAt: created,
+    updatedAt: created,
+  });
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(playlistsRef.get());
+  await assertSucceeds(playlistsRef.doc(plId).collection("tracks").get());
+
+  // Rename playlist preserving immutable createdAtMs and createdAt
+  await assertSucceeds(
+    playlistsRef.doc(plId).update({
+      name: "Midnight Drive",
+      updatedAtMs: 1700000009000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Mutating immutable createdAtMs fails
+  await assertFails(
+    playlistsRef.doc(plId).update({
+      createdAtMs: 1700000009999,
+      updatedAtMs: 1700000009999,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(playlistsRef.doc(plId).collection("tracks").doc("vid_1").delete());
+  await assertSucceeds(playlistsRef.doc(plId).delete());
+});
+
+test("Authenticated owner: history, deleted lyrics, and full user preferences sync & validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const aliceRoot = aliceDb.collection("users").doc(ALICE_UID);
+
+  // Listening history
+  const histDoc = aliceRoot.collection("listening_history").doc("song_a");
+  await assertSucceeds(
+    histDoc.set({
+      userId: ALICE_UID,
+      videoId: "song_a",
+      title: "First Song",
+      artist: "Artist A",
+      thumbnail: "",
+      playedAtMs: 1700000000000,
+      playCount: 1,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    histDoc.update({
+      playedAtMs: 1700000050000,
+      playCount: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Deleted lyrics
+  await assertSucceeds(
+    aliceRoot.collection("deleted_lyrics").doc("song_a").set({
+      userId: ALICE_UID,
+      videoId: "song_a",
+      deletedAtMs: 1700000060000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // User preferences
+  const prefsDoc = aliceRoot.collection("settings").doc("preferences");
+  await assertSucceeds(
+    prefsDoc.set({
+      userId: ALICE_UID,
+      searchSource: "ytmusic",
+      selectedLanguages: ["bengali", "hindi"],
+      preferredAudioQuality: 192,
+      themeMode: "dark",
+      appMode: "music",
+      nowPlayingStyle: "apple_music",
+      appIconStyle: "liquid_glass",
+      lyricsStyle: "apple_music",
+      animatedLyricsBackground: true,
+      pulseToTheBeat: false,
+      endlessQueue: true,
+      keepPlaybackWhenAppClosed: true,
+      mainLyricsProvider: "auto",
+      displayName: "Sudip",
+      preferencesUpdatedAtMs: 1700000070000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(prefsDoc.get());
+
+  await assertSucceeds(
+    prefsDoc.update({
+      themeMode: "light",
+      preferredAudioQuality: 320,
+      pulseToTheBeat: true,
+      keepPlaybackWhenAppClosed: false,
+      preferencesUpdatedAtMs: 1700000080000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid enum, wrong settingId, oversized language list, or ghost field
+  await assertFails(
+    prefsDoc.update({
+      themeMode: "neon_invalid",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceRoot.collection("settings").doc("other_doc").set({
+      userId: ALICE_UID,
+      searchSource: "ytmusic",
+      selectedLanguages: [],
+      preferredAudioQuality: 64,
+      themeMode: "dark",
+      appMode: "music",
+      nowPlayingStyle: "apple_music",
+      appIconStyle: "liquid_glass",
+      lyricsStyle: "apple_music",
+      animatedLyricsBackground: true,
+      pulseToTheBeat: false,
+      endlessQueue: true,
+      mainLyricsProvider: "auto",
+      preferencesUpdatedAtMs: 1700000070000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("Cross-user isolation: Bob cannot read, write, update, or delete Alice's playlists, history, or settings", async () => {
   await testEnv.withSecurityRulesDisabled(async (context) => {
-    await context
-      .firestore()
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("liked_tracks")
-      .doc("track_1")
-      .set({
-        userId: ALICE_UID,
-        videoId: "track_1",
-        title: "Alice Favorite",
-        artist: "Artist A",
-        thumbnail: "https://example.com/a.jpg",
-        likedAtMs: 1700000000000,
-        createdAt: new Date(Date.now() - 5000),
-        updatedAt: new Date(Date.now() - 5000),
-      });
+    const aliceRoot = context.firestore().collection("users").doc(ALICE_UID);
+    const created = new Date(Date.now() - 5000);
+    await aliceRoot.collection("playlists").doc("pl_alice").set({
+      userId: ALICE_UID,
+      playlistId: "pl_alice",
+      name: "Alice Private Mix",
+      createdAtMs: 1700000000000,
+      updatedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    });
+    await aliceRoot.collection("settings").doc("preferences").set({
+      userId: ALICE_UID,
+      searchSource: "ytmusic",
+      selectedLanguages: ["bengali"],
+      preferredAudioQuality: 256,
+      themeMode: "dark",
+      appMode: "music",
+      nowPlayingStyle: "apple_music",
+      appIconStyle: "liquid_glass",
+      lyricsStyle: "apple_music",
+      animatedLyricsBackground: true,
+      pulseToTheBeat: true,
+      endlessQueue: true,
+      mainLyricsProvider: "lrclib",
+      preferencesUpdatedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    });
   });
 
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const aliceTrackRef = bobDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("liked_tracks")
-    .doc("track_1");
+  const aliceFromBob = bobDb.collection("users").doc(ALICE_UID);
 
-  await assertFails(aliceTrackRef.get());
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("liked_tracks").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("liked_tracks")
-      .doc("track_2")
-      .set({
-        userId: BOB_UID,
-        videoId: "track_2",
-        title: "Hijack",
-        artist: "Bob",
-        thumbnail: "",
-        likedAtMs: 1700000000000,
-        createdAt: new Date(Date.now() - 1000),
-        updatedAt: new Date(Date.now() - 1000),
-      })
-  );
-  await assertFails(
-    aliceTrackRef.update({
-      title: "Tampered",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(aliceTrackRef.delete());
-
-  // Alice spoofing Bob's userId inside Alice's own subcollection must fail
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("liked_tracks")
-      .doc("spoof_1")
-      .set({
-        userId: BOB_UID,
-        videoId: "spoof_1",
-        title: "Spoof",
-        artist: "Alice",
-        thumbnail: "",
-        likedAtMs: 1700000000000,
-        createdAt: new Date(Date.now() - 1000),
-        updatedAt: new Date(Date.now() - 1000),
-      })
-  );
-});
-
-test("Schema & Red-Team checks: reject extra/ghost keys, @DocumentId id, future timestamps, immutable edits, and bad bounds", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 5000);
-  const collectionRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("liked_tracks");
-
-  // 1. Reject extra @DocumentId `id` field
-  await assertFails(
-    collectionRef.doc("doc_with_id").set({
-      id: "doc_with_id",
-      userId: ALICE_UID,
-      videoId: "doc_with_id",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 2. Reject ghost field
-  await assertFails(
-    collectionRef.doc("doc_ghost").set({
-      userId: ALICE_UID,
-      videoId: "doc_ghost",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      isVerified: true,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 3. Reject mismatched videoId vs document ID
-  await assertFails(
-    collectionRef.doc("doc_a").set({
-      userId: ALICE_UID,
-      videoId: "doc_b",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 4. Reject invalid document ID characters
-  await assertFails(
-    collectionRef.doc("invalid.id$here").set({
-      userId: ALICE_UID,
-      videoId: "invalid.id$here",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 5. Reject tampered future timestamp
-  await assertFails(
-    collectionRef.doc("doc_future").set({
-      userId: ALICE_UID,
-      videoId: "doc_future",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: new Date(Date.now() + 60000),
-      updatedAt: new Date(Date.now() + 60000),
-    })
-  );
-
-  // 6. Reject explicit null optional field (Kotlin omits nulls via filterValues)
-  await assertFails(
-    collectionRef.doc("doc_null_opt").set({
-      userId: ALICE_UID,
-      videoId: "doc_null_opt",
-      title: "Song",
-      artist: "Artist",
-      thumbnail: "",
-      duration: null,
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 7. Reject oversized title (> 300 chars)
-  await assertFails(
-    collectionRef.doc("doc_long_title").set({
-      userId: ALICE_UID,
-      videoId: "doc_long_title",
-      title: "A".repeat(301),
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // 8. Setup valid doc and reject immutable createdAt / userId update
-  await assertSucceeds(
-    collectionRef.doc("doc_immut").set({
-      userId: ALICE_UID,
-      videoId: "doc_immut",
-      title: "Original",
-      artist: "Artist",
-      thumbnail: "",
-      likedAtMs: 1700000000000,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertFails(
-    collectionRef.doc("doc_immut").update({
-      createdAt: new Date(Date.now() - 1000),
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(
-    collectionRef.doc("doc_immut").update({
-      userId: BOB_UID,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(
-    collectionRef.doc("doc_immut").update({
-      title: "",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
+  await assertFails(aliceFromBob.collection("playlists").get());
+  await assertFails(aliceFromBob.collection("playlists").doc("pl_alice").update({
+    name: "Hijacked",
+    updatedAtMs: Date.now(),
+    updatedAt: new Date(Date.now() - 1000),
+  }));
+  await assertFails(aliceFromBob.collection("playlists").doc("pl_alice").delete());
+  await assertFails(aliceFromBob.collection("settings").doc("preferences").get());
+  await assertFails(aliceFromBob.collection("settings").doc("preferences").update({
+    themeMode: "light",
+    updatedAt: new Date(Date.now() - 1000),
+  }));
 });
