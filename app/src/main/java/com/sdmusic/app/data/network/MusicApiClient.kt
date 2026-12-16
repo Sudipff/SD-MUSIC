@@ -2079,27 +2079,36 @@ class MusicApiClient(
     private fun extractStreamsFromPlayerJson(data: JSONObject): List<MusicAudioStreamOption> {
         val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
         val adaptive = jsonArrayToObjectList(streamingData.optJSONArray("adaptiveFormats"))
-        val audioFormats = adaptive
+        val mediaFormats = adaptive
             .filter { f ->
                 val url = f.optString("url", "")
                 val mime = f.optString("mimeType", "")
-                url.isNotEmpty() && mime.startsWith("audio/") && isSafeMediaUrl(url)
+                url.isNotEmpty() && (mime.startsWith("audio/") || mime.startsWith("video/")) && isSafeMediaUrl(url)
             }
             .sortedByDescending { it.optInt("bitrate", 0) }
 
-        if (audioFormats.isNotEmpty()) {
-            return audioFormats.take(5).map { f ->
+        if (mediaFormats.isNotEmpty()) {
+            return mediaFormats.take(6).map { f ->
                 val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
                 val mime = f.optString("mimeType", "audio/mp4").substringBefore(";").ifEmpty { "audio/mp4" }
+                val isVideo = mime.startsWith("video/", ignoreCase = true)
                 MusicAudioStreamOption(
                     url = f.optString("url"),
                     mimeType = mime,
                     bitrate = bps,
-                    audioQuality = when {
-                        bps >= 250_000 -> "High (256k)"
-                        bps >= 150_000 -> "Standard (160k)"
-                        bps >= 90_000 -> "Economy (96k)"
-                        else -> "Saver (64k)"
+                    audioQuality = if (isVideo) {
+                        when {
+                            bps >= 1_000_000 -> "1080p HD"
+                            bps >= 500_000 -> "720p HD"
+                            else -> "480p Video"
+                        }
+                    } else {
+                        when {
+                            bps >= 250_000 -> "High (256k)"
+                            bps >= 150_000 -> "Standard (160k)"
+                            bps >= 90_000 -> "Economy (96k)"
+                            else -> "Saver (64k)"
+                        }
                     },
                     source = StreamSourceType.YOUTUBE,
                     isFullTrack = true,
@@ -2118,20 +2127,51 @@ class MusicApiClient(
             }
             .sortedByDescending { it.optInt("bitrate", 0) }
 
-        return muxedFormats.take(3).map { f ->
-            val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
-            val mime = f.optString("mimeType", "video/mp4").substringBefore(";").ifEmpty { "video/mp4" }
-            MusicAudioStreamOption(
-                url = f.optString("url"),
-                mimeType = mime,
-                bitrate = bps,
-                audioQuality = "Standard (AAC)",
-                source = StreamSourceType.YOUTUBE,
-                isFullTrack = true,
-                itag = f.optInt("itag", -1).takeIf { it > 0 },
-                contentLength = f.optString("contentLength", "").toLongOrNull()
+        if (muxedFormats.isNotEmpty()) {
+            return muxedFormats.take(3).map { f ->
+                val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
+                val mime = f.optString("mimeType", "video/mp4").substringBefore(";").ifEmpty { "video/mp4" }
+                MusicAudioStreamOption(
+                    url = f.optString("url"),
+                    mimeType = mime,
+                    bitrate = bps,
+                    audioQuality = "Standard (AAC)",
+                    source = StreamSourceType.YOUTUBE,
+                    isFullTrack = true,
+                    itag = f.optInt("itag", -1).takeIf { it > 0 },
+                    contentLength = f.optString("contentLength", "").toLongOrNull()
+                )
+            }
+        }
+
+        val manifestFallbacks = mutableListOf<MusicAudioStreamOption>()
+        val hlsUrl = streamingData.optString("hlsManifestUrl", "").trim()
+        if (hlsUrl.isNotEmpty() && isSafeMediaUrl(hlsUrl)) {
+            manifestFallbacks.add(
+                MusicAudioStreamOption(
+                    url = hlsUrl,
+                    mimeType = "application/x-mpegURL",
+                    bitrate = 128_000,
+                    audioQuality = "Adaptive (HLS)",
+                    source = StreamSourceType.YOUTUBE,
+                    isFullTrack = true
+                )
             )
         }
+        val dashUrl = streamingData.optString("dashManifestUrl", "").trim()
+        if (dashUrl.isNotEmpty() && isSafeMediaUrl(dashUrl)) {
+            manifestFallbacks.add(
+                MusicAudioStreamOption(
+                    url = dashUrl,
+                    mimeType = "application/dash+xml",
+                    bitrate = 128_000,
+                    audioQuality = "Adaptive (DASH)",
+                    source = StreamSourceType.YOUTUBE,
+                    isFullTrack = true
+                )
+            )
+        }
+        return manifestFallbacks
     }
 
     private suspend fun resolveDirectYouTubeStreams(

@@ -252,8 +252,10 @@ class OfflineDownloadManager(
                 isHttp &&
                     !mime.contains("mpegurl") &&
                     !mime.contains("dash+xml") &&
+                    !mime.contains("ms-sstr+xml") &&
                     !url.contains(".m3u8", ignoreCase = true) &&
-                    !url.contains(".mpd", ignoreCase = true)
+                    !url.contains(".mpd", ignoreCase = true) &&
+                    !url.contains(".ism", ignoreCase = true)
             }
             .distinctBy { it.url }
             .sortedWith(
@@ -512,12 +514,17 @@ class OfflineDownloadManager(
 
     private fun inferAudioExtension(mimeType: String, url: String): String {
         val m = mimeType.lowercase()
-        val lowerUrl = url.lowercase()
+        val lowerUrl = url.substringBefore('#').substringBefore('?').lowercase()
         return when {
-            m.contains("webm") || m.contains("opus") || lowerUrl.contains(".webm") -> "webm"
-            m.contains("mpeg") || m.contains("mp3") || lowerUrl.contains(".mp3") -> "mp3"
-            m.contains("ogg") || lowerUrl.contains(".ogg") -> "ogg"
-            m.contains("aac") && !m.contains("mp4") -> "aac"
+            m.contains("flac") || lowerUrl.endsWith(".flac") -> "flac"
+            m.contains("wav") || m.contains("wave") || lowerUrl.endsWith(".wav") -> "wav"
+            m.contains("matroska") || lowerUrl.endsWith(".mka") || lowerUrl.endsWith(".mkv") -> "mka"
+            m.contains("opus") && !m.contains("webm") -> "opus"
+            m.contains("webm") || m.contains("opus") || lowerUrl.endsWith(".webm") -> "webm"
+            m.contains("mpeg") || m.contains("mp3") || lowerUrl.endsWith(".mp3") -> "mp3"
+            m.contains("ogg") || m.contains("vorbis") || lowerUrl.endsWith(".ogg") || lowerUrl.endsWith(".oga") -> "ogg"
+            m.contains("amr") || lowerUrl.endsWith(".amr") -> "amr"
+            (m.contains("aac") && !m.contains("mp4")) || lowerUrl.endsWith(".aac") -> "aac"
             else -> "m4a"
         }
     }

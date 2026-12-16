@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -90,8 +91,16 @@ data class MusicPlayerUiState(
     val lyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val sampleRateHz: Int = 48000,
     val audioSessionId: Int = 0,
-    val isPlayingOffline: Boolean = false
-)
+    val isPlayingOffline: Boolean = false,
+    val videoPlaybackError: Boolean = false
+) {
+    val isMediaTypeVideo: Boolean
+        get() {
+            if (videoPlaybackError) return false
+            val stream = streamData?.streams?.getOrNull(selectedStreamIdx) ?: return false
+            return stream.mimeType.startsWith("video/", ignoreCase = true)
+        }
+}
 
 /**
  * Coordinates Media3 MediaController playback, full-track stream resolution,
@@ -249,6 +258,12 @@ class MusicPlayerController(
             bufferingWatchdogJob?.cancel()
             val activeTrack = _state.value.activeTrack
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+
+            if (_state.value.isMediaTypeVideo) {
+                Log.w("SdMusicVideo", "Video playback/codec error encountered; gracefully falling back to artwork/audio", error)
+                _state.update { it.copy(videoPlaybackError = true, isBuffering = false, isPlaying = false) }
+                return
+            }
             val httpCode = ErrorMapper.findHttpStatusCode(error)
             val currentStreamData = _state.value.streamData
             val streams = currentStreamData?.streams.orEmpty()
@@ -819,7 +834,7 @@ class MusicPlayerController(
                         streams = listOf(
                             MusicAudioStreamOption(
                                 url = localUri,
-                                mimeType = "audio/mp4",
+                                mimeType = inferAudioMimeTypeFromPath(localOfflineFile.name),
                                 bitrate = 160_000,
                                 audioQuality = "Offline",
                                 source = StreamSourceType.YOUTUBE,
@@ -1182,11 +1197,10 @@ class MusicPlayerController(
             .setUri(option.url)
             .setMediaMetadata(metadata)
 
-        // Only specify adaptive manifest MIME types; let DefaultExtractorsFactory sniff progressive audio bytes
-        if (option.mimeType.equals("application/x-mpegURL", ignoreCase = true) ||
-            option.mimeType.equals("application/dash+xml", ignoreCase = true)
-        ) {
-            mediaItemBuilder.setMimeType(option.mimeType)
+        // Explicitly tag adaptive manifests (HLS, DASH, SmoothStreaming); leave progressive containers
+        // unset so DefaultExtractorsFactory sniffs MP3/M4A/AAC/OGG/Opus/FLAC/WAV/WebM/AMR/Matroska bytes
+        resolveAdaptiveManifestMimeType(option.mimeType, option.url)?.let { manifestMime ->
+            mediaItemBuilder.setMimeType(manifestMime)
         }
         val mediaItem = mediaItemBuilder.build()
 
@@ -1940,9 +1954,46 @@ class MusicPlayerController(
         scope.cancel()
     }
 
-    private companion object {
+    internal companion object {
         const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+
+        internal fun resolveAdaptiveManifestMimeType(mimeType: String, url: String): String? {
+            val cleanMime = mimeType.substringBefore(';').trim().lowercase()
+            val cleanPath = url.substringBefore('#').substringBefore('?').trim().lowercase()
+            return when {
+                cleanMime == "application/x-mpegurl" ||
+                    cleanMime == "application/vnd.apple.mpegurl" ||
+                    cleanMime == "audio/mpegurl" ||
+                    cleanMime == "audio/x-mpegurl" ||
+                    cleanPath.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                cleanMime == "application/dash+xml" ||
+                    cleanPath.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+                cleanMime == "application/vnd.ms-sstr+xml" ||
+                    cleanPath.endsWith(".ism") ||
+                    cleanPath.endsWith(".ism/manifest") ||
+                    cleanPath.endsWith(".isml") ||
+                    cleanPath.endsWith(".isml/manifest") -> MimeTypes.APPLICATION_SS
+                else -> null
+            }
+        }
+
+        internal fun inferAudioMimeTypeFromPath(path: String): String {
+            val ext = path.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()
+            return when (ext) {
+                "mp3", "mp2", "mp1" -> MimeTypes.AUDIO_MPEG
+                "m4a", "mp4", "fmp4", "m4b" -> MimeTypes.AUDIO_MP4
+                "webm" -> MimeTypes.AUDIO_WEBM
+                "opus" -> MimeTypes.AUDIO_OPUS
+                "ogg", "oga" -> MimeTypes.AUDIO_OGG
+                "flac" -> MimeTypes.AUDIO_FLAC
+                "wav" -> MimeTypes.AUDIO_WAV
+                "aac", "adts" -> "audio/aac"
+                "amr" -> MimeTypes.AUDIO_AMR
+                "mka", "mkv" -> MimeTypes.AUDIO_MATROSKA
+                else -> MimeTypes.AUDIO_MP4
+            }
+        }
     }
 }

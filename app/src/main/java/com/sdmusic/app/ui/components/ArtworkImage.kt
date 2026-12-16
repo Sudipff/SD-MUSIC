@@ -126,7 +126,7 @@ fun ArtworkImage(
                 .diskCacheKey(resolvedUrl)
                 .allowRgb565(false)
                 .precision(Precision.EXACT)
-                .scale(Scale.FILL)
+                .scale(Scale.FIT)
                 .crossfade(100)
                 .apply {
                     if (crispDecodePx > 0) size(crispDecodePx)
@@ -162,7 +162,7 @@ fun ArtworkImage(
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 filterQuality = FilterQuality.High,
                 onLoading = { isImageLoading = true },
                 onSuccess = { isImageLoading = false },
