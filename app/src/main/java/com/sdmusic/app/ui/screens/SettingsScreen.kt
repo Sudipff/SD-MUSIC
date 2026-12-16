@@ -1,5 +1,7 @@
 package com.sdmusic.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -562,14 +565,15 @@ fun SettingsScreen(
                     }
                 }
 
-                // LARGE ABOUT THE DEVELOPER CARD (preserving current theme)
+                // LARGE ABOUT THE DEVELOPER CARD (matching screenshot exactly on settings page)
                 if (showDevRow) {
                     item(key = "section_about_developer_card") {
-                        val devAvatarOuter = if (responsive.isNarrow) 104.dp else 116.dp
-                        val devAvatarInner = if (responsive.isNarrow) 96.dp else 108.dp
+                        val context = LocalContext.current
+                        val devAvatarOuter = if (responsive.isNarrow) 110.dp else 122.dp
+                        val devAvatarInner = if (responsive.isNarrow) 102.dp else 114.dp
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "ABOUT THE DEVELOPER",
@@ -580,7 +584,7 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(start = 6.dp)
                             )
                             Surface(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(24.dp),
                                 color = colors.cardBg,
                                 border = BorderStroke(
                                     width = 1.dp,
@@ -592,43 +596,26 @@ fun SettingsScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .clickable { showDeveloperDialog = true }
+                                    .clip(RoundedCornerShape(24.dp))
                                     .testTag("settings_developer_row")
                             ) {
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .drawBehind {
-                                            drawCircle(
-                                                brush = Brush.radialGradient(
-                                                    colors = listOf(
-                                                        colors.skyAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
-                                                        Color.Transparent
-                                                    ),
-                                                    center = Offset(size.width * 0.5f, 0f),
-                                                    radius = size.width * 0.72f
-                                                ),
-                                                radius = size.width * 0.72f,
-                                                center = Offset(size.width * 0.5f, 0f)
-                                            )
-                                        }
-                                        .padding(horizontal = if (responsive.isNarrow) 14.dp else 18.dp, vertical = 20.dp)
+                                        .padding(horizontal = if (responsive.isNarrow) 16.dp else 20.dp, vertical = 22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
                                     Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(devAvatarOuter)
                                                 .clip(CircleShape)
                                                 .background(colors.skyAccent.copy(alpha = if (colors.isDark) 0.14f else 0.12f))
-                                                .border(
-                                                    width = 2.dp,
-                                                    color = colors.skyAccent.copy(alpha = 0.65f),
-                                                    shape = CircleShape
-                                                ),
+                                                .border(2.dp, colors.skyAccent.copy(alpha = 0.65f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             ArtworkImage(
@@ -642,35 +629,215 @@ fun SettingsScreen(
                                             )
                                         }
 
-                                        Spacer(Modifier.height(14.dp))
+                                        Spacer(Modifier.height(6.dp))
 
                                         Text(
-                                            text = "Sudip Debnath",
-                                            style = MaterialTheme.typography.headlineSmall,
+                                            text = "Crafted by Sudip Debnath",
+                                            style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = colors.textPrimary,
                                             textAlign = TextAlign.Center
                                         )
 
-                                        Spacer(Modifier.height(3.dp))
-
                                         Text(
-                                            text = "Creator & Lead Developer · SD Music",
+                                            text = "SD Music v$appVersion",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.skyAccent,
+                                            color = colors.textSecondary,
                                             textAlign = TextAlign.Center
                                         )
+                                    }
 
-                                        Spacer(Modifier.height(10.dp))
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        // Instagram Row
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.searchBg,
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    runCatching {
+                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sudipdebnath416?avpt=MWUzbTA1ZW43a2w4Ng=="))
+                                                        context.startActivity(intent)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                colors = listOf(Color(0xFF833AB4), Color(0xFFFD1D1D), Color(0xFFFCB045))
+                                                            )
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CameraAlt,
+                                                        contentDescription = "Instagram",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Follow @sudipdebnath416 on Instagram",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "Instagram profile",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    contentDescription = "Open",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
 
-                                        Text(
-                                            text = "Designed and crafted with care for a smooth, high-fidelity music experience featuring smart discovery, offline playback, and cloud sync.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textSecondary,
-                                            textAlign = TextAlign.Center,
-                                            lineHeight = 19.sp
-                                        )
+                                        // Facebook Row
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.searchBg,
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    runCatching {
+                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1E1F95fzxM/"))
+                                                        context.startActivity(intent)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color(0xFF1877F2)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Public,
+                                                        contentDescription = "Facebook",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Connect on Facebook",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "Facebook profile",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    contentDescription = "Open",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        // Feedback / Email Row
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.searchBg,
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    runCatching {
+                                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                                            data = Uri.parse("mailto:sudipdebnathgff1@gmail.com")
+                                                            putExtra(Intent.EXTRA_SUBJECT, "SD Music Feedback & Support")
+                                                        }
+                                                        context.startActivity(intent)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(colors.skyAccent),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Email,
+                                                        contentDescription = "Email",
+                                                        tint = if (colors.isDark) Color(0xFF0A1622) else Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Feedback",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "sudipdebnathgff1@gmail.com",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = "Open",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -924,39 +1091,269 @@ fun SettingsScreen(
     }
 
     if (showDeveloperDialog) {
+        val context = LocalContext.current
         AlertDialog(
             onDismissRequest = { showDeveloperDialog = false },
-            title = { Text("SD Music", fontWeight = FontWeight.Bold) },
+            containerColor = colors.cardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "ABOUT THE DEVELOPER",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    ArtworkImage(
-                        url = DEVELOPER_LOGO_URL,
-                        contentDescription = "Sudip Debnath",
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape),
-                        shape = ArtworkShape.CIRCLE,
-                        decodeSizePx = 220
-                    )
-                    Text(
-                        text = "Built by Sudip Debnath",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Version $appVersion · Liquid Glass Music Experience with Offline Playback & Firebase Cloud Sync.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .border(2.dp, colors.skyAccent.copy(alpha = 0.65f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ArtworkImage(
+                                url = DEVELOPER_LOGO_URL,
+                                contentDescription = "Sudip Debnath",
+                                modifier = Modifier
+                                    .size(88.dp)
+                                    .clip(CircleShape),
+                                shape = ArtworkShape.CIRCLE,
+                                decodeSizePx = 300
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Crafted by Sudip Debnath",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "SD Music v$appVersion",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Instagram Row
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.searchBg,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sudipdebnath416?avpt=MWUzbTA1ZW43a2w4Ng=="))
+                                        context.startActivity(intent)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(Color(0xFF833AB4), Color(0xFFFD1D1D), Color(0xFFFCB045))
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CameraAlt,
+                                        contentDescription = "Instagram",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Follow @sudipdebnath416 on Instagram",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Instagram profile",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Facebook Row
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.searchBg,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1E1F95fzxM/"))
+                                        context.startActivity(intent)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF1877F2)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = "Facebook",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Connect on Facebook",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Facebook profile",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Feedback / Email Row
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.searchBg,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                            data = Uri.parse("mailto:sudipdebnathgff1@gmail.com")
+                                            putExtra(Intent.EXTRA_SUBJECT, "SD Music Feedback & Support")
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.skyAccent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Email,
+                                        contentDescription = "Email",
+                                        tint = if (colors.isDark) Color(0xFF0A1622) else Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Feedback",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "sudipdebnathgff1@gmail.com",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Open",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDeveloperDialog = false }) { Text("Close") }
+                TextButton(
+                    onClick = { showDeveloperDialog = false },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Close",
+                        fontWeight = FontWeight.Bold,
+                        color = colors.skyAccent
+                    )
+                }
             }
         )
     }

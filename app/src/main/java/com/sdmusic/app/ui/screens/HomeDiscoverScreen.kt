@@ -86,6 +86,7 @@ fun HomeDiscoverScreen(
     onRefreshPrepend: () -> Unit,
     onRetryDiscovery: () -> Unit,
     onLoadMore: () -> Unit,
+    onLoadMoreSpotlight: () -> Unit,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onPlayAllMixes: () -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
@@ -113,17 +114,26 @@ fun HomeDiscoverScreen(
         }
     }
 
-    val dislikedIds = libraryState.dislikedIds
-    val filteredSongMixes = remember(uiState.songMixes, dislikedIds) {
-        uiState.songMixes.filter { it.videoId == null || it.videoId !in dislikedIds }
+    val hiddenFailedIds = remember(uiState.failedVideoIds, libraryState.offlineIds) {
+        uiState.failedVideoIds - libraryState.offlineIds
     }
-    val filteredSections = remember(uiState.homeSections, dislikedIds) {
+    val excludedIds = remember(libraryState.dislikedIds, hiddenFailedIds) {
+        libraryState.dislikedIds + hiddenFailedIds
+    }
+    val filteredSongMixes = remember(uiState.songMixes, excludedIds) {
+        uiState.songMixes.filter { it.videoId == null || it.videoId !in excludedIds }
+    }
+    val filteredSections = remember(uiState.homeSections, excludedIds) {
         uiState.homeSections.map { shelf ->
-            shelf.copy(items = shelf.items.filter { it.videoId == null || it.videoId !in dislikedIds })
+            shelf.copy(items = shelf.items.filter { it.videoId == null || it.videoId !in excludedIds })
         }.filter { it.items.isNotEmpty() }
     }
-    val spotlightTrackList = remember(filteredSections, filteredSongMixes) {
-        filteredSections.getOrNull(0)?.items?.take(8) ?: filteredSongMixes.drop(8).take(8)
+    val spotlightTrackList = remember(uiState.spotlightTracks, filteredSections, filteredSongMixes, excludedIds) {
+        if (uiState.spotlightTracks.isNotEmpty()) {
+            uiState.spotlightTracks.filter { it.videoId == null || it.videoId !in excludedIds }
+        } else {
+            filteredSections.getOrNull(0)?.items?.take(8) ?: filteredSongMixes.drop(8).take(8)
+        }
     }
 
     val effectiveMetadata = activeTrackMetadata ?: uiState.spotlightMetadata
@@ -373,7 +383,9 @@ fun HomeDiscoverScreen(
                 }
 
                 // 2. SPOTLIGHT TRACK / NOW PLAYING Metadata Card (under Song mixes)
-                if (effectiveMetadata != null || effectiveMetadataLoading) {
+                val showTrackMetadataCard = effectiveMetadata != null &&
+                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
+                if (showTrackMetadataCard || effectiveMetadataLoading) {
                     item(key = "home_spotlight_track_card") {
                         Box(modifier = Modifier.padding(horizontal = hPad)) {
                             TrackMetadataCard(
@@ -387,7 +399,8 @@ fun HomeDiscoverScreen(
                                 onQueueTrack = onAddToQueue,
                                 onOpenArtist = onOpenArtist,
                                 onOpenAlbum = onOpenAlbum,
-                                glassStyle = false
+                                glassStyle = false,
+                                excludedVideoIds = excludedIds
                             )
                         }
                     }
@@ -525,8 +538,8 @@ fun HomeDiscoverScreen(
 
                 // Additional loaded recommendation batches
                 items(uiState.recBatches, key = { "batch_${it.page}" }) { batch ->
-                    val batchItems = remember(batch.items, dislikedIds) {
-                        batch.items.filter { it.videoId == null || it.videoId !in dislikedIds }
+                    val batchItems = remember(batch.items, excludedIds) {
+                        batch.items.filter { it.videoId == null || it.videoId !in excludedIds }
                     }
                     if (batchItems.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -619,26 +632,38 @@ fun HomeDiscoverScreen(
                             }
                         }
                     }
-                    item(key = "home_spotlight_see_more") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OutlinedButton(
-                                onClick = onLoadMore,
-                                enabled = !uiState.recLoadingMore,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                                modifier = Modifier.testTag("home_spotlight_see_more_button")
+                    if (uiState.spotlightLoadMoreError != null) {
+                        item(key = "home_spotlight_see_more_error") {
+                            Box(modifier = Modifier.padding(horizontal = hPad)) {
+                                ErrorBannerCard(
+                                    error = uiState.spotlightLoadMoreError,
+                                    onRetry = if (uiState.spotlightLoadMoreError.isRetryable) onLoadMoreSpotlight else null
+                                )
+                            }
+                        }
+                    }
+                    if (uiState.spotlightHasMore && !uiState.recLoadingInitial) {
+                        item(key = "home_spotlight_see_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                if (uiState.recLoadingMore) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Loading more...")
-                                } else {
-                                    Text("See More", fontWeight = FontWeight.SemiBold)
+                                OutlinedButton(
+                                    onClick = onLoadMoreSpotlight,
+                                    enabled = !uiState.spotlightLoadingMore,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                    modifier = Modifier.testTag("home_spotlight_see_more_button")
+                                ) {
+                                    if (uiState.spotlightLoadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Loading more...")
+                                    } else {
+                                        Text("See More", fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -646,7 +671,7 @@ fun HomeDiscoverScreen(
                 }
 
                 // 6. Featured Spotlight Hero Card
-                val spotlight = uiState.discoverSpotlight
+                val spotlight = uiState.discoverSpotlight?.takeIf { it.track.videoId !in excludedIds }
                 if (spotlight != null) {
                     item(key = "home_featured_spotlight") {
                         Column(
@@ -693,7 +718,8 @@ fun HomeDiscoverScreen(
                                 onPlayTrack = onItemClick,
                                 onOpenArtist = onOpenArtist,
                                 onOpenAlbum = onOpenAlbum,
-                                glassStyle = false
+                                glassStyle = false,
+                                excludedVideoIds = excludedIds
                             )
                         }
                     }

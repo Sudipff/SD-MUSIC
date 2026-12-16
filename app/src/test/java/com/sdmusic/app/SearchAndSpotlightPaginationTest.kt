@@ -1,0 +1,541 @@
+package com.sdmusic.app
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.os.Binder
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.sdmusic.app.player.SdMusicPlaybackService
+import org.robolectric.Shadows
+import com.sdmusic.app.core.network.NetworkMonitor
+import com.sdmusic.app.data.auth.FirebaseAuthClient
+import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
+import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
+import com.sdmusic.app.data.library.OfflineDownloadManager
+import com.sdmusic.app.data.library.UserLibraryRepository
+import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.*
+import com.sdmusic.app.data.network.MusicApiClient
+import com.sdmusic.app.data.prefs.MusicPreferencesRepository
+import com.sdmusic.app.data.prefs.MusicUserPreferences
+import com.sdmusic.app.data.repository.MusicRepository
+import com.sdmusic.app.data.update.AppUpdateManager
+import com.sdmusic.app.player.MusicPlayerController
+import com.sdmusic.app.ui.screens.HomeDiscoverScreen
+import com.sdmusic.app.ui.screens.SearchScreen
+import com.sdmusic.app.ui.theme.SdMusicTheme
+import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
+import com.sdmusic.app.ui.viewmodel.MusicScreen
+import com.sdmusic.app.ui.viewmodel.MusicViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h915dp")
+class SearchAndSpotlightPaginationTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun rankSearchResults_prioritizesSongsBySearchedArtistAndNameAtTop() {
+        val items = listOf(
+            MusicSearchItem(
+                type = MusicItemType.PLAYLIST,
+                playlistId = "PL_ARIJIT",
+                title = "Best of Arijit Singh",
+                subtitle = "Playlist · 50 songs"
+            ),
+            MusicSearchItem(
+                type = MusicItemType.ALBUM,
+                browseId = "MPREb_ALBUM1",
+                title = "Arijit Singh Hits",
+                subtitle = "Album · Arijit Singh"
+            ),
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_jukebox01",
+                title = "Arijit Singh Nonstop Jukebox 1 Hour",
+                subtitle = "Various Artists",
+                artists = listOf(MusicArtistRef("Various Artists"))
+            ),
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_exact001",
+                title = "Tum Hi Ho",
+                subtitle = "Arijit Singh",
+                artists = listOf(MusicArtistRef("Arijit Singh"))
+            ),
+            MusicSearchItem(
+                type = MusicItemType.VIDEO,
+                videoId = "vid_video001",
+                title = "Tum Hi Ho Live Video",
+                subtitle = "T-Series",
+                artists = listOf(MusicArtistRef("T-Series"))
+            )
+        )
+
+        val rankedByArtist = MusicViewModel.rankSearchResults(items, "Arijit Singh", "")
+        assertEquals("vid_exact001", rankedByArtist.first().videoId)
+        assertEquals(MusicItemType.SONG, rankedByArtist.first().type)
+        assertTrue(
+            rankedByArtist.indexOfFirst { it.videoId == "vid_exact001" } <
+                rankedByArtist.indexOfFirst { it.videoId == "vid_jukebox01" }
+        )
+
+        val rankedBySongName = MusicViewModel.rankSearchResults(items, "Tum Hi Ho", "")
+        assertEquals("vid_exact001", rankedBySongName.first().videoId)
+    }
+
+    @Test
+    fun musicApiClient_parsesContinuationTokensAndLoadsMoreWithout40Cap() = runBlocking {
+        val page1Tracks = (1..25).map { idx ->
+            ytmListItemJson(
+                videoId = "vid_page1_${idx.toString().padStart(2, '0')}",
+                title = "Track $idx",
+                artist = "Arijit Singh"
+            )
+        }
+        val page2Tracks = (26..35).map { idx ->
+            ytmListItemJson(
+                videoId = "vid_page2_${idx.toString().padStart(2, '0')}",
+                title = "Track $idx",
+                artist = "Arijit Singh"
+            )
+        }
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val bodyStr = requestBodyString(req)
+            val json = when {
+                url.contains("/api/search") -> """{"results":[]}"""
+                url.contains("ctoken=NEXT_PAGE_TOKEN") || bodyStr.contains("NEXT_PAGE_TOKEN") -> {
+                    ytmContinuationResponseJson(page2Tracks, nextToken = "SECOND_PAGE_TOKEN")
+                }
+                url.contains("music.youtube.com/youtubei/v1/search") -> {
+                    ytmInitialSearchResponseJson(page1Tracks, nextToken = "NEXT_PAGE_TOKEN")
+                }
+                else -> "{}"
+            }
+            jsonResponse(req, json)
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val page1 = api.searchYouTubeMusic("Arijit Singh", filter = "songs", bypassCache = true)
+        assertEquals(25, page1.results.size)
+        assertEquals("NEXT_PAGE_TOKEN", page1.continuationToken)
+        assertTrue(page1.hasMore)
+
+        val page2 = api.searchYouTubeMusicMore("Arijit Singh", filter = "songs", continuationToken = page1.continuationToken)
+        assertEquals(10, page2.results.size)
+        assertEquals("SECOND_PAGE_TOKEN", page2.continuationToken)
+        assertTrue(page2.hasMore)
+    }
+
+    @Test
+    fun viewModel_submitSearchStaysOnSearchScreen_andSeeMoreAppendsSearchAndSpotlightTracks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(
+            ComponentName(context, SdMusicPlaybackService::class.java),
+            Binder()
+        )
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+
+        val initialSearchItems = (1..25).map { idx ->
+            ytmListItemJson(
+                videoId = "srch_p1_${idx.toString().padStart(2, '0')}",
+                title = "Melody $idx",
+                artist = "Arijit Singh"
+            )
+        }
+        val nextSearchItems = (26..35).map { idx ->
+            ytmListItemJson(
+                videoId = "srch_p2_${idx.toString().padStart(2, '0')}",
+                title = "Melody $idx",
+                artist = "Arijit Singh"
+            )
+        }
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val bodyStr = requestBodyString(req)
+            val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull()
+            val query = bodyJson?.optString("query", "").orEmpty()
+            val json = when {
+                url.contains("ctoken=SRCH_CONT_1") || bodyStr.contains("SRCH_CONT_1") -> {
+                    ytmContinuationResponseJson(nextSearchItems, nextToken = null)
+                }
+                url.contains("music.youtube.com/youtubei/v1/search") && query.contains("arijit", ignoreCase = true) -> {
+                    ytmInitialSearchResponseJson(initialSearchItems, nextToken = "SRCH_CONT_1")
+                }
+                url.contains("music.youtube.com/youtubei/v1/search") -> {
+                    val tag = Integer.toHexString(query.hashCode()).take(4)
+                    val feedTracks = (1..12).map { idx ->
+                        ytmListItemJson(
+                            videoId = "feed_${tag}_${idx.toString().padStart(2, '0')}",
+                            title = "$query Song $idx",
+                            artist = "Feed Artist $idx"
+                        )
+                    }
+                    ytmInitialSearchResponseJson(feedTracks, nextToken = null)
+                }
+                url.contains("music.youtube.com/youtubei/v1/next") -> """{"contents":{}}"""
+                else -> "{}"
+            }
+            jsonResponse(req, json)
+        }
+
+        val mockHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val api = MusicApiClient(
+            httpClient = mockHttpClient,
+            apiBaseUrl = ""
+        )
+        val repository = MusicRepository(api)
+        val prefsRepo = MusicPreferencesRepository(context)
+        prefsRepo.resetToDefaults()
+        val libraryRepo = UserLibraryRepository(context, mockHttpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, mockHttpClient, repository, libraryRepo)
+        val playerController = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+        val auth = FirebaseAuth.getInstance()
+        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+
+        val viewModel = MusicViewModel(
+            authClient = FirebaseAuthClient(context),
+            repository = repository,
+            preferencesRepository = prefsRepo,
+            playerController = playerController,
+            networkMonitor = networkMonitor,
+            appUpdateManager = AppUpdateManager(mockHttpClient, versionFileUrl = ""),
+            userLibraryRepository = libraryRepo,
+            offlineDownloadManager = offlineDownloadManager,
+            firestoreLikedTracksRepository = FirestoreLikedTracksRepository(db, auth),
+            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth)
+        )
+
+        // Wait for initial discovery feed to populate
+        waitUntil("initial discovery") {
+            !viewModel.uiState.value.recLoadingInitial && viewModel.uiState.value.spotlightTracks.isNotEmpty()
+        }
+        val initialSpotlightCount = viewModel.uiState.value.spotlightTracks.size
+        assertTrue("Expected initial spotlight tracks to be seeded", initialSpotlightCount > 0)
+
+        // Clicking Spotlight 'See More' loads and appends next set of tracks
+        viewModel.loadMoreSpotlightTracks()
+        waitUntil("spotlight loadMore") {
+            !viewModel.uiState.value.spotlightLoadingMore && viewModel.uiState.value.spotlightTracks.size > initialSpotlightCount
+        }
+        assertTrue(
+            "Expected spotlightTracks to grow after loadMoreSpotlightTracks",
+            viewModel.uiState.value.spotlightTracks.size > initialSpotlightCount
+        )
+
+        // Open search and submit search -> stays on SearchScreen
+        viewModel.openSearchScreen()
+        assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
+
+        viewModel.submitSearch("Arijit Singh")
+        assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
+
+        waitUntil("initial search") {
+            !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.isNotEmpty()
+        }
+        assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
+        assertEquals(20, viewModel.uiState.value.searchResults.size)
+        assertTrue(viewModel.uiState.value.searchHasMore)
+
+        // Clicking Search 'See More' appends next songs without duplicates
+        viewModel.loadMoreSearchResults()
+        waitUntil("search loadMore") {
+            !viewModel.uiState.value.searchLoadingMore && viewModel.uiState.value.searchResults.size > 20
+        }
+        assertEquals(35, viewModel.uiState.value.searchResults.size)
+        assertEquals(35, viewModel.uiState.value.searchResults.mapNotNull { it.videoId }.distinct().size)
+    }
+
+    @Test
+    fun searchScreen_displaysSeeMoreButtonAndInvokesCallback() {
+        val sampleResults = (1..4).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "s_vid_$idx",
+                title = "Song Title $idx",
+                subtitle = "Arijit Singh",
+                artists = listOf(MusicArtistRef("Arijit Singh"))
+            )
+        }
+        var loadMoreClicks = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                SearchScreen(
+                    uiState = MusicBrowserUiState(
+                        searchQuery = "Arijit Singh",
+                        submittedQuery = "Arijit Singh",
+                        searchResults = sampleResults,
+                        searchHasMore = true
+                    ),
+                    prefs = MusicUserPreferences(),
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onBack = {},
+                    onQueryChange = {},
+                    onSubmitSearch = {},
+                    onSelectFilter = {},
+                    onLoadMore = { loadMoreClicks++ },
+                    onItemClick = { _, _ -> },
+                    onOpenTrackMenu = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("search_results_list")
+            .performScrollToNode(hasTestTag("search_see_more_button"))
+        composeRule.onNodeWithTag("search_see_more_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, loadMoreClicks)
+    }
+
+    @Test
+    fun homeDiscoverScreen_spotlightSeeMoreAppendsAndDisplaysNewTracks() {
+        val initialTracks = (1..3).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "sp_init_$idx",
+                title = "Spotlight Initial $idx",
+                subtitle = "Artist $idx",
+                artists = listOf(MusicArtistRef("Artist $idx"))
+            )
+        }
+        val extraTrack = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = "sp_more_1",
+            title = "Newly Loaded Spotlight Track",
+            subtitle = "Artist Next",
+            artists = listOf(MusicArtistRef("Artist Next"))
+        )
+        var spotlightTracksState by mutableStateOf(initialTracks)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                HomeDiscoverScreen(
+                    uiState = MusicBrowserUiState(
+                        recLoadingInitial = false,
+                        spotlightTracks = spotlightTracksState,
+                        spotlightHasMore = true
+                    ),
+                    libraryState = UserLibraryState(),
+                    authUser = null,
+                    activeVideoId = null,
+                    isPlaying = false,
+                    activeTrackMetadata = null,
+                    activeTrackMetadataLoading = false,
+                    prefs = MusicUserPreferences(),
+                    onSelectMood = {},
+                    onRefreshPrepend = {},
+                    onRetryDiscovery = {},
+                    onLoadMore = {},
+                    onLoadMoreSpotlight = {
+                        spotlightTracksState = spotlightTracksState + extraTrack
+                    },
+                    onItemClick = { _, _ -> },
+                    onPlayAllMixes = {},
+                    onAddToQueue = {},
+                    onOpenTrackMenu = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> },
+                    onOpenAccount = {},
+                    onCreatePlaylist = {},
+                    onOpenSettings = {},
+                    onRetrySpotlightMetadata = {}
+                )
+            }
+        }
+
+        composeRule.onAllNodesWithText("Newly Loaded Spotlight Track").assertCountEquals(0)
+        composeRule.onNodeWithTag("home_discover_lazy_column")
+            .performScrollToNode(hasTestTag("home_spotlight_see_more_button"))
+        composeRule.onNodeWithTag("home_spotlight_see_more_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_discover_lazy_column")
+            .performScrollToNode(hasText("Newly Loaded Spotlight Track"))
+        composeRule.onAllNodesWithText("Newly Loaded Spotlight Track").assertCountEquals(1)
+    }
+
+    private suspend fun waitUntil(label: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val start = System.currentTimeMillis()
+        while (!predicate()) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (System.currentTimeMillis() - start > timeoutMs) {
+                throw AssertionError("Timed out waiting for: $label")
+            }
+            delay(30L)
+        }
+    }
+
+    private fun requestBodyString(req: Request): String {
+        val body = req.body ?: return ""
+        val buf = Buffer()
+        body.writeTo(buf)
+        return buf.readUtf8()
+    }
+
+    private fun jsonResponse(req: Request, json: String): Response =
+        Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(json.toResponseBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+    private fun ytmListItemJson(videoId: String, title: String, artist: String): JSONObject {
+        val titleCol = JSONObject().put(
+            "musicResponsiveListItemFlexColumnRenderer",
+            JSONObject().put(
+                "text",
+                JSONObject().put(
+                    "runs",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("text", title)
+                            .put("navigationEndpoint", JSONObject().put("watchEndpoint", JSONObject().put("videoId", videoId)))
+                    )
+                )
+            )
+        )
+        val artistCol = JSONObject().put(
+            "musicResponsiveListItemFlexColumnRenderer",
+            JSONObject().put(
+                "text",
+                JSONObject().put(
+                    "runs",
+                    JSONArray()
+                        .put(JSONObject().put("text", "Song"))
+                        .put(JSONObject().put("text", " • "))
+                        .put(JSONObject().put("text", artist))
+                )
+            )
+        )
+        return JSONObject().put(
+            "musicResponsiveListItemRenderer",
+            JSONObject()
+                .put("playlistItemData", JSONObject().put("videoId", videoId))
+                .put("flexColumns", JSONArray().put(titleCol).put(artistCol))
+        )
+    }
+
+    private fun ytmInitialSearchResponseJson(items: List<JSONObject>, nextToken: String?): String {
+        val contents = JSONArray()
+        items.forEach { contents.put(it) }
+        val shelf = JSONObject()
+            .put("title", JSONObject().put("runs", JSONArray().put(JSONObject().put("text", "Songs"))))
+            .put("contents", contents)
+        if (nextToken != null) {
+            shelf.put(
+                "continuations",
+                JSONArray().put(
+                    JSONObject().put(
+                        "nextContinuationData",
+                        JSONObject().put("continuation", nextToken)
+                    )
+                )
+            )
+        }
+        return JSONObject().put(
+            "contents",
+            JSONObject().put(
+                "tabbedSearchResultsRenderer",
+                JSONObject().put(
+                    "tabs",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "tabRenderer",
+                            JSONObject().put(
+                                "content",
+                                JSONObject().put(
+                                    "sectionListRenderer",
+                                    JSONObject().put(
+                                        "contents",
+                                        JSONArray().put(JSONObject().put("musicShelfRenderer", shelf))
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        ).toString()
+    }
+
+    private fun ytmContinuationResponseJson(items: List<JSONObject>, nextToken: String?): String {
+        val contents = JSONArray()
+        items.forEach { contents.put(it) }
+        val shelfCont = JSONObject()
+            .put("title", JSONObject().put("runs", JSONArray().put(JSONObject().put("text", "Songs"))))
+            .put("contents", contents)
+        if (nextToken != null) {
+            shelfCont.put(
+                "continuations",
+                JSONArray().put(
+                    JSONObject().put(
+                        "nextContinuationData",
+                        JSONObject().put("continuation", nextToken)
+                    )
+                )
+            )
+        }
+        return JSONObject().put(
+            "continuationContents",
+            JSONObject().put("musicShelfContinuation", shelfCont)
+        ).toString()
+    }
+}

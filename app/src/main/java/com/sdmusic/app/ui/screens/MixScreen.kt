@@ -63,12 +63,19 @@ fun MixScreen(
     val bgColor = MaterialTheme.colorScheme.background
 
     val moodMixes = remember { HOME_MOOD_CHIPS.filter { it.id != "all" } }
-    val mixSeeds = remember(libraryState.likedTracks, libraryState.history, uiState.songMixes) {
+    val excludedIds = remember(libraryState.dislikedIds, uiState.failedVideoIds, libraryState.offlineIds) {
+        libraryState.dislikedIds + (uiState.failedVideoIds - libraryState.offlineIds)
+    }
+    val visibleMixes = remember(uiState.songMixes, excludedIds) {
+        uiState.songMixes.filter { it.videoId == null || it.videoId !in excludedIds }
+    }
+    val mixSeeds = remember(libraryState.likedTracks, libraryState.history, visibleMixes, excludedIds) {
         val topPlayed = libraryState.history
             .sortedWith(compareByDescending<com.sdmusic.app.data.model.HistoryEntry> { it.playCount }.thenByDescending { it.playedAtMs })
             .map { it.track }
         (libraryState.likedTracks + topPlayed +
-            uiState.songMixes.mapNotNull { it.toQueueTrack() })
+            visibleMixes.mapNotNull { it.toQueueTrack() })
+            .filter { it.videoId !in excludedIds }
             .distinctBy { it.videoId }
             .take(12)
     }
@@ -268,7 +275,7 @@ fun MixScreen(
             }
 
             // Song Mixes Track List
-            if (uiState.songMixes.isNotEmpty()) {
+            if (visibleMixes.isNotEmpty()) {
                 item(key = "mix_tracks_header") {
                     Row(
                         modifier = Modifier
@@ -287,12 +294,12 @@ fun MixScreen(
                         }
                     }
                 }
-                items(uiState.songMixes.take(20), key = { "mix_row_${it.videoId ?: it.title}" }) { item ->
+                items(visibleMixes.take(20), key = { "mix_row_${it.videoId ?: it.title}" }) { item ->
                     val isCurrent = item.videoId != null && item.videoId == activeVideoId
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onItemClick(item, uiState.songMixes) }
+                            .clickable { onItemClick(item, visibleMixes) }
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)

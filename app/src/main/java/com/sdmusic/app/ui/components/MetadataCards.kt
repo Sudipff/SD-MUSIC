@@ -38,7 +38,8 @@ fun TrackMetadataCard(
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
     onOpenLyrics: (() -> Unit)? = null,
-    glassStyle: Boolean = false
+    glassStyle: Boolean = false,
+    excludedVideoIds: Set<String> = emptySet()
 ) {
     val metaStateKey = when {
         loading && metadata == null -> 0
@@ -58,6 +59,11 @@ fun TrackMetadataCard(
     val data = metadata ?: return@AnimatedContent
     val track = data.track
     val isCurrent = activeVideoId != null && activeVideoId == track.videoId
+    if (track.videoId in excludedVideoIds && !isCurrent) return@AnimatedContent
+    val visibleRelated = remember(data.relatedTracks, excludedVideoIds) {
+        if (excludedVideoIds.isEmpty()) data.relatedTracks
+        else data.relatedTracks.filter { it.videoId == null || it.videoId !in excludedVideoIds }
+    }
 
     val trackItem = remember(track) {
         MusicSearchItem(
@@ -153,7 +159,7 @@ fun TrackMetadataCard(
                 Box(
                     modifier = Modifier
                         .size(artSize)
-                        .clickable { onPlayTrack(trackItem, listOf(trackItem) + data.relatedTracks) }
+                        .clickable { onPlayTrack(trackItem, listOf(trackItem) + visibleRelated) }
                 ) {
                     ArtworkImage(
                         url = track.thumbnail,
@@ -248,7 +254,7 @@ fun TrackMetadataCard(
                 )
             }
 
-            if (data.relatedTracks.isNotEmpty()) {
+            if (visibleRelated.isNotEmpty()) {
                 Text(
                     text = "UP NEXT RADIO",
                     style = MaterialTheme.typography.labelSmall,
@@ -265,12 +271,12 @@ fun TrackMetadataCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
-                        data.relatedTracks.take(3).forEachIndexed { idx, rel ->
+                        visibleRelated.take(3).forEachIndexed { idx, rel ->
                             val isRelCurrent = activeVideoId != null && rel.videoId == activeVideoId
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPlayTrack(rel, data.relatedTracks) }
+                                    .clickable { onPlayTrack(rel, visibleRelated) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -308,7 +314,7 @@ fun TrackMetadataCard(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            if (idx < minOf(2, data.relatedTracks.lastIndex)) {
+                            if (idx < minOf(2, visibleRelated.lastIndex)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             }
                         }
@@ -322,7 +328,7 @@ fun TrackMetadataCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { onPlayTrack(trackItem, listOf(trackItem) + data.relatedTracks) },
+                    onClick = { onPlayTrack(trackItem, listOf(trackItem) + visibleRelated) },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 44.dp)
@@ -388,7 +394,8 @@ fun ArtistMetadataCard(
     onPlayTrack: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
-    glassStyle: Boolean = false
+    glassStyle: Boolean = false,
+    excludedVideoIds: Set<String> = emptySet()
 ) {
     if (loading && metadata == null) {
         MetadataCardLoadingPlaceholder()
@@ -396,6 +403,10 @@ fun ArtistMetadataCard(
     }
     val data = metadata ?: return
     val artist = data.artist ?: return
+    val visibleTopSongs = remember(artist.topSongs, excludedVideoIds) {
+        if (excludedVideoIds.isEmpty()) artist.topSongs
+        else artist.topSongs.filter { it.videoId == null || it.videoId !in excludedVideoIds }
+    }
     var bioExpanded by remember(artist.browseId) { mutableStateOf(false) }
     val isDark = isSdDarkTheme()
     val cardContainerColor = if (glassStyle) {
@@ -526,7 +537,7 @@ fun ArtistMetadataCard(
                 }
             }
 
-            if (artist.topSongs.isNotEmpty()) {
+            if (visibleTopSongs.isNotEmpty()) {
                 Text(
                     text = "POPULAR BY ${artist.name.uppercase()}",
                     style = MaterialTheme.typography.labelSmall,
@@ -539,12 +550,12 @@ fun ArtistMetadataCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
-                        artist.topSongs.take(3).forEachIndexed { idx, song ->
+                        visibleTopSongs.take(3).forEachIndexed { idx, song ->
                             val isSongCurrent = activeVideoId != null && song.videoId == activeVideoId
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPlayTrack(song, artist.topSongs) }
+                                    .clickable { onPlayTrack(song, visibleTopSongs) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -582,7 +593,7 @@ fun ArtistMetadataCard(
                                     )
                                 }
                             }
-                            if (idx < minOf(2, artist.topSongs.lastIndex)) {
+                            if (idx < minOf(2, visibleTopSongs.lastIndex)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             }
                         }
@@ -645,9 +656,9 @@ fun ArtistMetadataCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (artist.topSongs.isNotEmpty()) {
+                if (visibleTopSongs.isNotEmpty()) {
                     Button(
-                        onClick = { onPlayTrack(artist.topSongs.first(), artist.topSongs) },
+                        onClick = { onPlayTrack(visibleTopSongs.first(), visibleTopSongs) },
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier.heightIn(min = 44.dp)

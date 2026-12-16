@@ -48,6 +48,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+        }
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         volumeControlStream = AudioManager.STREAM_MUSIC
         requestNotificationsIfNeeded()

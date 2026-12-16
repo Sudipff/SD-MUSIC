@@ -47,6 +47,7 @@ fun AlbumDetailScreen(
     error: UiError?,
     activeVideoId: String?,
     isPlaying: Boolean,
+    excludedVideoIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
@@ -123,8 +124,12 @@ fun AlbumDetailScreen(
                 val albumRef = remember(albumDetails.browseId, albumDetails.title) {
                     MusicAlbumRef(albumDetails.title, albumDetails.browseId)
                 }
-                val queueTracks = remember(albumDetails) {
-                    albumDetails.tracks.map { track ->
+                val visibleTracks = remember(albumDetails.tracks, excludedVideoIds) {
+                    if (excludedVideoIds.isEmpty()) albumDetails.tracks
+                    else albumDetails.tracks.filter { it.videoId !in excludedVideoIds }
+                }
+                val queueTracks = remember(visibleTracks, albumDetails.thumbnail, albumRef, albumDetails.artists) {
+                    visibleTracks.map { track ->
                         track.toQueueTrack(
                             fallbackThumbnail = albumDetails.thumbnail,
                             albumRef = albumRef,
@@ -214,10 +219,15 @@ fun AlbumDetailScreen(
                                             )
                                         }
 
+                                        val displayTrackCount = if (visibleTracks.size != albumDetails.tracks.size) {
+                                            "${visibleTracks.size} tracks"
+                                        } else {
+                                            albumDetails.trackCount?.takeIf(String::isNotBlank)
+                                                ?: "${visibleTracks.size} tracks"
+                                        }
                                         val metaLine = listOfNotNull(
                                             albumDetails.year?.takeIf(String::isNotBlank),
-                                            albumDetails.trackCount?.takeIf(String::isNotBlank)
-                                                ?: "${albumDetails.tracks.size} tracks",
+                                            displayTrackCount,
                                             albumDetails.duration?.takeIf(String::isNotBlank)
                                         ).joinToString(" • ")
 
@@ -280,7 +290,7 @@ fun AlbumDetailScreen(
 
                     // Tracklist
                     itemsIndexed(
-                        items = albumDetails.tracks,
+                        items = visibleTracks,
                         key = { idx, tr -> "alb_${tr.videoId}_$idx" },
                         contentType = { _, _ -> "album_track" }
                     ) { index, track ->

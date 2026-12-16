@@ -21,6 +21,18 @@ class MusicRepository(
         }
     }
 
+    suspend fun searchMore(
+        query: String,
+        source: MusicSearchSource,
+        filter: String = "",
+        continuationToken: String? = null
+    ): MusicSearchResponse = withContext(Dispatchers.IO) {
+        when (source) {
+            MusicSearchSource.YOUTUBE -> api.searchYouTubeMore(query, filter, continuationToken)
+            MusicSearchSource.YTMUSIC -> api.searchYouTubeMusicMore(query, filter, continuationToken)
+        }
+    }
+
     suspend fun getSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         api.getSearchSuggestions(query)
     }

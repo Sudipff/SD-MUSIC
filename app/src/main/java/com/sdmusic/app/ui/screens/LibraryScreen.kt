@@ -54,6 +54,7 @@ fun LibraryScreen(
     authState: AuthUiState,
     activeVideoId: String?,
     hasActiveTrack: Boolean,
+    failedVideoIds: Set<String> = emptySet(),
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
     onCreatePlaylist: (String) -> Unit,
@@ -77,8 +78,26 @@ fun LibraryScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
 
-    val openedPlaylist = remember(openPlaylistId, libraryState.playlists) {
-        libraryState.playlists.firstOrNull { it.id == openPlaylistId }
+    val hiddenIds = remember(failedVideoIds, libraryState.offlineIds) {
+        failedVideoIds - libraryState.offlineIds
+    }
+    val visiblePlaylists = remember(libraryState.playlists, hiddenIds) {
+        if (hiddenIds.isEmpty()) libraryState.playlists
+        else libraryState.playlists.map { pl ->
+            pl.copy(tracks = pl.tracks.filter { it.videoId !in hiddenIds })
+        }
+    }
+    val visibleLikedTracks = remember(libraryState.likedTracks, hiddenIds) {
+        if (hiddenIds.isEmpty()) libraryState.likedTracks
+        else libraryState.likedTracks.filter { it.videoId !in hiddenIds }
+    }
+    val visibleHistory = remember(libraryState.history, hiddenIds) {
+        if (hiddenIds.isEmpty()) libraryState.history
+        else libraryState.history.filter { it.track.videoId !in hiddenIds }
+    }
+
+    val openedPlaylist = remember(openPlaylistId, visiblePlaylists) {
+        visiblePlaylists.firstOrNull { it.id == openPlaylistId }
     }
 
     if (openedPlaylist != null) {
@@ -219,7 +238,7 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Playlists (${libraryState.playlists.size})",
+                                text = "Playlists (${visiblePlaylists.size})",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -231,7 +250,7 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (libraryState.playlists.isEmpty()) {
+                    if (visiblePlaylists.isEmpty()) {
                         item(key = "sec_playlists_empty") {
                             EmptyLibraryHint(
                                 text = "No custom playlists yet. Tap + to create your first playlist.",
@@ -239,7 +258,7 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(libraryState.playlists, key = { "pl_${it.id}" }) { pl ->
+                        items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -291,18 +310,18 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Liked Songs (${libraryState.likedTracks.size})",
+                                text = "Liked Songs (${visibleLikedTracks.size})",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (libraryState.likedTracks.isNotEmpty()) {
-                                TextButton(onClick = { onPlayTracks(libraryState.likedTracks, 0) }) {
+                            if (visibleLikedTracks.isNotEmpty()) {
+                                TextButton(onClick = { onPlayTracks(visibleLikedTracks, 0) }) {
                                     Text("Play all")
                                 }
                             }
                         }
                     }
-                    if (libraryState.likedTracks.isEmpty()) {
+                    if (visibleLikedTracks.isEmpty()) {
                         item(key = "sec_liked_empty") {
                             EmptyLibraryHint(
                                 text = "Tap the heart icon on any song to save it here.",
@@ -310,16 +329,16 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        val visibleLiked = if (selectedFilter == LibraryFilter.ALL) {
-                            libraryState.likedTracks.take(6)
-                        } else libraryState.likedTracks
-                        items(visibleLiked, key = { "liked_${it.videoId}" }) { track ->
-                            val idx = libraryState.likedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+                        val visibleLikedSlice = if (selectedFilter == LibraryFilter.ALL) {
+                            visibleLikedTracks.take(6)
+                        } else visibleLikedTracks
+                        items(visibleLikedSlice, key = { "liked_${it.videoId}" }) { track ->
+                            val idx = visibleLikedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
                             LibraryTrackRow(
                                 track = track,
                                 isActive = track.videoId == activeVideoId,
                                 badge = null,
-                                onClick = { onPlayTracks(libraryState.likedTracks, idx) },
+                                onClick = { onPlayTracks(visibleLikedTracks, idx) },
                                 onMenu = { onOpenTrackMenu(track) }
                             )
                         }
@@ -423,16 +442,16 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Listening History (${libraryState.history.size})",
+                                text = "Listening History (${visibleHistory.size})",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (libraryState.history.isNotEmpty()) {
+                            if (visibleHistory.isNotEmpty()) {
                                 TextButton(onClick = onClearHistory) { Text("Clear") }
                             }
                         }
                     }
-                    if (libraryState.history.isEmpty()) {
+                    if (visibleHistory.isEmpty()) {
                         item(key = "sec_history_empty") {
                             EmptyLibraryHint(
                                 text = "Songs you listen to will automatically appear here.",
@@ -440,11 +459,11 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        val visibleHistory = if (selectedFilter == LibraryFilter.ALL) {
-                            libraryState.history.take(8)
-                        } else libraryState.history
-                        val historyQueue = libraryState.history.map { it.track }
-                        items(visibleHistory, key = { "hist_${it.track.videoId}" }) { entry ->
+                        val visibleHistorySlice = if (selectedFilter == LibraryFilter.ALL) {
+                            visibleHistory.take(8)
+                        } else visibleHistory
+                        val historyQueue = visibleHistory.map { it.track }
+                        items(visibleHistorySlice, key = { "hist_${it.track.videoId}" }) { entry ->
                             val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
                             LibraryTrackRow(
                                 track = entry.track,

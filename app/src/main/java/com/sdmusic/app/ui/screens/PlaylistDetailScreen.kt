@@ -49,6 +49,7 @@ fun PlaylistDetailScreen(
     isPullRefreshing: Boolean,
     error: UiError?,
     activeVideoId: String?,
+    excludedVideoIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onRefreshPrepend: () -> Unit,
@@ -123,8 +124,12 @@ fun PlaylistDetailScreen(
 
             2 -> {
                 if (playlistDetails == null) return@AnimatedContent
-                val queueTracks = remember(playlistDetails) {
-                    playlistDetails.tracks.map { track ->
+                val visibleTracks = remember(playlistDetails.tracks, excludedVideoIds) {
+                    if (excludedVideoIds.isEmpty()) playlistDetails.tracks
+                    else playlistDetails.tracks.filter { it.videoId !in excludedVideoIds }
+                }
+                val queueTracks = remember(visibleTracks, playlistDetails.thumbnail) {
+                    visibleTracks.map { track ->
                         track.toQueueTrack(fallbackThumbnail = playlistDetails.thumbnail)
                     }
                 }
@@ -214,9 +219,14 @@ fun PlaylistDetailScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            val meta = listOfNotNull(
+                                            val displayTrackCount = if (visibleTracks.size != playlistDetails.tracks.size) {
+                                                "${visibleTracks.size} tracks"
+                                            } else {
                                                 playlistDetails.trackCount?.takeIf(String::isNotBlank)
-                                                    ?: "${playlistDetails.tracks.size} tracks",
+                                                    ?: "${visibleTracks.size} tracks"
+                                            }
+                                            val meta = listOfNotNull(
+                                                displayTrackCount,
                                                 playlistDetails.duration?.takeIf(String::isNotBlank)
                                             ).joinToString(" • ")
                                             if (meta.isNotBlank()) {
@@ -273,7 +283,7 @@ fun PlaylistDetailScreen(
                         }
 
                         itemsIndexed(
-                            items = playlistDetails.tracks,
+                            items = visibleTracks,
                             key = { idx, tr -> "pl_${tr.videoId}_$idx" },
                             contentType = { _, _ -> "playlist_track" }
                         ) { index, track ->

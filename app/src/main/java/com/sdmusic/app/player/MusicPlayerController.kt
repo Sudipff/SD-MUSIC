@@ -104,7 +104,9 @@ class MusicPlayerController(
     private val offlineDownloadManager: OfflineDownloadManager? = null
 ) : PlaybackActionDelegate {
     var onTrackStarted: ((QueueTrack) -> Unit)? = null
+    var onTrackFailed: ((QueueTrack, PlaybackError) -> Unit)? = null
     var isLyricsDeleted: ((String) -> Boolean)? = null
+    var isTrackHidden: ((String) -> Boolean)? = null
     private var sleepTimerJob: Job? = null
     private var endlessQueueJob: Job? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -328,6 +330,9 @@ class MusicPlayerController(
                                 playbackError = mapped
                             )
                         }
+                        if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
+                            onTrackFailed?.invoke(activeTrack, mapped)
+                        }
                     }
                 }
                 return
@@ -342,7 +347,36 @@ class MusicPlayerController(
                     playbackError = mapped
                 )
             }
+            if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
+                onTrackFailed?.invoke(activeTrack, mapped)
+            }
         }
+    }
+
+    private fun shouldHideTrackForException(err: Throwable, isOnline: Boolean): Boolean {
+        if (!isOnline) return false
+        if (ErrorMapper.isNetworkCause(err)) return false
+        val httpCode = ErrorMapper.findHttpStatusCode(err)
+        if (httpCode == 429) return false
+        return err is AppException.UnavailableContentException ||
+            err is AppException.ContentParseException ||
+            httpCode != null
+    }
+
+    private fun shouldHideTrackForPlaybackError(error: PlaybackException, isOnline: Boolean): Boolean {
+        if (!isOnline || _state.value.isPlayingOffline) return false
+        if (ErrorMapper.isNetworkCause(error)) return false
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) return false
+        val httpCode = ErrorMapper.findHttpStatusCode(error)
+        if (httpCode == 429) return false
+        if (httpCode != null) return true
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
     }
 
     private fun pickNextFallbackStreamIndex(streams: List<MusicAudioStreamOption>): Int? {
@@ -648,15 +682,13 @@ class MusicPlayerController(
         forceBypassCache: Boolean = false
     ) {
         if (!MusicApiClient.isValidVideoId(track.videoId)) {
-            _state.update {
-                it.copy(
-                    playbackError = PlaybackError(
-                        code = PlaybackErrorCode.INVALID_TRACK,
-                        message = "Invalid track identifier. Choose another track.",
-                        recoverable = false
-                    )
-                )
-            }
+            val err = PlaybackError(
+                code = PlaybackErrorCode.INVALID_TRACK,
+                message = "Invalid track identifier. Choose another track.",
+                recoverable = false
+            )
+            _state.update { it.copy(playbackError = err) }
+            onTrackFailed?.invoke(track, err)
             return
         }
 
@@ -847,19 +879,24 @@ class MusicPlayerController(
             streamResult.onSuccess { streamRes ->
                 val streams = streamRes.streams
                 if (streams.isEmpty()) {
+                    val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: isOnline
+                    val err = PlaybackError(
+                        code = PlaybackErrorCode.UNAVAILABLE,
+                        message = "No playable audio stream was found for this track.",
+                        recoverable = !onlineNow
+                    )
                     _state.update {
                         it.copy(
                             streamLoading = false,
                             isBuffering = false,
                             streamData = streamRes,
-                            playbackError = PlaybackError(
-                                code = PlaybackErrorCode.UNAVAILABLE,
-                                message = "No playable audio stream was found for this track.",
-                                recoverable = true
-                            )
+                            playbackError = err
                         )
                     }
                     SdMusicPlaybackService.refreshNotification()
+                    if (onlineNow && localOfflineFile == null) {
+                        onTrackFailed?.invoke(track, err)
+                    }
                 } else {
                     val chosenIdx = 0
                     attemptedFallbackStreamIndices.add(chosenIdx)
@@ -891,18 +928,22 @@ class MusicPlayerController(
                     err is AppException.UnavailableContentException -> PlaybackErrorCode.UNAVAILABLE
                     else -> PlaybackErrorCode.UNKNOWN
                 }
+                val playbackErr = PlaybackError(
+                    code = code,
+                    message = uiErr.message,
+                    recoverable = uiErr.isRetryable
+                )
                 _state.update {
                     it.copy(
                         streamLoading = false,
                         isBuffering = false,
-                        playbackError = PlaybackError(
-                            code = code,
-                            message = uiErr.message,
-                            recoverable = uiErr.isRetryable
-                        )
+                        playbackError = playbackErr
                     )
                 }
                 SdMusicPlaybackService.refreshNotification()
+                if (localOfflineFile == null && shouldHideTrackForException(err, onlineNow)) {
+                    onTrackFailed?.invoke(track, playbackErr)
+                }
             }
 
             // Apply song details, metadata, and lyrics as they complete
@@ -915,6 +956,7 @@ class MusicPlayerController(
                 val expandedQueue = if (currentQueue.size <= 1 && !details?.related.isNullOrEmpty()) {
                     withContext(Dispatchers.Default) {
                         val relatedTracks = details!!.related.mapNotNull { it.toQueueTrack() }
+                            .filter { isTrackHidden?.invoke(it.videoId) != true }
                         (currentQueue + relatedTracks).distinctBy { it.videoId }
                     }
                 } else {
@@ -1268,6 +1310,8 @@ class MusicPlayerController(
             delay(450L)
             for (offset in offsets) {
                 if (!isActive) break
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (!onlineNow) break
                 var idx = targetIndex + offset
                 if (idx >= targetQueue.size) {
                     if (repeatAll) idx %= targetQueue.size else continue
@@ -1275,12 +1319,36 @@ class MusicPlayerController(
                     if (repeatAll) idx = ((idx % targetQueue.size) + targetQueue.size) % targetQueue.size else continue
                 }
                 val candidate = targetQueue.getOrNull(idx) ?: continue
+                if (offlineDownloadManager?.getLocalAudioFile(candidate.videoId) != null) continue
                 try {
-                    repository.getAudioStreams(candidate.videoId, candidate.title, candidate.artist)
+                    val res = repository.getAudioStreams(candidate.videoId, candidate.title, candidate.artist)
+                    if (res.streams.isEmpty()) {
+                        val stillOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+                        if (stillOnline) {
+                            val err = PlaybackError(
+                                code = PlaybackErrorCode.UNAVAILABLE,
+                                message = "No playable audio stream was found for this track.",
+                                recoverable = false
+                            )
+                            withContext(Dispatchers.Main) {
+                                onTrackFailed?.invoke(candidate, err)
+                            }
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    // Best-effort neighbor prefetch
+                } catch (e: Exception) {
+                    val stillOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+                    if (shouldHideTrackForException(e, stillOnline)) {
+                        val err = PlaybackError(
+                            code = PlaybackErrorCode.UNAVAILABLE,
+                            message = ErrorMapper.toUserMessage(e, isOnline = stillOnline),
+                            recoverable = false
+                        )
+                        withContext(Dispatchers.Main) {
+                            onTrackFailed?.invoke(candidate, err)
+                        }
+                    }
                 }
             }
         }
@@ -1640,7 +1708,7 @@ class MusicPlayerController(
                             val details = repository.getSongDetails(active.videoId)
                             val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
                             details.related.mapNotNull { it.toQueueTrack() }
-                                .filter { it.videoId !in existingIds }
+                                .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
                                 .take(12)
                         }
                     }.getOrDefault(emptyList())
@@ -1715,6 +1783,49 @@ class MusicPlayerController(
         val track = st.activeTrack ?: return
         connectToMediaService()
         loadAndPlayTrack(track, st.queue, st.currentTrackIndex, forceBypassCache = true)
+    }
+
+    fun removeFailedTracks(failedIds: Set<String>, advanceIfActiveFailed: Boolean = true) {
+        if (failedIds.isEmpty()) return
+        val st = _state.value
+        val oldQueue = st.queue
+        val filteredQueue = oldQueue.filter { it.videoId !in failedIds }
+        val active = st.activeTrack
+        val activeFailed = active != null && active.videoId in failedIds
+
+        if (activeFailed) {
+            val oldIdx = st.currentTrackIndex.coerceAtLeast(0)
+            val nextCandidate = if (advanceIfActiveFailed) {
+                (oldQueue.drop((oldIdx + 1).coerceAtMost(oldQueue.size)) +
+                    oldQueue.take(oldIdx.coerceAtMost(oldQueue.size)))
+                    .firstOrNull { it.videoId !in failedIds }
+            } else {
+                null
+            }
+            if (nextCandidate != null) {
+                val nextIdx = filteredQueue.indexOfFirst { it.videoId == nextCandidate.videoId }
+                    .coerceAtLeast(0)
+                loadAndPlayTrack(nextCandidate, filteredQueue, nextIdx)
+            } else {
+                stopAndDismissPlayer()
+            }
+            return
+        }
+
+        if (filteredQueue.size != oldQueue.size) {
+            val newIndex = if (active != null) {
+                filteredQueue.indexOfFirst { it.videoId == active.videoId }
+                    .takeIf { it >= 0 } ?: 0
+            } else {
+                -1
+            }
+            _state.update { current ->
+                current.copy(
+                    queue = filteredQueue,
+                    currentTrackIndex = newIndex
+                )
+            }
+        }
     }
 
     fun stopAndDismissPlayer() {

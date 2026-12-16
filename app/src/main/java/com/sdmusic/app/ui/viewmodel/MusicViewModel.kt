@@ -66,7 +66,11 @@ data class MusicBrowserUiState(
     val searchFilter: String = "",
     val searchResults: List<MusicSearchItem> = emptyList(),
     val searchLoading: Boolean = false,
+    val searchLoadingMore: Boolean = false,
+    val searchHasMore: Boolean = false,
+    val searchContinuationToken: String? = null,
     val searchError: UiError? = null,
+    val searchLoadMoreError: UiError? = null,
     val suggestions: List<String> = emptyList(),
     val showSuggestions: Boolean = false,
     // Home Discovery
@@ -84,6 +88,12 @@ data class MusicBrowserUiState(
     val isPullRefreshing: Boolean = false,
     val recError: UiError? = null,
     val recLoadMoreError: UiError? = null,
+    // Spotlight Curated Tracks
+    val spotlightTracks: List<MusicSearchItem> = emptyList(),
+    val spotlightNextPage: Int? = 1,
+    val spotlightHasMore: Boolean = true,
+    val spotlightLoadingMore: Boolean = false,
+    val spotlightLoadMoreError: UiError? = null,
     // Spotlight Hydrated Metadata
     val spotlightMetadata: MusicTrackMetadataResponse? = null,
     val spotlightMetadataLoading: Boolean = false,
@@ -102,6 +112,8 @@ data class MusicBrowserUiState(
     val activeMenuTrack: QueueTrack? = null,
     val playlistPickerTrack: QueueTrack? = null,
     val showCreatePlaylistDialog: Boolean = false,
+    // Failed/unplayable tracks hidden from feeds and search
+    val failedVideoIds: Set<String> = emptySet(),
     // Snackbar / Notice feedback
     val noticeMessage: String? = null,
     val noticeIsError: Boolean = false
@@ -171,9 +183,16 @@ class MusicViewModel(
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
     private val seenRecVideoIds = HashSet<String>()
+    private val seenSpotlightVideoIds = HashSet<String>()
+    private val failedVideoIdSet = HashSet<String>()
+    private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var discoveryJob: Job? = null
     private var searchJob: Job? = null
+    private var searchMoreJob: Job? = null
+    private var searchOverflowBuffer: List<MusicSearchItem> = emptyList()
+    private var searchFallbackStep: Int = 0
+    private var searchUsedContinuation: Boolean = false
     private var suggestionJob: Job? = null
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
@@ -197,6 +216,12 @@ class MusicViewModel(
                     firestoreUserDataRepository.saveHistoryEntry(uid, entry)
                 }
             }
+        }
+        playerController.onTrackFailed = { failedTrack, _ ->
+            markAndHideFailedTrack(failedTrack)
+        }
+        playerController.isTrackHidden = { videoId ->
+            isTrackHidden(videoId)
         }
         playerController.isLyricsDeleted = { videoId ->
             videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
@@ -607,6 +632,86 @@ class MusicViewModel(
         pushScreen(MusicScreen.Settings)
     }
 
+    private fun effectiveHiddenIds(): Set<String> {
+        if (failedVideoIdSet.isEmpty()) return emptySet()
+        val offlineIds = userLibraryRepository.state.value.offlineIds
+        return if (offlineIds.isEmpty()) {
+            failedVideoIdSet.toSet()
+        } else {
+            failedVideoIdSet.filterTo(HashSet()) { it !in offlineIds }
+        }
+    }
+
+    private fun isTrackHidden(videoId: String?): Boolean {
+        if (videoId.isNullOrBlank()) return false
+        return videoId in failedVideoIdSet && videoId !in userLibraryRepository.state.value.offlineIds
+    }
+
+    private fun markAndHideFailedTrack(track: QueueTrack) {
+        val vid = track.videoId
+        if (vid.isBlank()) return
+        if (vid in userLibraryRepository.state.value.offlineIds) return
+        if (!networkMonitor.checkCurrentConnectivity()) return
+
+        val newlyAdded = failedVideoIdSet.add(vid)
+        val hiddenIds = effectiveHiddenIds()
+        if (searchOverflowBuffer.isNotEmpty()) {
+            searchOverflowBuffer = searchOverflowBuffer.filter { it.videoId == null || it.videoId !in hiddenIds }
+        }
+
+        _uiState.update { st ->
+            val nextMixes = st.songMixes.filter { it.videoId == null || it.videoId !in hiddenIds }
+            val nextSections = st.homeSections.map { shelf ->
+                shelf.copy(items = shelf.items.filter { it.videoId == null || it.videoId !in hiddenIds })
+            }.filter { it.items.isNotEmpty() }
+            val nextBatches = st.recBatches.map { batch ->
+                batch.copy(items = batch.items.filter { it.videoId == null || it.videoId !in hiddenIds })
+            }.filter { it.items.isNotEmpty() }
+            val nextSpotlightList = st.spotlightTracks.filter { it.videoId == null || it.videoId !in hiddenIds }
+            val nextSearchResults = st.searchResults.filter { it.videoId == null || it.videoId !in hiddenIds }
+            val nextSpotlightCard = st.discoverSpotlight?.takeIf { it.track.videoId !in hiddenIds }
+            val clearSpotlightMeta = st.spotlightMetadata?.track?.videoId in hiddenIds
+            val nextAlbum = st.albumDetails?.let { alb ->
+                val kept = alb.tracks.filter { it.videoId !in hiddenIds }
+                if (kept.size == alb.tracks.size) alb
+                else alb.copy(tracks = kept, trackCount = "${kept.size} tracks")
+            }
+            val nextArtist = st.artistDetails?.let { art ->
+                val kept = art.topSongs.filter { it.videoId == null || it.videoId !in hiddenIds }
+                if (kept.size == art.topSongs.size) art else art.copy(topSongs = kept)
+            }
+            val nextPlaylist = st.playlistDetails?.let { pl ->
+                val kept = pl.tracks.filter { it.videoId !in hiddenIds }
+                if (kept.size == pl.tracks.size) pl
+                else pl.copy(tracks = kept, trackCount = "${kept.size} tracks")
+            }
+
+            st.copy(
+                failedVideoIds = failedVideoIdSet.toSet(),
+                songMixes = nextMixes,
+                homeSections = nextSections,
+                recBatches = nextBatches,
+                spotlightTracks = nextSpotlightList,
+                searchResults = nextSearchResults,
+                discoverSpotlight = nextSpotlightCard,
+                spotlightMetadata = if (clearSpotlightMeta) null else st.spotlightMetadata,
+                spotlightMetadataLoading = if (clearSpotlightMeta) false else st.spotlightMetadataLoading,
+                spotlightMetadataError = if (clearSpotlightMeta) null else st.spotlightMetadataError,
+                albumDetails = nextAlbum,
+                artistDetails = nextArtist,
+                playlistDetails = nextPlaylist
+            )
+        }
+
+        playerController.removeFailedTracks(hiddenIds, advanceIfActiveFailed = true)
+        if (playerController.state.value.activeTrack == null && _uiState.value.currentScreen is MusicScreen.NowPlaying) {
+            navigateBack()
+        }
+        if (newlyAdded) {
+            showErrorNotice("Hid \"${track.title}\" (unavailable or server error)")
+        }
+    }
+
     fun openAlbum(browseId: String, titleHint: String? = null) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
@@ -619,7 +724,13 @@ class MusicViewModel(
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val details = repository.getAlbumDetails(cleanId)
-                _uiState.update { it.copy(albumDetails = details, albumLoading = false, albumError = null) }
+                val hiddenIds = effectiveHiddenIds()
+                val sanitized = if (hiddenIds.isEmpty()) details else {
+                    val kept = details.tracks.filter { it.videoId !in hiddenIds }
+                    if (kept.size == details.tracks.size) details
+                    else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
+                }
+                _uiState.update { it.copy(albumDetails = sanitized, albumLoading = false, albumError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -649,7 +760,12 @@ class MusicViewModel(
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val details = repository.getArtistDetails(cleanId)
-                _uiState.update { it.copy(artistDetails = details, artistLoading = false, artistError = null) }
+                val hiddenIds = effectiveHiddenIds()
+                val sanitized = if (hiddenIds.isEmpty()) details else {
+                    val kept = details.topSongs.filter { it.videoId == null || it.videoId !in hiddenIds }
+                    if (kept.size == details.topSongs.size) details else details.copy(topSongs = kept)
+                }
+                _uiState.update { it.copy(artistDetails = sanitized, artistLoading = false, artistError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -679,7 +795,13 @@ class MusicViewModel(
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val details = repository.getPlaylistDetails(cleanId)
-                _uiState.update { it.copy(playlistDetails = details, playlistLoading = false, playlistError = null) }
+                val hiddenIds = effectiveHiddenIds()
+                val sanitized = if (hiddenIds.isEmpty()) details else {
+                    val kept = details.tracks.filter { it.videoId !in hiddenIds }
+                    if (kept.size == details.tracks.size) details
+                    else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
+                }
+                _uiState.update { it.copy(playlistDetails = sanitized, playlistLoading = false, playlistError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -848,6 +970,11 @@ class MusicViewModel(
                 songMixes = emptyList(),
                 homeSections = emptyList(),
                 recBatches = emptyList(),
+                spotlightTracks = emptyList(),
+                spotlightNextPage = 1,
+                spotlightHasMore = true,
+                spotlightLoadingMore = false,
+                spotlightLoadMoreError = null,
                 spotlightMetadata = null,
                 spotlightMetadataLoading = false,
                 spotlightMetadataError = null
@@ -868,6 +995,8 @@ class MusicViewModel(
 
                 val seen = HashSet<String>()
                 seenRecVideoIds.clear()
+                seenSpotlightVideoIds.clear()
+                spotlightHasUserLoadedMore = false
                 pullRefreshPage = 1
 
                 repository.loadDiscoveryFeedProgressive(
@@ -881,16 +1010,17 @@ class MusicViewModel(
                     when (chunk) {
                         is MusicDiscoverSectionChunk.CachedFull -> {
                             val data = chunk.response
+                            val hiddenIds = effectiveHiddenIds()
                             val (cleanMixes, cleanSections) = withContext(Dispatchers.Default) {
                                 val mixes = data.songMixes.ifEmpty { data.recommendations }.filter { item ->
                                     val vid = item.videoId
-                                    vid != null && seen.add(vid)
+                                    vid != null && vid !in hiddenIds && seen.add(vid)
                                 }
                                 val sections = data.homeSections.map { shelf ->
                                     shelf.copy(
                                         items = shelf.items.filter { item ->
                                             val vid = item.videoId
-                                            if (vid != null) seen.add(vid) else item.title.isNotBlank()
+                                            if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
                                         }
                                     )
                                 }.filter { it.items.isNotEmpty() }
@@ -900,15 +1030,29 @@ class MusicViewModel(
                             seenRecVideoIds.clear()
                             seenRecVideoIds.addAll(seen)
 
+                            val initialSpotlight = (
+                                cleanSections.firstOrNull()?.items?.filter { it.videoId != null }?.take(8)
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: cleanMixes.drop(8).take(8).ifEmpty { cleanMixes.take(8) }
+                                )
+                            seenSpotlightVideoIds.clear()
+                            initialSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                            val safeSpotlight = data.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+
                             _uiState.update {
                                 it.copy(
-                                    discoverSpotlight = data.spotlight,
+                                    discoverSpotlight = safeSpotlight,
                                     featuredArtists = data.featuredArtists,
                                     songMixes = cleanMixes,
                                     homeSections = cleanSections,
                                     recBatches = emptyList(),
                                     recNextPage = data.nextPage,
                                     recHasMore = data.hasMore,
+                                    spotlightTracks = initialSpotlight,
+                                    spotlightNextPage = data.nextPage ?: 1,
+                                    spotlightHasMore = data.hasMore,
+                                    spotlightLoadingMore = false,
+                                    spotlightLoadMoreError = null,
                                     recLoadingInitial = false,
                                     loadingNextSectionLabel = null,
                                     recError = null,
@@ -916,25 +1060,37 @@ class MusicViewModel(
                                 )
                             }
 
-                            val spotlightTrack = data.spotlight?.track ?: cleanMixes.firstOrNull()
+                            val spotlightTrack = safeSpotlight?.track ?: cleanMixes.firstOrNull()
                             if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
                                 loadSpotlightMetadata(spotlightTrack)
                             }
                         }
 
                         is MusicDiscoverSectionChunk.SongMixesReady -> {
+                            val hiddenIds = effectiveHiddenIds()
                             val cleanMixes = withContext(Dispatchers.Default) {
                                 chunk.songMixes.filter { item ->
                                     val vid = item.videoId
-                                    vid != null && seen.add(vid)
+                                    vid != null && vid !in hiddenIds && seen.add(vid)
                                 }
                             }
                             seenRecVideoIds.addAll(seen)
-                            _uiState.update {
-                                it.copy(
+                            val fallbackSpotlight = cleanMixes.drop(8).take(8).ifEmpty { cleanMixes.take(8) }
+                            _uiState.update { st ->
+                                val nextSpotlight = if (!spotlightHasUserLoadedMore && st.spotlightTracks.isEmpty()) {
+                                    seenSpotlightVideoIds.clear()
+                                    fallbackSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                                    fallbackSpotlight
+                                } else {
+                                    st.spotlightTracks
+                                }
+                                st.copy(
                                     songMixes = cleanMixes,
                                     recNextPage = chunk.nextPage,
                                     recHasMore = chunk.hasMore,
+                                    spotlightTracks = nextSpotlight,
+                                    spotlightNextPage = chunk.nextPage ?: 1,
+                                    spotlightHasMore = chunk.hasMore,
                                     recLoadingInitial = false,
                                     loadingNextSectionLabel = chunk.nextLoadingLabel,
                                     recError = null,
@@ -953,10 +1109,11 @@ class MusicViewModel(
                         }
 
                         is MusicDiscoverSectionChunk.HomeShelfReady -> {
+                            val hiddenIds = effectiveHiddenIds()
                             val cleanItems = withContext(Dispatchers.Default) {
                                 chunk.shelf.items.filter { item ->
                                     val vid = item.videoId
-                                    if (vid != null) seen.add(vid) else item.title.isNotBlank()
+                                    if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
                                 }
                             }
                             seenRecVideoIds.addAll(seen)
@@ -964,8 +1121,19 @@ class MusicViewModel(
                                 val cleanShelf = chunk.shelf.copy(items = cleanItems)
                                 _uiState.update { st ->
                                     val updated = st.homeSections.filterNot { it.id == cleanShelf.id } + cleanShelf
+                                    val playable = cleanItems.filter { it.videoId != null }.take(8)
+                                    val shouldSeedFromFirstShelf =
+                                        !spotlightHasUserLoadedMore && st.homeSections.isEmpty() && playable.isNotEmpty()
+                                    val nextSpotlight = if (shouldSeedFromFirstShelf) {
+                                        seenSpotlightVideoIds.clear()
+                                        playable.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                                        playable
+                                    } else {
+                                        st.spotlightTracks
+                                    }
                                     st.copy(
                                         homeSections = updated,
+                                        spotlightTracks = nextSpotlight,
                                         loadingNextSectionLabel = chunk.nextLoadingLabel
                                     )
                                 }
@@ -977,13 +1145,24 @@ class MusicViewModel(
                         }
 
                         is MusicDiscoverSectionChunk.SpotlightReady -> {
+                            val hiddenIds = effectiveHiddenIds()
+                            val safeSpotlight = chunk.spotlight?.takeIf { it.track.videoId !in hiddenIds }
                             _uiState.update { st ->
+                                val nextSpotlight = if (!spotlightHasUserLoadedMore && st.spotlightTracks.isEmpty()) {
+                                    val fb = st.songMixes.drop(8).take(8).ifEmpty { st.songMixes.take(8) }
+                                    seenSpotlightVideoIds.clear()
+                                    fb.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                                    fb
+                                } else {
+                                    st.spotlightTracks
+                                }
                                 st.copy(
-                                    discoverSpotlight = chunk.spotlight,
+                                    discoverSpotlight = safeSpotlight,
+                                    spotlightTracks = nextSpotlight,
                                     loadingNextSectionLabel = null
                                 )
                             }
-                            val spotlightTrack = chunk.spotlight?.track ?: _uiState.value.songMixes.firstOrNull()
+                            val spotlightTrack = safeSpotlight?.track ?: _uiState.value.songMixes.firstOrNull()
                             if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
                                 delay(220L)
                                 loadSpotlightMetadata(spotlightTrack)
@@ -1076,9 +1255,10 @@ class MusicViewModel(
                         languages = prefs.selectedLanguages,
                         tasteProfile = tasteProfile
                     )
+                    val hiddenIds = effectiveHiddenIds()
                     val fresh = data.recommendations.filter { item ->
                         val vid = item.videoId
-                        vid != null && seenRecVideoIds.add(vid)
+                        vid != null && vid !in hiddenIds && seenRecVideoIds.add(vid)
                     }
                     latestNextPage = data.nextPage
                     latestHasMore = data.hasMore
@@ -1125,6 +1305,90 @@ class MusicViewModel(
         }
     }
 
+    fun loadMoreSpotlightTracks() {
+        val st = _uiState.value
+        if (st.spotlightLoadingMore || !st.spotlightHasMore) return
+        val prefs = preferences.value
+        spotlightHasUserLoadedMore = true
+
+        if (seenSpotlightVideoIds.isEmpty()) {
+            st.spotlightTracks.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+        }
+
+        _uiState.update { it.copy(spotlightLoadingMore = true, spotlightLoadMoreError = null) }
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                var currentPage: Int? = st.spotlightNextPage ?: 1
+                var attempts = 0
+                var latestNextPage: Int? = currentPage
+                var latestHasMore = st.spotlightHasMore
+                val collected = mutableListOf<MusicSearchItem>()
+                val excludedIds = libraryState.value.dislikedIds + effectiveHiddenIds()
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+
+                while (currentPage != null && attempts < 3 && collected.size < 8) {
+                    attempts++
+                    val data = repository.getDiscoveryFeed(
+                        source = prefs.searchSource,
+                        page = currentPage,
+                        seedVideoId = st.discoverSpotlight?.track?.videoId,
+                        seedQuery = st.discoverSpotlight?.track?.title,
+                        mood = st.selectedMood,
+                        languages = prefs.selectedLanguages,
+                        tasteProfile = tasteProfile
+                    )
+                    val pool = (
+                        data.recommendations +
+                            data.songMixes +
+                            data.homeSections.flatMap { it.items } +
+                            data.trending
+                        )
+                    for (item in pool) {
+                        val vid = item.videoId ?: continue
+                        if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO) continue
+                        if (vid in excludedIds) continue
+                        if (seenSpotlightVideoIds.add(vid)) {
+                            collected.add(item)
+                            if (collected.size >= 10) break
+                        }
+                    }
+                    latestNextPage = data.nextPage
+                    latestHasMore = data.hasMore
+                    if (collected.isEmpty() && data.hasMore && data.nextPage != null && data.nextPage != currentPage) {
+                        currentPage = data.nextPage
+                    } else {
+                        break
+                    }
+                }
+
+                _uiState.update { s ->
+                    val existingIds = s.spotlightTracks.mapNotNull { it.videoId }.toHashSet()
+                    val dedupedNew = collected.filter { it.videoId != null && it.videoId !in existingIds }
+                    s.copy(
+                        spotlightTracks = s.spotlightTracks + dedupedNew,
+                        spotlightNextPage = latestNextPage,
+                        spotlightHasMore = latestHasMore && latestNextPage != null,
+                        spotlightLoadingMore = false,
+                        spotlightLoadMoreError = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        spotlightLoadingMore = false,
+                        spotlightLoadMoreError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load more spotlight tracks.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * Pull-to-refresh: fetches fresh music items and prepends them to the top of Song Mixes
      * (or the open Playlist), preserving all previously loaded items below.
@@ -1147,10 +1411,11 @@ class MusicViewModel(
                         val existingIds = withContext(Dispatchers.Default) {
                             currentPlaylist.tracks.map { it.videoId }.toSet()
                         }
+                        val hiddenIds = effectiveHiddenIds()
                         var newTracks = try {
                             val fetched = repository.getPlaylistDetails(screen.playlistId).tracks
                             withContext(Dispatchers.Default) {
-                                fetched.filter { it.videoId !in existingIds }
+                                fetched.filter { it.videoId !in existingIds && it.videoId !in hiddenIds }
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -1171,7 +1436,7 @@ class MusicViewModel(
                             )
                             newTracks = withContext(Dispatchers.Default) {
                                 fresh.recommendations
-                                    .filter { it.videoId != null && it.videoId !in existingIds }
+                                    .filter { it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds }
                                     .take(8)
                                     .map { item ->
                                         MusicAlbumTrack(
@@ -1217,6 +1482,7 @@ class MusicViewModel(
                         if (pageToFetch > 40) pageToFetch = 1
                         pullRefreshPage = if (pageToFetch >= 40) 1 else pageToFetch + 1
 
+                        val hiddenIds = effectiveHiddenIds()
                         val firstResp = repository.getDiscoveryFeed(
                             source = prefs.searchSource,
                             page = pageToFetch,
@@ -1226,7 +1492,9 @@ class MusicViewModel(
                             bypassCache = true
                         )
                         var fresh = withContext(Dispatchers.Default) {
-                            firstResp.recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                            firstResp.recommendations.filter {
+                                it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds
+                            }
                         }
 
                         if (fresh.isEmpty()) {
@@ -1241,7 +1509,9 @@ class MusicViewModel(
                                 bypassCache = true
                             )
                             fresh = withContext(Dispatchers.Default) {
-                                secondResp.recommendations.filter { it.videoId != null && it.videoId !in existingIds }
+                                secondResp.recommendations.filter {
+                                    it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds
+                                }
                             }
                             pageToFetch = fallbackPage
                         }
@@ -1287,7 +1557,11 @@ class MusicViewModel(
 
     fun closeSearch() {
         searchJob?.cancel()
+        searchMoreJob?.cancel()
         suggestionJob?.cancel()
+        searchOverflowBuffer = emptyList()
+        searchFallbackStep = 0
+        searchUsedContinuation = false
         _uiState.update {
             it.copy(
                 isHeaderSearchOpen = false,
@@ -1296,7 +1570,11 @@ class MusicViewModel(
                 searchFilter = "",
                 searchResults = emptyList(),
                 searchLoading = false,
+                searchLoadingMore = false,
+                searchHasMore = false,
+                searchContinuationToken = null,
                 searchError = null,
+                searchLoadMoreError = null,
                 suggestions = emptyList(),
                 showSuggestions = false
             )
@@ -1311,7 +1589,23 @@ class MusicViewModel(
         if (trimmed.length < 2) {
             _uiState.update { it.copy(suggestions = emptyList(), showSuggestions = false) }
             if (trimmed.isEmpty()) {
-                _uiState.update { it.copy(submittedQuery = "", searchResults = emptyList(), searchError = null) }
+                searchJob?.cancel()
+                searchMoreJob?.cancel()
+                searchOverflowBuffer = emptyList()
+                searchFallbackStep = 0
+                searchUsedContinuation = false
+                _uiState.update {
+                    it.copy(
+                        submittedQuery = "",
+                        searchResults = emptyList(),
+                        searchLoading = false,
+                        searchLoadingMore = false,
+                        searchHasMore = false,
+                        searchContinuationToken = null,
+                        searchError = null,
+                        searchLoadMoreError = null
+                    )
+                }
             }
             return
         }
@@ -1347,11 +1641,17 @@ class MusicViewModel(
     fun submitSearch(queryOverride: String? = null) {
         val q = (queryOverride ?: _uiState.value.searchQuery).trim()
         if (q.isEmpty()) return
-        _uiState.update {
-            it.copy(
+        _uiState.update { st ->
+            val nextStack = if (st.currentScreen is MusicScreen.Search) {
+                st.navStack
+            } else {
+                st.navStack + MusicScreen.Search
+            }
+            st.copy(
                 searchQuery = q,
                 showSuggestions = false,
-                navStack = listOf(MusicScreen.Home)
+                isHeaderSearchOpen = false,
+                navStack = nextStack
             )
         }
         executeSearch(q, keepSuggestionsOpen = false)
@@ -1369,12 +1669,20 @@ class MusicViewModel(
         val source = preferences.value.searchSource
 
         searchJob?.cancel()
+        searchMoreJob?.cancel()
+        searchOverflowBuffer = emptyList()
+        searchFallbackStep = 0
+        searchUsedContinuation = false
         _uiState.update {
             it.copy(
                 submittedQuery = cleanQ,
                 searchFilter = filter,
                 searchLoading = true,
+                searchLoadingMore = false,
+                searchHasMore = false,
+                searchContinuationToken = null,
                 searchError = null,
+                searchLoadMoreError = null,
                 showSuggestions = if (keepSuggestionsOpen) it.showSuggestions else false
             )
         }
@@ -1382,16 +1690,161 @@ class MusicViewModel(
         searchJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val res = repository.search(cleanQ, source, filter, bypassCache)
-                _uiState.update { it.copy(searchResults = res.results, searchLoading = false, searchError = null) }
+                val hiddenIds = effectiveHiddenIds()
+                val ranked = withContext(Dispatchers.Default) {
+                    val visible = res.results.filter { it.videoId == null || it.videoId !in hiddenIds }
+                    rankSearchResults(visible, cleanQ, filter)
+                }
+                val initialPage = ranked.take(SEARCH_PAGE_SIZE)
+                searchOverflowBuffer = if (ranked.size > SEARCH_PAGE_SIZE) {
+                    ranked.drop(SEARCH_PAGE_SIZE)
+                } else {
+                    emptyList()
+                }
+                val canLoadMore = searchOverflowBuffer.isNotEmpty() ||
+                    res.hasMore ||
+                    !res.continuationToken.isNullOrBlank()
+                _uiState.update {
+                    it.copy(
+                        searchResults = initialPage,
+                        searchLoading = false,
+                        searchLoadingMore = false,
+                        searchHasMore = canLoadMore,
+                        searchContinuationToken = res.continuationToken,
+                        searchError = null,
+                        searchLoadMoreError = null
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         searchLoading = false,
+                        searchLoadingMore = false,
+                        searchHasMore = false,
                         searchError = ErrorMapper.toUiError(
                             e,
                             fallbackMessage = "Search failed. Please try again.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMoreSearchResults() {
+        val st = _uiState.value
+        if (st.searchLoading || st.searchLoadingMore || !st.searchHasMore) return
+        val cleanQ = st.submittedQuery.ifBlank { st.searchQuery }.trim()
+        if (cleanQ.isEmpty()) return
+        val filter = st.searchFilter
+        val source = preferences.value.searchSource
+
+        searchMoreJob?.cancel()
+        _uiState.update { it.copy(searchLoadingMore = true, searchLoadMoreError = null) }
+
+        searchMoreJob = viewModelScope.launch(vmErrorHandler) {
+            try {
+                val existingKeys = st.searchResults.mapTo(HashSet()) { searchItemKey(it) }
+                val collected = mutableListOf<MusicSearchItem>()
+
+                val hiddenIds = effectiveHiddenIds()
+
+                // 1. Drain buffered ranked items first
+                if (searchOverflowBuffer.isNotEmpty()) {
+                    val remaining = mutableListOf<MusicSearchItem>()
+                    for (item in searchOverflowBuffer) {
+                        if (item.videoId != null && item.videoId in hiddenIds) continue
+                        val key = searchItemKey(item)
+                        if (collected.size < SEARCH_PAGE_SIZE) {
+                            if (existingKeys.add(key)) {
+                                collected.add(item)
+                            }
+                        } else {
+                            remaining.add(item)
+                        }
+                    }
+                    searchOverflowBuffer = remaining
+                }
+
+                // 2. Fetch real continuations / fallback pages if needed
+                var token = st.searchContinuationToken
+                var attempts = 0
+                val supportsSongFallback = filter.isEmpty() || filter == "all" || filter == "songs" || filter == "videos"
+
+                while (collected.size < SEARCH_PAGE_SIZE && attempts < 3) {
+                    attempts++
+                    val moreResp: MusicSearchResponse? = when {
+                        !token.isNullOrBlank() -> {
+                            repository.searchMore(cleanQ, source, filter, token)
+                        }
+                        !searchUsedContinuation -> {
+                            searchUsedContinuation = true
+                            repository.searchMore(cleanQ, source, filter, null)
+                        }
+                        supportsSongFallback && searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size -> {
+                            val suffix = SEARCH_FALLBACK_SUFFIXES[searchFallbackStep++]
+                            val fallbackFilter = if (filter.isEmpty()) "songs" else filter
+                            repository.search("$cleanQ $suffix", source, fallbackFilter, bypassCache = true)
+                        }
+                        else -> null
+                    }
+
+                    if (moreResp == null) break
+
+                    token = moreResp.continuationToken
+                    val freshRanked = withContext(Dispatchers.Default) {
+                        val visible = moreResp.results.filter { it.videoId == null || it.videoId !in hiddenIds }
+                        rankSearchResults(visible, cleanQ, filter)
+                    }
+                    val overflow = mutableListOf<MusicSearchItem>()
+                    for (item in freshRanked) {
+                        val key = searchItemKey(item)
+                        if (!existingKeys.add(key)) continue
+                        if (collected.size < SEARCH_PAGE_SIZE) {
+                            collected.add(item)
+                        } else {
+                            overflow.add(item)
+                        }
+                    }
+                    if (overflow.isNotEmpty()) {
+                        searchOverflowBuffer = searchOverflowBuffer + overflow
+                    }
+
+                    if (token == null && searchUsedContinuation &&
+                        (!supportsSongFallback || searchFallbackStep >= SEARCH_FALLBACK_SUFFIXES.size)
+                    ) {
+                        break
+                    }
+                }
+
+                val hasMoreNext = searchOverflowBuffer.isNotEmpty() ||
+                    !token.isNullOrBlank() ||
+                    !searchUsedContinuation ||
+                    (supportsSongFallback && searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size)
+
+                _uiState.update { current ->
+                    val currentKeys = current.searchResults.mapTo(HashSet()) { searchItemKey(it) }
+                    val safeAppend = collected.filter { currentKeys.add(searchItemKey(it)) }
+                    current.copy(
+                        searchResults = current.searchResults + safeAppend,
+                        searchLoadingMore = false,
+                        searchHasMore = hasMoreNext && (safeAppend.isNotEmpty() || !token.isNullOrBlank()),
+                        searchContinuationToken = token,
+                        searchLoadMoreError = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        searchLoadingMore = false,
+                        searchLoadMoreError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load more search results.",
                             isOnline = networkMonitor.checkCurrentConnectivity()
                         )
                     )
@@ -1426,7 +1879,7 @@ class MusicViewModel(
             }
             MusicItemType.SONG, MusicItemType.VIDEO -> {
                 val track = item.toQueueTrack()
-                if (track == null) {
+                if (track == null || isTrackHidden(track.videoId)) {
                     showErrorNotice("This track cannot be played.")
                     return
                 }
@@ -1435,15 +1888,20 @@ class MusicViewModel(
                     if (openPlayerOnPlay) openNowPlaying()
                     return
                 }
+                val hiddenIds = effectiveHiddenIds()
                 if (contextQueue.size <= 16) {
-                    val qTracks = contextQueue.mapNotNull { it.toQueueTrack() }.ifEmpty { listOf(track) }
+                    val qTracks = contextQueue.mapNotNull { it.toQueueTrack() }
+                        .filter { it.videoId !in hiddenIds }
+                        .ifEmpty { listOf(track) }
                     val idx = qTracks.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
                     playerController.loadAndPlayTrack(track, qTracks, idx)
                     if (openPlayerOnPlay) openNowPlaying()
                 } else {
                     viewModelScope.launch(vmErrorHandler) {
                         val (qTracks, idx) = withContext(Dispatchers.Default) {
-                            val mapped = contextQueue.mapNotNull { it.toQueueTrack() }.ifEmpty { listOf(track) }
+                            val mapped = contextQueue.mapNotNull { it.toQueueTrack() }
+                                .filter { it.videoId !in hiddenIds }
+                                .ifEmpty { listOf(track) }
                             val foundIdx = mapped.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
                             mapped to foundIdx
                         }
@@ -1461,27 +1919,36 @@ class MusicViewModel(
             showErrorNotice("No playable tracks found in this collection.")
             return
         }
+        val hiddenIds = effectiveHiddenIds()
         viewModelScope.launch(vmErrorHandler) {
             val tracks = withContext(Dispatchers.Default) {
-                mixes.mapNotNull { it.toQueueTrack() }
+                mixes.mapNotNull { it.toQueueTrack() }.filter { it.videoId !in hiddenIds }
             }
             playTracksQueue(tracks, 0, openPlayer = true)
         }
     }
 
     fun playTracksQueue(tracks: List<QueueTrack>, startIndex: Int = 0, openPlayer: Boolean = true) {
-        if (tracks.isEmpty()) {
+        val hiddenIds = effectiveHiddenIds()
+        val targetTrack = tracks.getOrNull(startIndex)
+        val filtered = tracks.filter { it.videoId !in hiddenIds }
+        if (filtered.isEmpty()) {
             showErrorNotice("No playable tracks found in this collection.")
             return
         }
-        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
-        playerController.loadAndPlayTrack(tracks[safeIdx], tracks, safeIdx)
+        val resolvedIdx = if (targetTrack != null) {
+            filtered.indexOfFirst { it.videoId == targetTrack.videoId }.takeIf { it >= 0 }
+                ?: startIndex.coerceIn(0, filtered.lastIndex)
+        } else {
+            startIndex.coerceIn(0, filtered.lastIndex)
+        }
+        playerController.loadAndPlayTrack(filtered[resolvedIdx], filtered, resolvedIdx)
         if (openPlayer) openNowPlaying()
     }
 
     fun playNext(item: MusicSearchItem) {
         val track = item.toQueueTrack()
-        if (track == null) {
+        if (track == null || isTrackHidden(track.videoId)) {
             showErrorNotice("This item cannot be queued.")
             return
         }
@@ -1491,7 +1958,7 @@ class MusicViewModel(
 
     fun addToQueue(item: MusicSearchItem) {
         val track = item.toQueueTrack()
-        if (track == null) {
+        if (track == null || isTrackHidden(track.videoId)) {
             showErrorNotice("This item cannot be added to the queue.")
             return
         }
@@ -1514,7 +1981,7 @@ class MusicViewModel(
     fun openSearchScreen() {
         _uiState.update { st ->
             if (st.currentScreen is MusicScreen.Search) st
-            else st.copy(navStack = st.navStack + MusicScreen.Search, isHeaderSearchOpen = true)
+            else st.copy(navStack = st.navStack + MusicScreen.Search, isHeaderSearchOpen = false)
         }
     }
 
@@ -1870,17 +2337,29 @@ class MusicViewModel(
     }
 
     fun startRadioFromTrack(track: QueueTrack) {
+        if (isTrackHidden(track.videoId)) {
+            showErrorNotice("This track is unavailable.")
+            return
+        }
         playerController.startRadioFromTrack(track)
         openNowPlaying()
         showNotice("Starting radio from \"${track.title}\"")
     }
 
     fun playNextTrack(track: QueueTrack) {
+        if (isTrackHidden(track.videoId)) {
+            showErrorNotice("This track is unavailable.")
+            return
+        }
         playerController.playTrackNext(track)
         showNotice("Playing \"${track.title}\" next")
     }
 
     fun addTrackToQueueDirect(track: QueueTrack) {
+        if (isTrackHidden(track.videoId)) {
+            showErrorNotice("This track is unavailable.")
+            return
+        }
         playerController.addTrackToQueue(track)
         showNotice("Added \"${track.title}\" to queue")
     }
@@ -1904,6 +2383,148 @@ class MusicViewModel(
         noticeJob = viewModelScope.launch {
             delay(durationMs)
             _uiState.update { it.copy(noticeMessage = null, noticeIsError = false) }
+        }
+    }
+
+    companion object {
+        private const val SEARCH_PAGE_SIZE = 20
+        private val SEARCH_FALLBACK_SUFFIXES = listOf("songs", "hits", "official audio", "live")
+        private val PUNCT_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val SEARCH_COMPILATION_REGEX = Regex(
+            "\\b(nonstop|non-stop|jukebox|mashup|1 hour|2 hour|3 hour|full album|audio jukebox|back to back|ringtone|status video)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val SEARCH_VARIANT_REGEX = Regex(
+            "\\b(slowed|reverb|8d|nightcore|karaoke|instrumental|sped up)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        internal fun searchItemKey(item: MusicSearchItem): String =
+            "${item.type.name}_${item.videoId ?: item.browseId ?: item.playlistId ?: item.title.lowercase()}"
+
+        internal fun normalizeSearchText(raw: String): String =
+            raw.lowercase()
+                .replace(PUNCT_REGEX, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+
+        /**
+         * Organizes search results so that songs matching the searched artist or song name
+         * appear at the top, prioritizing relevant playable tracks while deduplicating entries.
+         */
+        internal fun rankSearchResults(
+            items: List<MusicSearchItem>,
+            query: String,
+            filter: String = ""
+        ): List<MusicSearchItem> {
+            if (items.isEmpty()) return emptyList()
+            val seen = HashSet<String>()
+            val deduped = items.filter { seen.add(searchItemKey(it)) }
+            val queryNorm = normalizeSearchText(query)
+            if (queryNorm.isEmpty()) return deduped
+
+            val queryTokens = queryNorm.split(' ').filter { it.isNotEmpty() }
+            val cleanFilter = filter.trim().lowercase()
+            val prioritizeSongs = cleanFilter.isEmpty() || cleanFilter == "all" ||
+                cleanFilter == "songs" || cleanFilter == "videos"
+            val queryAsksCompilation = SEARCH_COMPILATION_REGEX.containsMatchIn(queryNorm)
+            val queryAsksVariant = SEARCH_VARIANT_REGEX.containsMatchIn(queryNorm)
+
+            return deduped.withIndex()
+                .sortedWith(
+                    compareByDescending<IndexedValue<MusicSearchItem>> { (idx, item) ->
+                        scoreSearchItem(
+                            item = item,
+                            queryNorm = queryNorm,
+                            queryTokens = queryTokens,
+                            prioritizeSongs = prioritizeSongs,
+                            cleanFilter = cleanFilter,
+                            queryAsksCompilation = queryAsksCompilation,
+                            queryAsksVariant = queryAsksVariant,
+                            originalIndex = idx
+                        )
+                    }.thenBy { it.index }
+                )
+                .map { it.value }
+        }
+
+        private fun scoreSearchItem(
+            item: MusicSearchItem,
+            queryNorm: String,
+            queryTokens: List<String>,
+            prioritizeSongs: Boolean,
+            cleanFilter: String,
+            queryAsksCompilation: Boolean,
+            queryAsksVariant: Boolean,
+            originalIndex: Int
+        ): Int {
+            var score = 0
+
+            // 1. Item type priority
+            if (prioritizeSongs) {
+                score += when (item.type) {
+                    MusicItemType.SONG -> 5000
+                    MusicItemType.VIDEO -> 4000
+                    MusicItemType.ARTIST -> 1500
+                    MusicItemType.ALBUM -> 1200
+                    MusicItemType.PLAYLIST -> 800
+                }
+            } else {
+                val matchesExplicitFilter = when (cleanFilter) {
+                    "albums" -> item.type == MusicItemType.ALBUM
+                    "artists", "channels" -> item.type == MusicItemType.ARTIST
+                    "playlists" -> item.type == MusicItemType.PLAYLIST
+                    else -> false
+                }
+                if (matchesExplicitFilter) score += 5000
+            }
+
+            // 2. Title & Artist relevance
+            val titleNorm = normalizeSearchText(item.title)
+            val artistList = item.artists.map { normalizeSearchText(it.name) }.filter { it.isNotEmpty() }
+            val artistsNorm = artistList.joinToString(" ").ifEmpty { normalizeSearchText(item.subtitle) }
+            val subtitleNorm = normalizeSearchText(item.subtitle)
+
+            when {
+                titleNorm == queryNorm -> score += 2600
+                titleNorm.startsWith(queryNorm) -> score += 1700
+                titleNorm.contains(queryNorm) -> score += 1200
+            }
+
+            when {
+                artistList.any { it == queryNorm } || artistsNorm == queryNorm -> score += 2300
+                artistList.any { it.startsWith(queryNorm) || it.contains(queryNorm) } ||
+                    artistsNorm.contains(queryNorm) ||
+                    subtitleNorm.contains(queryNorm) -> score += 1500
+            }
+
+            if (queryTokens.isNotEmpty()) {
+                val titleHits = queryTokens.count { titleNorm.contains(it) }
+                val artistHits = queryTokens.count { artistsNorm.contains(it) || subtitleNorm.contains(it) }
+                val combinedHits = queryTokens.count {
+                    titleNorm.contains(it) || artistsNorm.contains(it) || subtitleNorm.contains(it)
+                }
+                if (combinedHits == queryTokens.size) {
+                    score += 900
+                }
+                score += titleHits * 260 + artistHits * 240
+                if (queryTokens.size >= 2 && titleHits > 0 && artistHits > 0) {
+                    score += 600
+                }
+            }
+
+            // 3. Quality & clean track preference
+            if (!queryAsksCompilation && SEARCH_COMPILATION_REGEX.containsMatchIn(item.title)) {
+                score -= 900
+            }
+            if (!queryAsksVariant && SEARCH_VARIANT_REGEX.containsMatchIn(item.title)) {
+                score -= 350
+            }
+
+            // Subtle tie-breaker keeping provider's relevance order among equal matches
+            score += (100 - originalIndex).coerceAtLeast(0)
+            return score
         }
     }
 

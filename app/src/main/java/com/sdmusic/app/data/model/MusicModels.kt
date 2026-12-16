@@ -207,7 +207,9 @@ data class MusicSearchResponse(
     val query: String,
     val filter: String,
     val source: MusicSearchSource,
-    val results: List<MusicSearchItem>
+    val results: List<MusicSearchItem>,
+    val continuationToken: String? = null,
+    val hasMore: Boolean = false
 )
 
 @Immutable

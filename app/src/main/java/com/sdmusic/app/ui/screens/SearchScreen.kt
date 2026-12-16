@@ -47,6 +47,7 @@ import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
+import com.sdmusic.app.ui.viewmodel.MusicViewModel
 
 @Composable
 fun SearchScreen(
@@ -58,12 +59,15 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
     onSelectFilter: (String) -> Unit,
+    onLoadMore: () -> Unit,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
     val isDark = isSdDarkTheme()
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
+    val bottomClearance = if (isImeVisible) 16.dp else navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -79,7 +83,6 @@ fun SearchScreen(
 
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
-    val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
@@ -95,6 +98,10 @@ fun SearchScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
+        val visibleSearchResults = remember(uiState.searchResults, uiState.failedVideoIds) {
+            if (uiState.failedVideoIds.isEmpty()) uiState.searchResults
+            else uiState.searchResults.filter { it.videoId == null || it.videoId !in uiState.failedVideoIds }
+        }
 
         LazyColumn(
             modifier = Modifier
@@ -102,7 +109,8 @@ fun SearchScreen(
                 .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor)
-                .imePadding(),
+                .imePadding()
+                .testTag("search_results_list"),
             contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -165,10 +173,10 @@ fun SearchScreen(
                         CircularProgressIndicator()
                     }
                 }
-            } else if (uiState.searchResults.isNotEmpty()) {
+            } else if (visibleSearchResults.isNotEmpty()) {
                 items(
-                    items = uiState.searchResults,
-                    key = { "${it.type.name}_${it.videoId ?: it.browseId ?: it.playlistId ?: it.title}" }
+                    items = visibleSearchResults,
+                    key = { MusicViewModel.searchItemKey(it) }
                 ) { item ->
                     val isCurrent = item.videoId != null && item.videoId == activeVideoId
                     val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
@@ -177,7 +185,7 @@ fun SearchScreen(
                             .fillMaxWidth()
                             .clickable {
                                 keyboard?.hide()
-                                onItemClick(item, uiState.searchResults)
+                                onItemClick(item, visibleSearchResults)
                             }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -216,6 +224,50 @@ fun SearchScreen(
                                     contentDescription = "Track options",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.searchLoadMoreError != null) {
+                    item(key = "search_load_more_err") {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            ErrorBannerCard(
+                                error = uiState.searchLoadMoreError,
+                                onRetry = onLoadMore
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.searchHasMore) {
+                    item(key = "search_see_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    keyboard?.hide()
+                                    onLoadMore()
+                                },
+                                enabled = !uiState.searchLoadingMore,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                modifier = Modifier.testTag("search_see_more_button")
+                            ) {
+                                if (uiState.searchLoadingMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading more...")
+                                } else {
+                                    Text("See More", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }

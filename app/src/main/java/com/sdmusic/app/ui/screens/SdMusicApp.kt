@@ -198,7 +198,16 @@ fun SdMusicApp(viewModel: MusicViewModel) {
     }
 
     val currentScreen = navSlice.currentScreen
-    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying
+    LaunchedEffect(currentScreen, hasActiveTrack) {
+        if (currentScreen is MusicScreen.NowPlaying && !hasActiveTrack) {
+            if (!viewModel.navigateBack()) {
+                viewModel.openHomeTab()
+            }
+        }
+    }
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val hideBottomForKeyboard = isImeVisible && currentScreen is MusicScreen.Search
+    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying && !hideBottomForKeyboard
     val showMiniPlayer = hasActiveTrack && showBottomChrome
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
@@ -346,6 +355,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 currentScreen = currentScreen,
                 showMiniPlayer = showMiniPlayer,
                 showBottomNav = showBottomChrome,
+                hideForKeyboard = hideBottomForKeyboard,
                 isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
                 appBackdropBlurState = appBackdropBlurState,
                 triggerRestartApp = triggerRestartApp,
@@ -428,6 +438,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onRefreshPrepend = viewModel::pullToRefreshPrepend,
         onRetryDiscovery = onRetryDiscovery,
         onLoadMore = viewModel::loadMoreRecommendations,
+        onLoadMoreSpotlight = viewModel::loadMoreSpotlightTracks,
         onItemClick = onItemClick,
         onPlayAllMixes = viewModel::playAllSongMixes,
         onAddToQueue = viewModel::addToQueue,
@@ -481,6 +492,12 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val failedVideoIdsFlow = remember(viewModel) {
+        viewModel.uiState.map { it.failedVideoIds }.distinctUntilChanged()
+    }
+    val failedVideoIds by failedVideoIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.uiState.value.failedVideoIds
+    )
     val activeVideoFlow = remember(viewModel) {
         viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
     }
@@ -500,6 +517,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         authState = authState,
         activeVideoId = activeVideoId,
         hasActiveTrack = activeVideoId != null,
+        failedVideoIds = failedVideoIds,
         onPlayTracks = onPlayTracks,
         onOpenTrackMenu = viewModel::openTrackMenu,
         onCreatePlaylist = onCreatePlaylist,
@@ -546,6 +564,7 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
         onQueryChange = viewModel::onSearchQueryChanged,
         onSubmitSearch = viewModel::submitSearch,
         onSelectFilter = viewModel::onSearchFilterSelected,
+        onLoadMore = viewModel::loadMoreSearchResults,
         onItemClick = onItemClick,
         onOpenTrackMenu = viewModel::openTrackMenu
     )
@@ -561,6 +580,19 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
     val likedIds by likedIdsFlow.collectAsStateWithLifecycle(
         initialValue = viewModel.libraryState.value.likedIds
     )
+    val offlineIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
+    }
+    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.offlineIds
+    )
+    val failedIdsFlow = remember(viewModel) {
+        viewModel.uiState.map { it.failedVideoIds }.distinctUntilChanged()
+    }
+    val failedIds by failedIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.uiState.value.failedVideoIds
+    )
+    val excludedVideoIds = remember(failedIds, offlineIds) { failedIds - offlineIds }
     val activeVideoId = playerState.activeTrack?.videoId
 
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
@@ -600,6 +632,7 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         progressStateFlow = viewModel.progressState,
         prefs = prefs,
         isLiked = activeVideoId != null && activeVideoId in likedIds,
+        excludedVideoIds = excludedVideoIds,
         onToggleLike = viewModel::toggleLikeTrack,
         onOpenTrackMenu = viewModel::openTrackMenu,
         onOpenAddToPlaylist = viewModel::openPlaylistPicker,
@@ -631,6 +664,15 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
 @Composable
 private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val offlineIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
+    }
+    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.offlineIds
+    )
+    val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
+        uiState.failedVideoIds - offlineIds
+    }
     val playerSliceFlow = remember(viewModel) {
         viewModel.playerState
             .map { DetailPlayerSlice(it.activeTrack?.videoId, it.isPlaying) }
@@ -657,6 +699,7 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         error = uiState.albumError,
         activeVideoId = playerSlice.activeVideoId,
         isPlaying = playerSlice.isPlaying,
+        excludedVideoIds = excludedVideoIds,
         onBack = onBack,
         onRetry = onRetry,
         onPlayTracks = onPlayTracks,
@@ -669,6 +712,15 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
 @Composable
 private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val offlineIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
+    }
+    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.offlineIds
+    )
+    val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
+        uiState.failedVideoIds - offlineIds
+    }
     val activeVideoFlow = remember(viewModel) {
         viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
     }
@@ -694,6 +746,7 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         isLoading = uiState.artistLoading,
         error = uiState.artistError,
         activeVideoId = activeVideoId,
+        excludedVideoIds = excludedVideoIds,
         onBack = onBack,
         onRetry = onRetry,
         onItemClick = onItemClick,
@@ -708,6 +761,15 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
 @Composable
 private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val offlineIdsFlow = remember(viewModel) {
+        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
+    }
+    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.libraryState.value.offlineIds
+    )
+    val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
+        uiState.failedVideoIds - offlineIds
+    }
     val activeVideoFlow = remember(viewModel) {
         viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
     }
@@ -729,6 +791,7 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         isPullRefreshing = uiState.isPullRefreshing,
         error = uiState.playlistError,
         activeVideoId = activeVideoId,
+        excludedVideoIds = excludedVideoIds,
         onBack = onBack,
         onRetry = onRetry,
         onRefreshPrepend = viewModel::pullToRefreshPrepend,
@@ -819,6 +882,7 @@ private fun BottomOverlayHost(
     currentScreen: MusicScreen,
     showMiniPlayer: Boolean,
     showBottomNav: Boolean,
+    hideForKeyboard: Boolean,
     isBottomNavHiddenByScroll: Boolean,
     appBackdropBlurState: BackdropBlurState,
     triggerRestartApp: () -> Unit,
@@ -931,7 +995,7 @@ private fun BottomOverlayHost(
         ) {
             val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
             AnimatedVisibility(
-                visible = pendingRestart != null && !updateState.showRestartDialog,
+                visible = pendingRestart != null && !updateState.showRestartDialog && !hideForKeyboard,
                 enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
                     fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
                 exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
@@ -954,7 +1018,7 @@ private fun BottomOverlayHost(
             }
 
             AnimatedVisibility(
-                visible = isOffline,
+                visible = isOffline && !hideForKeyboard,
                 enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
                     fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
                 exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +

@@ -49,6 +49,7 @@ fun ArtistDetailScreen(
     isLoading: Boolean,
     error: UiError?,
     activeVideoId: String?,
+    excludedVideoIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
@@ -125,8 +126,12 @@ fun ArtistDetailScreen(
 
             2 -> {
                 if (artistDetails == null) return@AnimatedContent
-                val topQueueTracks = remember(artistDetails.topSongs) {
-                    artistDetails.topSongs.mapNotNull { it.toQueueTrack() }
+                val visibleTopSongs = remember(artistDetails.topSongs, excludedVideoIds) {
+                    if (excludedVideoIds.isEmpty()) artistDetails.topSongs
+                    else artistDetails.topSongs.filter { it.videoId == null || it.videoId !in excludedVideoIds }
+                }
+                val topQueueTracks = remember(visibleTopSongs) {
+                    visibleTopSongs.mapNotNull { it.toQueueTrack() }
                 }
 
                 val listState = rememberLazyListState()
@@ -226,7 +231,7 @@ fun ArtistDetailScreen(
                     }
 
                     // Top Songs
-                    if (artistDetails.topSongs.isNotEmpty()) {
+                    if (visibleTopSongs.isNotEmpty()) {
                         item(key = "artist_top_songs_title", contentType = "section_header") {
                             Text(
                                 text = "Top Songs",
@@ -236,7 +241,7 @@ fun ArtistDetailScreen(
                         }
 
                         itemsIndexed(
-                            items = artistDetails.topSongs,
+                            items = visibleTopSongs,
                             key = { idx, item -> "top_${item.videoId ?: item.title}_$idx" },
                             contentType = { _, _ -> "artist_song_row" }
                         ) { _, song ->
@@ -247,7 +252,7 @@ fun ArtistDetailScreen(
                                 MaterialTheme.colorScheme.surface
                             }
                             Surface(
-                                onClick = { onItemClick(song, artistDetails.topSongs) },
+                                onClick = { onItemClick(song, visibleTopSongs) },
                                 shape = RoundedCornerShape(16.dp),
                                 color = rowBg,
                                 border = BorderStroke(
@@ -301,7 +306,7 @@ fun ArtistDetailScreen(
                                     }
                                     TrackOverflowMenuButton(
                                         item = song,
-                                        onPlayNow = { onItemClick(song, artistDetails.topSongs) },
+                                        onPlayNow = { onItemClick(song, visibleTopSongs) },
                                         onPlayNext = { onPlayNext(song) },
                                         onAddToQueue = { onAddToQueue(song) },
                                         onOpenAlbum = onOpenAlbum
