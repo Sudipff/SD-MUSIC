@@ -34,6 +34,9 @@ import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.toQueueTrack
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
+import com.sdmusic.app.ui.components.ShimmerSquareShelf
+import com.sdmusic.app.ui.components.ShimmerTrackRow
+import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
@@ -269,6 +272,23 @@ fun MixScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (uiState.recLoadingInitial && visibleMixes.isEmpty()) {
+                item(key = "mix_loading_shimmer") {
+                    val shimmerBrush = rememberSdShimmerBrush()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mix_shimmer_skeleton"),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ShimmerSquareShelf(brush = shimmerBrush, hPad = hPad)
+                        repeat(5) {
+                            ShimmerTrackRow(brush = shimmerBrush, hPad = hPad)
                         }
                     }
                 }

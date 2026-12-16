@@ -52,7 +52,7 @@ fun TrackMetadataCard(
         label = "track_metadata_state"
     ) { state ->
         if (state == 0) {
-            MetadataCardLoadingPlaceholder()
+            MetadataCardLoadingPlaceholder(glassStyle = glassStyle)
             return@AnimatedContent
         }
         if (state == 2) return@AnimatedContent
@@ -398,7 +398,7 @@ fun ArtistMetadataCard(
     excludedVideoIds: Set<String> = emptySet()
 ) {
     if (loading && metadata == null) {
-        MetadataCardLoadingPlaceholder()
+        MetadataCardLoadingPlaceholder(glassStyle = glassStyle)
         return
     }
     val data = metadata ?: return
@@ -717,26 +717,6 @@ private fun MetricItem(label: String, value: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun MetadataCardLoadingPlaceholder() {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text(
-                text = "Loading track & artist info...",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+private fun MetadataCardLoadingPlaceholder(glassStyle: Boolean = false) {
+    ShimmerMetadataCardSkeleton(glassStyle = glassStyle)
 }

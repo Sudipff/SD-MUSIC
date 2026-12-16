@@ -12,6 +12,7 @@ import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.FirebaseAuthClient
+import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
@@ -200,6 +201,7 @@ class MusicViewModel(
     private var lastLoadedFeedKey: String = ""
     private var lastLoadedTasteSignature: String = ""
     private var lastLoadedHadPersonalization: Boolean = false
+    private var lastLoadedFromCache: Boolean = false
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
     private var cloudSyncJob: Job? = null
@@ -282,16 +284,15 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             initialLibraryLoadJob.join()
-            preferences
-                .map { Triple(it.searchSource, it.selectedLanguages, it.preferredAudioQuality) }
-                .distinctUntilChanged()
-                .collect { (searchSource, selectedLanguages, _) ->
-                    val nextKey = "${searchSource.apiValue}|${_uiState.value.selectedMood}|${selectedLanguages.joinToString(",")}"
+            preferencesRepository.preferencesFlow
+                .distinctUntilChangedBy { Triple(it.searchSource, it.selectedLanguages, it.preferredAudioQuality) }
+                .collect { collectedPrefs ->
+                    val nextKey = "${collectedPrefs.searchSource.apiValue}|${_uiState.value.selectedMood}|${collectedPrefs.selectedLanguages.joinToString(",")}"
                     if (nextKey != lastLoadedFeedKey) {
-                        loadInitialDiscovery(bypassCache = false)
+                        loadInitialDiscovery(bypassCache = false, prefsOverride = collectedPrefs)
                     }
-                    val sourceChanged = lastSearchSource != null && lastSearchSource != searchSource
-                    lastSearchSource = searchSource
+                    val sourceChanged = lastSearchSource != null && lastSearchSource != collectedPrefs.searchSource
+                    lastSearchSource = collectedPrefs.searchSource
                     if (sourceChanged) {
                         val submitted = _uiState.value.submittedQuery
                         if (submitted.isNotBlank()) {
@@ -513,8 +514,8 @@ class MusicViewModel(
                         isFirstLikedSnapshot = false
                         userLibraryRepository.replaceLikedTracksFromFirebase(remoteLiked, ownerUid = uid)
                         preferencesRepository.setFavoriteTrackIds(remoteLiked.mapTo(HashSet()) { it.videoId })
-                        // Only personalize on first cloud restore if initial feed had no personalization yet.
-                        if (firstSnapshot && !lastLoadedHadPersonalization && lastLoadedFeedKey.isNotEmpty()) {
+                        // Only personalize on first cloud restore if initial feed was fetched unpersonalized without cache.
+                        if (firstSnapshot && !lastLoadedHadPersonalization && !lastLoadedFromCache && lastLoadedFeedKey.isNotEmpty()) {
                             val nextProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                             if (nextProfile.hasPersonalization) {
                                 loadInitialDiscovery(bypassCache = false)
@@ -712,7 +713,7 @@ class MusicViewModel(
         }
     }
 
-    fun openAlbum(browseId: String, titleHint: String? = null) {
+    fun openAlbum(browseId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
             showErrorNotice("Album details are not available for this item.")
@@ -723,7 +724,7 @@ class MusicViewModel(
         _uiState.update { it.copy(albumLoading = true, albumError = null, albumDetails = null) }
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val details = repository.getAlbumDetails(cleanId)
+                val details = repository.getAlbumDetails(cleanId, bypassCache = forceRefresh)
                 val hiddenIds = effectiveHiddenIds()
                 val sanitized = if (hiddenIds.isEmpty()) details else {
                     val kept = details.tracks.filter { it.videoId !in hiddenIds }
@@ -748,7 +749,7 @@ class MusicViewModel(
         }
     }
 
-    fun openArtist(browseId: String, nameHint: String? = null) {
+    fun openArtist(browseId: String, nameHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
             showErrorNotice("Artist profile is not available for this item.")
@@ -759,7 +760,7 @@ class MusicViewModel(
         _uiState.update { it.copy(artistLoading = true, artistError = null, artistDetails = null) }
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val details = repository.getArtistDetails(cleanId)
+                val details = repository.getArtistDetails(cleanId, bypassCache = forceRefresh)
                 val hiddenIds = effectiveHiddenIds()
                 val sanitized = if (hiddenIds.isEmpty()) details else {
                     val kept = details.topSongs.filter { it.videoId == null || it.videoId !in hiddenIds }
@@ -783,7 +784,7 @@ class MusicViewModel(
         }
     }
 
-    fun openPlaylist(playlistId: String, titleHint: String? = null) {
+    fun openPlaylist(playlistId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = playlistId.removePrefix("VL").trim()
         if (!MusicApiClient.isValidPlaylistId(cleanId)) {
             showErrorNotice("Playlist details are not available for this item.")
@@ -794,7 +795,7 @@ class MusicViewModel(
         _uiState.update { it.copy(playlistLoading = true, playlistError = null, playlistDetails = null) }
         detailJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val details = repository.getPlaylistDetails(cleanId)
+                val details = repository.getPlaylistDetails(cleanId, bypassCache = forceRefresh)
                 val hiddenIds = effectiveHiddenIds()
                 val sanitized = if (hiddenIds.isEmpty()) details else {
                     val kept = details.tracks.filter { it.videoId !in hiddenIds }
@@ -950,35 +951,40 @@ class MusicViewModel(
             activeTrack = playerState.value.activeTrack
         )
 
-    fun loadInitialDiscovery(bypassCache: Boolean = false) {
-        val prefs = preferences.value
+    fun loadInitialDiscovery(
+        bypassCache: Boolean = false,
+        prefsOverride: MusicUserPreferences? = null
+    ) {
+        val prefs = prefsOverride ?: preferences.value
         val mood = _uiState.value.selectedMood
         val feedKey = "${prefs.searchSource.apiValue}|$mood|${prefs.selectedLanguages.joinToString(",")}"
         lastLoadedFeedKey = feedKey
 
         discoveryJob?.cancel()
         spotlightMetadataJob?.cancel()
-        _uiState.update {
-            it.copy(
-                recLoadingInitial = true,
-                loadingNextSectionLabel = "Personalizing your music feed...",
-                recLoadingMore = false,
-                recError = null,
-                recLoadMoreError = null,
-                discoverSpotlight = null,
-                featuredArtists = emptyList(),
-                songMixes = emptyList(),
-                homeSections = emptyList(),
-                recBatches = emptyList(),
-                spotlightTracks = emptyList(),
-                spotlightNextPage = 1,
-                spotlightHasMore = true,
-                spotlightLoadingMore = false,
-                spotlightLoadMoreError = null,
-                spotlightMetadata = null,
-                spotlightMetadataLoading = false,
-                spotlightMetadataError = null
-            )
+        if (bypassCache) {
+            _uiState.update {
+                it.copy(
+                    recLoadingInitial = true,
+                    loadingNextSectionLabel = "Personalizing your music feed...",
+                    recLoadingMore = false,
+                    recError = null,
+                    recLoadMoreError = null,
+                    discoverSpotlight = null,
+                    featuredArtists = emptyList(),
+                    songMixes = emptyList(),
+                    homeSections = emptyList(),
+                    recBatches = emptyList(),
+                    spotlightTracks = emptyList(),
+                    spotlightNextPage = 1,
+                    spotlightHasMore = true,
+                    spotlightLoadingMore = false,
+                    spotlightLoadMoreError = null,
+                    spotlightMetadata = null,
+                    spotlightMetadataLoading = false,
+                    spotlightMetadataError = null
+                )
+            }
         }
 
         discoveryJob = viewModelScope.launch(vmErrorHandler) {
@@ -987,6 +993,122 @@ class MusicViewModel(
                 val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                 lastLoadedTasteSignature = tasteProfile.signature
                 lastLoadedHadPersonalization = tasteProfile.hasPersonalization
+
+                if (!bypassCache) {
+                    val cachedSnapshot = repository.loadCachedHomeFeed(feedKey)
+                    if (cachedSnapshot != null &&
+                        (cachedSnapshot.discover.songMixes.isNotEmpty() || cachedSnapshot.discover.homeSections.isNotEmpty())
+                    ) {
+                        val hiddenIds = effectiveHiddenIds()
+                        val data = cachedSnapshot.discover
+                        val seen = HashSet<String>()
+                        val cleanMixes = withContext(Dispatchers.Default) {
+                            data.songMixes.ifEmpty { data.recommendations }.filter { item ->
+                                val vid = item.videoId
+                                vid != null && vid !in hiddenIds && seen.add(vid)
+                            }
+                        }
+                        val cleanSections = withContext(Dispatchers.Default) {
+                            data.homeSections.map { shelf ->
+                                shelf.copy(
+                                    items = shelf.items.filter { item ->
+                                        val vid = item.videoId
+                                        if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                    }
+                                )
+                            }.filter { it.items.isNotEmpty() }
+                        }
+                        val cachedSpotlight = cachedSnapshot.spotlightTracks.filter { item ->
+                            val vid = item.videoId
+                            vid != null && vid !in hiddenIds
+                        }.ifEmpty {
+                            cleanSections.firstOrNull()?.items?.filter { it.videoId != null }?.take(8)
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: cleanMixes.drop(8).take(8).ifEmpty { cleanMixes.take(8) }
+                        }
+                        val cleanBatches = cachedSnapshot.recBatches.map { batch ->
+                            batch.copy(
+                                items = batch.items.filter { item ->
+                                    val vid = item.videoId
+                                    vid != null && vid !in hiddenIds && seen.add(vid)
+                                }
+                            )
+                        }.filter { it.items.isNotEmpty() }
+
+                        seenRecVideoIds.clear()
+                        seenRecVideoIds.addAll(seen)
+                        seenSpotlightVideoIds.clear()
+                        cachedSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                        spotlightHasUserLoadedMore = cachedSpotlight.size > 8
+                        pullRefreshPage = maxOf(1, cachedSnapshot.recNextPage ?: 1)
+                        lastLoadedFromCache = true
+
+                        val safeSpotlight = data.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                        val spotlightTrack = safeSpotlight?.track ?: cleanMixes.firstOrNull()
+                        lastSpotlightTrack = spotlightTrack
+
+                        val restoredMeta = if (playerState.value.activeTrack == null) {
+                            cachedSnapshot.spotlightMetadata ?: spotlightTrack?.videoId?.let { vid ->
+                                repository.loadCachedTrackMetadata(vid)
+                            }
+                        } else {
+                            null
+                        }
+
+                        _uiState.update {
+                            it.copy(
+                                tasteSummary = cachedSnapshot.tasteSummary ?: tasteProfile.summarySubtitle,
+                                discoverSpotlight = safeSpotlight,
+                                featuredArtists = data.featuredArtists,
+                                songMixes = cleanMixes,
+                                homeSections = cleanSections,
+                                recBatches = cleanBatches,
+                                recNextPage = cachedSnapshot.recNextPage,
+                                recHasMore = cachedSnapshot.recHasMore,
+                                spotlightTracks = cachedSpotlight,
+                                spotlightNextPage = cachedSnapshot.spotlightNextPage,
+                                spotlightHasMore = cachedSnapshot.spotlightHasMore,
+                                spotlightLoadingMore = false,
+                                spotlightLoadMoreError = null,
+                                spotlightMetadata = restoredMeta,
+                                spotlightMetadataLoading = false,
+                                spotlightMetadataError = null,
+                                recLoadingInitial = false,
+                                loadingNextSectionLabel = null,
+                                recLoadingMore = false,
+                                recError = null,
+                                recLoadMoreError = null
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                lastLoadedFromCache = false
+                if (!bypassCache) {
+                    _uiState.update {
+                        it.copy(
+                            recLoadingInitial = true,
+                            loadingNextSectionLabel = "Personalizing your music feed...",
+                            recLoadingMore = false,
+                            recError = null,
+                            recLoadMoreError = null,
+                            discoverSpotlight = null,
+                            featuredArtists = emptyList(),
+                            songMixes = emptyList(),
+                            homeSections = emptyList(),
+                            recBatches = emptyList(),
+                            spotlightTracks = emptyList(),
+                            spotlightNextPage = 1,
+                            spotlightHasMore = true,
+                            spotlightLoadingMore = false,
+                            spotlightLoadMoreError = null,
+                            spotlightMetadata = null,
+                            spotlightMetadataLoading = false,
+                            spotlightMetadataError = null
+                        )
+                    }
+                }
                 _uiState.update { it.copy(tasteSummary = tasteProfile.summarySubtitle) }
 
                 val seedId = if (mood == "all") {
@@ -1060,9 +1182,27 @@ class MusicViewModel(
                                 )
                             }
 
+                            repository.saveCachedHomeFeed(
+                                CachedHomeFeedSnapshot(
+                                    feedKey = feedKey,
+                                    discover = data.copy(
+                                        songMixes = cleanMixes,
+                                        homeSections = cleanSections,
+                                        spotlight = safeSpotlight
+                                    ),
+                                    spotlightTracks = initialSpotlight,
+                                    spotlightNextPage = data.nextPage ?: 1,
+                                    spotlightHasMore = data.hasMore,
+                                    recBatches = emptyList(),
+                                    recNextPage = data.nextPage,
+                                    recHasMore = data.hasMore,
+                                    tasteSummary = tasteProfile.summarySubtitle
+                                )
+                            )
+
                             val spotlightTrack = safeSpotlight?.track ?: cleanMixes.firstOrNull()
                             if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
-                                loadSpotlightMetadata(spotlightTrack)
+                                loadSpotlightMetadata(spotlightTrack, bypassCache = bypassCache, feedKeyForCache = feedKey)
                             }
                         }
 
@@ -1162,10 +1302,29 @@ class MusicViewModel(
                                     loadingNextSectionLabel = null
                                 )
                             }
+                            val currentUi = _uiState.value
+                            repository.saveCachedHomeFeed(
+                                CachedHomeFeedSnapshot(
+                                    feedKey = feedKey,
+                                    discover = chunk.completedResponse.copy(
+                                        songMixes = currentUi.songMixes,
+                                        homeSections = currentUi.homeSections,
+                                        featuredArtists = currentUi.featuredArtists,
+                                        spotlight = safeSpotlight
+                                    ),
+                                    spotlightTracks = currentUi.spotlightTracks,
+                                    spotlightNextPage = currentUi.spotlightNextPage,
+                                    spotlightHasMore = currentUi.spotlightHasMore,
+                                    recBatches = currentUi.recBatches,
+                                    recNextPage = currentUi.recNextPage,
+                                    recHasMore = currentUi.recHasMore,
+                                    tasteSummary = currentUi.tasteSummary
+                                )
+                            )
                             val spotlightTrack = safeSpotlight?.track ?: _uiState.value.songMixes.firstOrNull()
                             if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
                                 delay(220L)
-                                loadSpotlightMetadata(spotlightTrack)
+                                loadSpotlightMetadata(spotlightTrack, bypassCache = bypassCache, feedKeyForCache = feedKey)
                             }
                         }
                     }
@@ -1188,7 +1347,11 @@ class MusicViewModel(
         }
     }
 
-    private fun loadSpotlightMetadata(track: MusicSearchItem) {
+    private fun loadSpotlightMetadata(
+        track: MusicSearchItem,
+        bypassCache: Boolean = false,
+        feedKeyForCache: String = lastLoadedFeedKey
+    ) {
         val vid = track.videoId ?: return
         lastSpotlightTrack = track
         spotlightMetadataJob?.cancel()
@@ -1198,7 +1361,8 @@ class MusicViewModel(
                 val meta = repository.getTrackAndArtistMetadata(
                     videoId = vid,
                     hintTitle = track.title,
-                    hintArtist = track.artists.displayNames(track.subtitle)
+                    hintArtist = track.artists.displayNames(track.subtitle),
+                    bypassCache = bypassCache
                 )
                 _uiState.update {
                     it.copy(
@@ -1206,6 +1370,11 @@ class MusicViewModel(
                         spotlightMetadataLoading = false,
                         spotlightMetadataError = null
                     )
+                }
+                if (feedKeyForCache.isNotBlank()) {
+                    repository.updateCachedHomeFeed(feedKeyForCache) { existing ->
+                        existing.copy(spotlightMetadata = meta)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1227,7 +1396,7 @@ class MusicViewModel(
     fun retrySpotlightMetadata() {
         val target = lastSpotlightTrack ?: _uiState.value.discoverSpotlight?.track
         if (target != null) {
-            loadSpotlightMetadata(target)
+            loadSpotlightMetadata(target, bypassCache = true)
         }
     }
 
@@ -1286,6 +1455,16 @@ class MusicViewModel(
                         recHasMore = latestHasMore,
                         recLoadingMore = false,
                         recLoadMoreError = null
+                    )
+                }
+                val currentUi = _uiState.value
+                val feedKey = "${prefs.searchSource.apiValue}|${currentUi.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
+                repository.updateCachedHomeFeed(feedKey) { existing ->
+                    existing.copy(
+                        recBatches = currentUi.recBatches,
+                        recNextPage = currentUi.recNextPage,
+                        recHasMore = currentUi.recHasMore,
+                        cachedAtMs = System.currentTimeMillis()
                     )
                 }
             } catch (e: CancellationException) {
@@ -1372,6 +1551,16 @@ class MusicViewModel(
                         spotlightLoadMoreError = null
                     )
                 }
+                val currentUi = _uiState.value
+                val feedKey = "${prefs.searchSource.apiValue}|${currentUi.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
+                repository.updateCachedHomeFeed(feedKey) { existing ->
+                    existing.copy(
+                        spotlightTracks = currentUi.spotlightTracks,
+                        spotlightNextPage = currentUi.spotlightNextPage,
+                        spotlightHasMore = currentUi.spotlightHasMore,
+                        cachedAtMs = System.currentTimeMillis()
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1453,18 +1642,20 @@ class MusicViewModel(
                         }
 
                         if (newTracks.isNotEmpty()) {
+                            var updatedPlaylist: MusicPlaylistDetails? = null
                             _uiState.update { s ->
                                 val prev = s.playlistDetails ?: return@update s
                                 val prevIds = prev.tracks.map { it.videoId }.toSet()
                                 val deduped = newTracks.filter { it.videoId !in prevIds }
                                 val combined = deduped + prev.tracks
-                                s.copy(
-                                    playlistDetails = prev.copy(
-                                        tracks = combined,
-                                        trackCount = "${combined.size} tracks"
-                                    )
+                                val nextPlaylist = prev.copy(
+                                    tracks = combined,
+                                    trackCount = "${combined.size} tracks"
                                 )
+                                updatedPlaylist = nextPlaylist
+                                s.copy(playlistDetails = nextPlaylist)
                             }
+                            updatedPlaylist?.let { repository.savePlaylistToCache(it) }
                         }
                     }
 
@@ -1526,6 +1717,15 @@ class MusicViewModel(
                                 s.copy(
                                     songMixes = deduped + s.songMixes,
                                     recNextPage = if (nextCand > 40) null else maxOf(s.recNextPage ?: 1, nextCand)
+                                )
+                            }
+                            val currentUi = _uiState.value
+                            val feedKey = "${prefs.searchSource.apiValue}|${currentUi.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
+                            repository.updateCachedHomeFeed(feedKey) { existing ->
+                                existing.copy(
+                                    discover = existing.discover.copy(songMixes = currentUi.songMixes),
+                                    recNextPage = currentUi.recNextPage,
+                                    cachedAtMs = System.currentTimeMillis()
                                 )
                             }
                         }

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sdmusic.app.core.error.ErrorCategory
 import com.sdmusic.app.data.auth.AuthUser
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
@@ -57,7 +58,12 @@ import com.sdmusic.app.ui.components.ArtistMetadataCard
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.components.ShimmerArtistsRail
+import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
+import com.sdmusic.app.ui.components.ShimmerSquareShelf
+import com.sdmusic.app.ui.components.ShimmerTrackRow
 import com.sdmusic.app.ui.components.TrackMetadataCard
+import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -211,8 +217,8 @@ fun HomeDiscoverScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
-                // Error banner
-                if (uiState.recError != null) {
+                // Error banner (suppress offline indicator below header)
+                if (uiState.recError != null && uiState.recError.category != ErrorCategory.OFFLINE) {
                     item(key = "home_rec_error") {
                         Box(modifier = Modifier.padding(horizontal = hPad)) {
                             ErrorBannerCard(
@@ -226,59 +232,38 @@ fun HomeDiscoverScreen(
                 // Initial shimmer loading skeleton
                 if (uiState.recLoadingInitial && filteredSongMixes.isEmpty() && filteredSections.isEmpty()) {
                     item(key = "home_initial_loading") {
+                        val shimmerBrush = rememberSdShimmerBrush()
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(180.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                            )
-                            repeat(4) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    )
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.65f)
-                                                .height(14.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.42f)
-                                                .height(12.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(horizontal = hPad)
+                                    .padding(top = 8.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp
+                                )
+                                Spacer(Modifier.width(7.dp))
                                 Text(
-                                    text = uiState.loadingNextSectionLabel ?: "Loading your music feed...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = uiState.loadingNextSectionLabel ?: "Personalizing your music feed...",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("home_loading_status_text")
                                 )
                             }
+                            ShimmerHomeInitialFeedSkeleton(
+                                hPad = hPad,
+                                brush = shimmerBrush
+                            )
                         }
                     }
                 }
@@ -516,22 +501,36 @@ fun HomeDiscoverScreen(
                     }
                 }
 
-                // Progressive loading indicator
+                // Progressive shimmer loading indicator
                 if (!uiState.loadingNextSectionLabel.isNullOrBlank() && (filteredSongMixes.isNotEmpty() || filteredSections.isNotEmpty())) {
                     item(key = "home_progressive_loader") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        val shimmerBrush = rememberSdShimmerBrush()
+                        val label = uiState.loadingNextSectionLabel
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text(
-                                text = uiState.loadingNextSectionLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (label.contains("artist", ignoreCase = true)) {
+                                ShimmerArtistsRail(brush = shimmerBrush, hPad = hPad)
+                            } else {
+                                ShimmerSquareShelf(brush = shimmerBrush, hPad = hPad)
+                            }
                         }
                     }
                 }
@@ -574,23 +573,30 @@ fun HomeDiscoverScreen(
                 // 5. Centered "See More Mixes" button
                 if (uiState.recHasMore && !uiState.recLoadingInitial) {
                     item(key = "home_load_more") {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = hPad, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            if (uiState.recLoadingMore) {
+                                ShimmerSquareShelf(
+                                    brush = rememberSdShimmerBrush(),
+                                    hPad = hPad
+                                )
+                            }
                             OutlinedButton(
                                 onClick = onLoadMore,
                                 enabled = !uiState.recLoadingMore,
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                                modifier = Modifier.testTag("home_load_more_button")
+                                modifier = Modifier
+                                    .padding(horizontal = hPad)
+                                    .testTag("home_load_more_button")
                             ) {
                                 if (uiState.recLoadingMore) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Loading more...")
+                                    Text("Loading more...", fontWeight = FontWeight.SemiBold)
                                 } else {
                                     Text("See More Mixes", fontWeight = FontWeight.SemiBold)
                                 }
@@ -644,23 +650,30 @@ fun HomeDiscoverScreen(
                     }
                     if (uiState.spotlightHasMore && !uiState.recLoadingInitial) {
                         item(key = "home_spotlight_see_more") {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = hPad, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (uiState.spotlightLoadingMore) {
+                                    val shimmerBrush = rememberSdShimmerBrush()
+                                    repeat(3) {
+                                        ShimmerTrackRow(brush = shimmerBrush, hPad = hPad)
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = onLoadMoreSpotlight,
                                     enabled = !uiState.spotlightLoadingMore,
                                     shape = RoundedCornerShape(14.dp),
                                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                                    modifier = Modifier.testTag("home_spotlight_see_more_button")
+                                    modifier = Modifier
+                                        .padding(horizontal = hPad)
+                                        .testTag("home_spotlight_see_more_button")
                                 ) {
                                     if (uiState.spotlightLoadingMore) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Loading more...")
+                                        Text("Loading more...", fontWeight = FontWeight.SemiBold)
                                     } else {
                                         Text("See More", fontWeight = FontWeight.SemiBold)
                                     }

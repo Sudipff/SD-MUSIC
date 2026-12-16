@@ -41,6 +41,9 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.components.ShimmerSearchListSkeleton
+import com.sdmusic.app.ui.components.ShimmerTrackRow
+import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
@@ -164,14 +167,10 @@ fun SearchScreen(
 
             if (uiState.searchLoading) {
                 item(key = "search_loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
+                    ShimmerSearchListSkeleton(
+                        hPad = hPad,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             } else if (visibleSearchResults.isNotEmpty()) {
                 items(
@@ -242,12 +241,19 @@ fun SearchScreen(
 
                 if (uiState.searchHasMore) {
                     item(key = "search_see_more") {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (uiState.searchLoadingMore) {
+                                val shimmerBrush = rememberSdShimmerBrush()
+                                repeat(3) {
+                                    ShimmerTrackRow(brush = shimmerBrush, hPad = hPad, artSize = 54.dp)
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
                                     keyboard?.hide()
@@ -256,15 +262,12 @@ fun SearchScreen(
                                 enabled = !uiState.searchLoadingMore,
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                                modifier = Modifier.testTag("search_see_more_button")
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("search_see_more_button")
                             ) {
                                 if (uiState.searchLoadingMore) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Loading more...")
+                                    Text("Loading more...", fontWeight = FontWeight.SemiBold)
                                 } else {
                                     Text("See More", fontWeight = FontWeight.SemiBold)
                                 }

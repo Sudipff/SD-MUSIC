@@ -72,7 +72,6 @@ import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
-import com.sdmusic.app.ui.components.OfflineStatusBanner
 import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
 import com.sdmusic.app.ui.motion.SdMotion
@@ -686,7 +685,7 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
     )
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.titleHint) {
-        { viewModel.openAlbum(screen.browseId, screen.titleHint) }
+        { viewModel.openAlbum(screen.browseId, screen.titleHint, forceRefresh = true) }
     }
     val onPlayTracks = remember(viewModel) {
         { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
@@ -729,7 +728,7 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
     )
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.nameHint) {
-        { viewModel.openArtist(screen.browseId, screen.nameHint) }
+        { viewModel.openArtist(screen.browseId, screen.nameHint, forceRefresh = true) }
     }
     val onItemClick = remember(viewModel) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
@@ -778,7 +777,7 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
     )
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.playlistId, screen.titleHint) {
-        { viewModel.openPlaylist(screen.playlistId, screen.titleHint) }
+        { viewModel.openPlaylist(screen.playlistId, screen.titleHint, forceRefresh = true) }
     }
     val onPlayTracks = remember(viewModel) {
         { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
@@ -889,37 +888,6 @@ private fun BottomOverlayHost(
     modifier: Modifier = Modifier
 ) {
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val isOfflineFlow = remember(viewModel) {
-        viewModel.uiState.map { it.isOffline }.distinctUntilChanged()
-    }
-    val isOffline by isOfflineFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.uiState.value.isOffline
-    )
-
-    val offlineRetryAction: (() -> Unit)? = remember(viewModel, currentScreen) {
-        when (currentScreen) {
-            is MusicScreen.Home, is MusicScreen.Mix -> {
-                { viewModel.loadInitialDiscovery(bypassCache = true) }
-            }
-            is MusicScreen.Search -> {
-                {
-                    val q = viewModel.uiState.value.submittedQuery.ifBlank { viewModel.uiState.value.searchQuery }
-                    if (q.isNotBlank()) viewModel.submitSearch(q)
-                }
-            }
-            is MusicScreen.NowPlaying -> viewModel.playerController::retryCurrentTrack
-            is MusicScreen.Album -> {
-                { viewModel.openAlbum(currentScreen.browseId, currentScreen.titleHint) }
-            }
-            is MusicScreen.Artist -> {
-                { viewModel.openArtist(currentScreen.browseId, currentScreen.nameHint) }
-            }
-            is MusicScreen.Playlist -> {
-                { viewModel.openPlaylist(currentScreen.playlistId, currentScreen.titleHint) }
-            }
-            is MusicScreen.Library, is MusicScreen.Settings, is MusicScreen.Login -> null
-        }
-    }
 
     val activeBottomTab = when (currentScreen) {
         is MusicScreen.Mix -> BottomNavTab.MIX
@@ -1014,26 +982,6 @@ private fun BottomOverlayHost(
                             modifier = Modifier.widthIn(max = 720.dp)
                         )
                     }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = isOffline && !hideForKeyboard,
-                enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                    fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
-                exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                    fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    OfflineStatusBanner(
-                        onRetry = offlineRetryAction,
-                        modifier = Modifier.widthIn(max = 720.dp)
-                    )
                 }
             }
 

@@ -114,6 +114,7 @@ fun ArtworkImage(
     }
 
     var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
+    var isImageLoading by remember(resolvedUrl) { mutableStateOf(!resolvedUrl.isNullOrBlank()) }
 
     val imageRequest = remember(context, resolvedUrl, crispDecodePx) {
         if (resolvedUrl.isNullOrBlank()) null
@@ -152,12 +153,23 @@ fun ArtworkImage(
         }
 
         if (imageRequest != null && !loadFailed) {
+            if (isImageLoading) {
+                ShimmerBox(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = clipShape
+                )
+            }
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.High,
-                onError = { loadFailed = true },
+                onLoading = { isImageLoading = true },
+                onSuccess = { isImageLoading = false },
+                onError = {
+                    isImageLoading = false
+                    loadFailed = true
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

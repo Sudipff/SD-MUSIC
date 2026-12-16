@@ -1,5 +1,7 @@
 package com.sdmusic.app.data.repository
 
+import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
+import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.personalization.UserTasteProfile
@@ -9,6 +11,32 @@ import kotlinx.coroutines.withContext
 class MusicRepository(
     private val api: MusicApiClient = MusicApiClient()
 ) {
+    private val diskCacheStore: DiscoveryDiskCacheStore?
+        get() = api.diskCacheStore
+
+    suspend fun loadCachedHomeFeed(feedKey: String): CachedHomeFeedSnapshot? = withContext(Dispatchers.IO) {
+        diskCacheStore?.loadHomeFeed(feedKey)
+    }
+
+    suspend fun saveCachedHomeFeed(snapshot: CachedHomeFeedSnapshot) = withContext(Dispatchers.IO) {
+        diskCacheStore?.saveHomeFeed(snapshot)
+    }
+
+    suspend fun updateCachedHomeFeed(
+        feedKey: String,
+        transform: (CachedHomeFeedSnapshot) -> CachedHomeFeedSnapshot
+    ) = withContext(Dispatchers.IO) {
+        diskCacheStore?.updateHomeFeed(feedKey, transform)
+    }
+
+    suspend fun loadCachedTrackMetadata(videoId: String): MusicTrackMetadataResponse? = withContext(Dispatchers.IO) {
+        diskCacheStore?.loadTrackMetadata(videoId)
+    }
+
+    suspend fun savePlaylistToCache(details: MusicPlaylistDetails) = withContext(Dispatchers.IO) {
+        diskCacheStore?.savePlaylist(details)
+    }
+
     suspend fun search(
         query: String,
         source: MusicSearchSource,
@@ -85,24 +113,25 @@ class MusicRepository(
         api.getSongDetails(videoId)
     }
 
-    suspend fun getAlbumDetails(browseId: String): MusicAlbumDetails = withContext(Dispatchers.IO) {
-        api.getAlbumDetails(browseId)
+    suspend fun getAlbumDetails(browseId: String, bypassCache: Boolean = false): MusicAlbumDetails = withContext(Dispatchers.IO) {
+        api.getAlbumDetails(browseId, bypassCache)
     }
 
-    suspend fun getArtistDetails(browseId: String): MusicArtistDetails = withContext(Dispatchers.IO) {
-        api.getArtistDetails(browseId)
+    suspend fun getArtistDetails(browseId: String, bypassCache: Boolean = false): MusicArtistDetails = withContext(Dispatchers.IO) {
+        api.getArtistDetails(browseId, bypassCache)
     }
 
-    suspend fun getPlaylistDetails(playlistId: String): MusicPlaylistDetails = withContext(Dispatchers.IO) {
-        api.getPlaylistDetails(playlistId)
+    suspend fun getPlaylistDetails(playlistId: String, bypassCache: Boolean = false): MusicPlaylistDetails = withContext(Dispatchers.IO) {
+        api.getPlaylistDetails(playlistId, bypassCache)
     }
 
     suspend fun getTrackAndArtistMetadata(
         videoId: String,
         hintTitle: String = "",
-        hintArtist: String = ""
+        hintArtist: String = "",
+        bypassCache: Boolean = false
     ): MusicTrackMetadataResponse = withContext(Dispatchers.IO) {
-        api.getTrackAndArtistMetadata(videoId, hintTitle, hintArtist)
+        api.getTrackAndArtistMetadata(videoId, hintTitle, hintArtist, bypassCache)
     }
 
     suspend fun getAudioStreams(

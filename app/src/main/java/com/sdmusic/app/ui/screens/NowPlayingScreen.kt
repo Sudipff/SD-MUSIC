@@ -1284,9 +1284,7 @@ private fun AppleSyncedLyricsStage(
     Box(modifier = Modifier.fillMaxSize()) {
         when {
             playerState.lyricsLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color.White)
-                }
+                com.sdmusic.app.ui.components.ShimmerLyricsSkeleton()
             }
 
             syncedLines.isNotEmpty() -> {

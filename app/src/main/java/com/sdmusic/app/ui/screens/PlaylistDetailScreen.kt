@@ -33,6 +33,7 @@ import com.sdmusic.app.data.model.*
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
+import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
@@ -97,19 +98,14 @@ fun PlaylistDetailScreen(
         ) { state ->
         when (state) {
             0 -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = "Loading playlist...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                ShimmerDetailScreenSkeleton(
+                    isCircleHero = false,
+                    heroArtSize = heroArtSize,
+                    hPad = hPad,
+                    headerTopPad = effectiveHeaderTopPad,
+                    bottomPad = bottomPad,
+                    maxContentWidth = responsive.contentMaxWidth
+                )
             }
 
             1 -> {

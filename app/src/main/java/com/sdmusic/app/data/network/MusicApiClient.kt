@@ -4,6 +4,7 @@ import android.util.Log
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
+import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.personalization.UserTasteAnalyzer
 import com.sdmusic.app.data.personalization.UserTasteProfile
@@ -45,7 +46,8 @@ class MusicApiClient(
         .writeTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .build(),
-    private val apiBaseUrl: String = BuildConfig.MUSIC_API_BASE_URL.trimEnd('/')
+    private val apiBaseUrl: String = BuildConfig.MUSIC_API_BASE_URL.trimEnd('/'),
+    val diskCacheStore: DiscoveryDiskCacheStore? = null
 ) {
     companion object {
         private const val YTM_BASE = "https://music.youtube.com/youtubei/v1"
@@ -1696,9 +1698,12 @@ class MusicApiClient(
     // -------------------------------------------------------------------------
     // 5. Album Details
     // -------------------------------------------------------------------------
-    suspend fun getAlbumDetails(browseId: String): MusicAlbumDetails {
+    suspend fun getAlbumDetails(browseId: String, bypassCache: Boolean = false): MusicAlbumDetails {
         if (!isValidBrowseId(browseId)) {
             throw AppException.UnavailableContentException("Invalid album identifier.")
+        }
+        if (!bypassCache) {
+            diskCacheStore?.loadAlbum(browseId)?.let { return it }
         }
         val data = fetchWorkerJson("/api/albums/${encodeUrl(browseId)}")
             ?: postYtmInnertube("browse", JSONObject().put("browseId", browseId))
@@ -1764,7 +1769,7 @@ class MusicApiClient(
             }
         }
 
-        return MusicAlbumDetails(
+        val details = MusicAlbumDetails(
             browseId = browseId,
             audioPlaylistId = audioPlaylistId,
             title = title,
@@ -1777,14 +1782,19 @@ class MusicApiClient(
             thumbnail = thumbnail,
             tracks = tracks
         )
+        diskCacheStore?.saveAlbum(details)
+        return details
     }
 
     // -------------------------------------------------------------------------
     // 6. Artist Profile + Discography
     // -------------------------------------------------------------------------
-    suspend fun getArtistDetails(browseId: String): MusicArtistDetails {
+    suspend fun getArtistDetails(browseId: String, bypassCache: Boolean = false): MusicArtistDetails {
         if (!isValidBrowseId(browseId)) {
             throw AppException.UnavailableContentException("Invalid artist identifier.")
+        }
+        if (!bypassCache) {
+            diskCacheStore?.loadArtist(browseId)?.let { return it }
         }
         val data = fetchWorkerJson("/api/artists/${encodeUrl(browseId)}")
             ?: postYtmInnertube("browse", JSONObject().put("browseId", browseId))
@@ -1857,7 +1867,7 @@ class MusicApiClient(
             }
         }
 
-        return MusicArtistDetails(
+        val details = MusicArtistDetails(
             browseId = browseId,
             name = name,
             description = description,
@@ -1870,15 +1880,20 @@ class MusicApiClient(
             playlists = playlists.take(15),
             relatedArtists = relatedArtists.take(15)
         )
+        diskCacheStore?.saveArtist(details)
+        return details
     }
 
     // -------------------------------------------------------------------------
     // 7. Playlist Details
     // -------------------------------------------------------------------------
-    suspend fun getPlaylistDetails(playlistId: String): MusicPlaylistDetails {
+    suspend fun getPlaylistDetails(playlistId: String, bypassCache: Boolean = false): MusicPlaylistDetails {
         val cleanId = playlistId.removePrefix("VL").trim()
         if (!isValidPlaylistId(cleanId)) {
             throw AppException.UnavailableContentException("Invalid playlist identifier.")
+        }
+        if (!bypassCache) {
+            diskCacheStore?.loadPlaylist(cleanId)?.let { return it }
         }
         val browseId = "VL$cleanId"
         val data = fetchWorkerJson("/api/browse/${encodeUrl(browseId)}")
@@ -1949,7 +1964,7 @@ class MusicApiClient(
         }
 
         val secondParts = secondSubText.split("•").map { it.trim() }
-        return MusicPlaylistDetails(
+        val details = MusicPlaylistDetails(
             playlistId = cleanId,
             browseId = browseId,
             title = title,
@@ -1960,6 +1975,8 @@ class MusicApiClient(
             thumbnail = thumbnail,
             tracks = tracks.take(100)
         )
+        diskCacheStore?.savePlaylist(details)
+        return details
     }
 
     // -------------------------------------------------------------------------
@@ -4186,13 +4203,20 @@ class MusicApiClient(
     suspend fun getTrackAndArtistMetadata(
         videoId: String,
         hintTitle: String = "",
-        hintArtist: String = ""
+        hintArtist: String = "",
+        bypassCache: Boolean = false
     ): MusicTrackMetadataResponse {
         val cleanId = videoId.trim()
         val cleanHintTitle = hintTitle.trim().take(120)
         val cleanHintArtist = hintArtist.trim().take(100)
         val cacheKey = "$cleanId|${cleanHintArtist.lowercase()}"
-        metadataCache.get(cacheKey)?.let { return it }
+        if (!bypassCache) {
+            metadataCache.get(cacheKey)?.let { return it }
+            diskCacheStore?.loadTrackMetadata(cleanId)?.let { cached ->
+                metadataCache.put(cacheKey, cached)
+                return cached
+            }
+        }
 
         val chain = getSongArtistAlbumChain(cleanId)
         val song = chain.song
@@ -4278,6 +4302,7 @@ class MusicApiClient(
             relatedTracks = song.related
         )
         metadataCache.put(cacheKey, response)
+        diskCacheStore?.saveTrackMetadata(response)
         return response
     }
 }

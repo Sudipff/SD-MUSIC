@@ -7,6 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.FirebaseAuthClient
+import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
@@ -48,11 +49,20 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         MusicPreferencesRepository(this)
     }
 
+    val discoveryDiskCacheStore: DiscoveryDiskCacheStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DiscoveryDiskCacheStore(File(filesDir, "sd_discovery_cache"))
+    }
+
     val musicRepository: MusicRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val apiHttpClient = sharedHttpClient.newBuilder()
             .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
             .build()
-        MusicRepository(MusicApiClient(apiHttpClient))
+        MusicRepository(
+            MusicApiClient(
+                httpClient = apiHttpClient,
+                diskCacheStore = discoveryDiskCacheStore
+            )
+        )
     }
 
     val userLibraryRepository: UserLibraryRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
