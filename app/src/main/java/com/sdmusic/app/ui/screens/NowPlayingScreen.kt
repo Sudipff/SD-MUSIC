@@ -22,8 +22,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -71,10 +69,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
-import com.sdmusic.app.player.SdMusicPlaybackService
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -468,10 +462,6 @@ fun NowPlayingScreen(
                                 artist = displayArtist,
                                 isLiked = isLiked,
                                 beatScale = beatPulse,
-                                isMediaTypeVideo = playerState.isMediaTypeVideo,
-                                videoPlaybackError = playerState.videoPlaybackError,
-                                onNext = onNext,
-                                onPrevious = onPrevious,
                                 onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                 onToggleLike = { onToggleLike(track) },
                                 onMoreClick = { onOpenTrackMenu(track) },
@@ -886,218 +876,141 @@ private fun ApplePlayerCoverStage(
     artist: String,
     isLiked: Boolean,
     beatScale: Float,
-    isMediaTypeVideo: Boolean,
-    videoPlaybackError: Boolean,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleLike: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var dragTotalX by remember { mutableStateOf(0f) }
-    val swipeThreshold = with(LocalDensity.current) { 50.dp.toPx() }
-
-    val swipeModifier = Modifier.pointerInput(artworkUrl, onNext, onPrevious) {
-        detectHorizontalDragGestures(
-            onDragStart = { dragTotalX = 0f },
-            onHorizontalDrag = { _, dragAmount ->
-                dragTotalX += dragAmount
-            },
-            onDragEnd = {
-                if (dragTotalX < -swipeThreshold) {
-                    onNext()
-                } else if (dragTotalX > swipeThreshold) {
-                    onPrevious()
-                }
-                dragTotalX = 0f
-            },
-            onDragCancel = {
-                dragTotalX = 0f
-            }
-        )
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .then(swipeModifier)
-            .padding(horizontal = 24.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
+    Box(modifier = modifier.fillMaxSize()) {
+        // Hero album artwork strictly below the status bar that smartly melts into the blurred backdrop
+        // at BOTH the top (around the drag handle) and bottom
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .padding(bottom = 18.dp)
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    val h = size.height.coerceAtLeast(1f)
+                    val handleBlendStop = (16.dp.toPx() / h).coerceIn(0.02f, 0.14f)
+                    val fullCrispStop = (52.dp.toPx() / h).coerceIn(handleBlendStop + 0.04f, 0.28f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            handleBlendStop to Color.White.copy(alpha = 0.42f),
+                            fullCrispStop to Color.White,
+                            0.60f to Color.White,
+                            0.84f to Color.White.copy(alpha = 0.28f),
+                            1.00f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
         ) {
-            // Contained Album Artwork / Video Frame with AnimatedContent for smooth slide and blend track transitions
-            AnimatedContent(
-                targetState = artworkUrl,
-                transitionSpec = {
-                    (slideInHorizontally(initialOffsetX = { fullWidth -> fullWidth / 2 }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
-                        .togetherWith(
-                            slideOutHorizontally(targetOffsetX = { fullWidth -> -fullWidth / 2 }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
-                        )
-                },
-                label = "track_art_swipe_transition",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color.Black.copy(alpha = 0.28f))
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
-                        drawContent()
-                        val w = size.width
-                        val h = size.height
-                        val radius = maxOf(w, h) * 0.72f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                0.55f to Color.White,
-                                0.82f to Color.White.copy(alpha = 0.6f),
-                                1.00f to Color.Transparent,
-                                center = center,
-                                radius = radius
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-            ) { targetArtworkUrl ->
-                Box(
+            if (artworkUrl.isNotBlank()) {
+                val request = remember(context, artworkUrl) {
+                    val crispUrl = upgradeArtworkUrl(artworkUrl, 1080)
+                    ImageRequest.Builder(context)
+                        .data(crispUrl)
+                        .diskCacheKey(crispUrl)
+                        .memoryCacheKey("${crispUrl}_hero_edge_bleed")
+                        .allowRgb565(false)
+                        .precision(Precision.EXACT)
+                        .scale(Scale.FILL)
+                        .size(1080)
+                        .crossfade(220)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             scaleX = beatScale
                             scaleY = beatScale
                         }
-                ) {
-                    if (isMediaTypeVideo && !videoPlaybackError) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = SdMusicPlaybackService.activePlayerFlow.value
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                                }
-                            },
-                            update = { view ->
-                                view.player = SdMusicPlaybackService.activePlayerFlow.value
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("now_playing_video_player")
-                        )
-                    } else if (targetArtworkUrl.isNotBlank()) {
-                        val request = remember(context, targetArtworkUrl) {
-                            val crispUrl = upgradeArtworkUrl(targetArtworkUrl, 1080)
-                            ImageRequest.Builder(context)
-                                .data(crispUrl)
-                                .diskCacheKey(crispUrl)
-                                .memoryCacheKey("${crispUrl}_hero_contained")
-                                .allowRgb565(false)
-                                .precision(Precision.EXACT)
-                                .scale(Scale.FIT)
-                                .size(1080)
-                                .crossfade(220)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = request,
-                            contentDescription = title,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("now_playing_hero_artwork")
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.45f),
-                                modifier = Modifier.size(84.dp)
-                            )
-                        }
-                    }
-                }
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .size(84.dp)
+                        .align(Alignment.Center)
+                )
             }
+        }
 
-            Spacer(Modifier.height(20.dp))
-
-            // Track title, artist, and actions row below the artwork frame
-            Row(
+        // Track title, artist, and + / ☆ / ⋮ actions seated over the feathered transition (exact screenshot!)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                    color = Color.White.copy(alpha = 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onAddToPlaylist,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(42.dp)
+                    .testTag("np_cover_add_playlist")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = artist,
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                        color = Color.White.copy(alpha = 0.74f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onAddToPlaylist,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("np_cover_add_playlist")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AddCircleOutline,
-                        contentDescription = "Add to playlist",
-                        tint = Color.White,
-                        modifier = Modifier.size(25.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onToggleLike,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("np_cover_star_like")
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = if (isLiked) "Liked" else "Like",
-                        tint = if (isLiked) Color(0xFFFDE047) else Color.White,
-                        modifier = Modifier.size(25.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onMoreClick,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("np_cover_more_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More options",
-                        tint = Color.White,
-                        modifier = Modifier.size(25.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.AddCircleOutline,
+                    contentDescription = "Add to playlist",
+                    tint = Color.White,
+                    modifier = Modifier.size(25.dp)
+                )
+            }
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier
+                    .size(42.dp)
+                    .testTag("np_cover_star_like")
+            ) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = if (isLiked) "Liked" else "Like",
+                    tint = if (isLiked) Color(0xFFFDE047) else Color.White,
+                    modifier = Modifier.size(25.dp)
+                )
+            }
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier
+                    .size(42.dp)
+                    .testTag("np_cover_more_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "More options",
+                    tint = Color.White,
+                    modifier = Modifier.size(25.dp)
+                )
             }
         }
     }

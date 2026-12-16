@@ -91,16 +91,8 @@ data class MusicPlayerUiState(
     val lyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val sampleRateHz: Int = 48000,
     val audioSessionId: Int = 0,
-    val isPlayingOffline: Boolean = false,
-    val videoPlaybackError: Boolean = false
-) {
-    val isMediaTypeVideo: Boolean
-        get() {
-            if (videoPlaybackError) return false
-            val stream = streamData?.streams?.getOrNull(selectedStreamIdx) ?: return false
-            return stream.mimeType.startsWith("video/", ignoreCase = true)
-        }
-}
+    val isPlayingOffline: Boolean = false
+)
 
 /**
  * Coordinates Media3 MediaController playback, full-track stream resolution,
@@ -258,12 +250,6 @@ class MusicPlayerController(
             bufferingWatchdogJob?.cancel()
             val activeTrack = _state.value.activeTrack
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
-
-            if (_state.value.isMediaTypeVideo) {
-                Log.w("SdMusicVideo", "Video playback/codec error encountered; gracefully falling back to artwork/audio", error)
-                _state.update { it.copy(videoPlaybackError = true, isBuffering = false, isPlaying = false) }
-                return
-            }
             val httpCode = ErrorMapper.findHttpStatusCode(error)
             val currentStreamData = _state.value.streamData
             val streams = currentStreamData?.streams.orEmpty()

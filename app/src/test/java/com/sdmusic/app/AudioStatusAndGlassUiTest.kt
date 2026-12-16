@@ -24,7 +24,6 @@ import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
-import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -196,54 +195,5 @@ class AudioStatusAndGlassUiTest {
             val item = MediaItem.Builder().setUri(uri).apply { if (mime != null) setMimeType(mime) }.build()
             assertNotNull("Expected MediaSource for $uri", factory.createMediaSource(item))
         }
-    }
-
-    @Test
-    fun nowPlayingScreen_displaysContainedHeroArtworkInsideFrameWithBlurredBackdrop() {
-        val sampleTrack = QueueTrack(
-            videoId = "heroArt01",
-            title = "Album Fit Song",
-            artist = "Cover Artist",
-            thumbnail = "https://example.com/cover.jpg"
-        )
-        val progressFlow = MutableStateFlow(PlaybackProgressState())
-
-        composeRule.setContent {
-            SdMusicTheme {
-                NowPlayingScreen(
-                    playerState = MusicPlayerUiState(
-                        activeTrack = sampleTrack,
-                        isPlaying = false
-                    ),
-                    progressStateFlow = progressFlow,
-                    prefs = MusicUserPreferences(),
-                    isLiked = false,
-                    onToggleLike = {},
-                    onOpenTrackMenu = {},
-                    onOpenAddToPlaylist = {},
-                    onBack = {},
-                    onSeek = {},
-                    onTogglePlayPause = {},
-                    onNext = {},
-                    onPrevious = {},
-                    onToggleShuffle = {},
-                    onCycleRepeat = {},
-                    onToggleEndlessQueue = {},
-                    onSetVolume = {},
-                    onToggleMute = {},
-                    onRetry = {},
-                    onPlayQueueIndex = {},
-                    onPlayMetadataTrack = { _, _ -> },
-                    onQueueMetadataTrack = {},
-                    onOpenArtist = { _, _ -> },
-                    onOpenAlbum = { _, _ -> }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("now_playing_root").assertIsDisplayed()
-        composeRule.onNodeWithTag("now_playing_hero_artwork").assertIsDisplayed()
-        composeRule.onNodeWithText("Album Fit Song").assertIsDisplayed()
     }
 }

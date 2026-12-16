@@ -2079,36 +2079,27 @@ class MusicApiClient(
     private fun extractStreamsFromPlayerJson(data: JSONObject): List<MusicAudioStreamOption> {
         val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
         val adaptive = jsonArrayToObjectList(streamingData.optJSONArray("adaptiveFormats"))
-        val mediaFormats = adaptive
+        val audioFormats = adaptive
             .filter { f ->
                 val url = f.optString("url", "")
                 val mime = f.optString("mimeType", "")
-                url.isNotEmpty() && (mime.startsWith("audio/") || mime.startsWith("video/")) && isSafeMediaUrl(url)
+                url.isNotEmpty() && mime.startsWith("audio/") && isSafeMediaUrl(url)
             }
             .sortedByDescending { it.optInt("bitrate", 0) }
 
-        if (mediaFormats.isNotEmpty()) {
-            return mediaFormats.take(6).map { f ->
+        if (audioFormats.isNotEmpty()) {
+            return audioFormats.take(5).map { f ->
                 val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
                 val mime = f.optString("mimeType", "audio/mp4").substringBefore(";").ifEmpty { "audio/mp4" }
-                val isVideo = mime.startsWith("video/", ignoreCase = true)
                 MusicAudioStreamOption(
                     url = f.optString("url"),
                     mimeType = mime,
                     bitrate = bps,
-                    audioQuality = if (isVideo) {
-                        when {
-                            bps >= 1_000_000 -> "1080p HD"
-                            bps >= 500_000 -> "720p HD"
-                            else -> "480p Video"
-                        }
-                    } else {
-                        when {
-                            bps >= 250_000 -> "High (256k)"
-                            bps >= 150_000 -> "Standard (160k)"
-                            bps >= 90_000 -> "Economy (96k)"
-                            else -> "Saver (64k)"
-                        }
+                    audioQuality = when {
+                        bps >= 250_000 -> "High (256k)"
+                        bps >= 150_000 -> "Standard (160k)"
+                        bps >= 90_000 -> "Economy (96k)"
+                        else -> "Saver (64k)"
                     },
                     source = StreamSourceType.YOUTUBE,
                     isFullTrack = true,
