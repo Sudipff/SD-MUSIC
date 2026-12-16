@@ -135,9 +135,9 @@ fun LiquidBottomNavBar(
                 }
                 .testTag("liquid_bottom_nav_pill"),
             shape = CircleShape,
-            shadowElevation = 18.dp,
-            frostedAlpha = if (isDark) 0.30f else 0.58f,
-            specularStrength = 1.65f,
+            shadowElevation = 6.dp,
+            frostedAlpha = if (isDark) 0.14f else 0.26f,
+            specularStrength = 0.90f,
             backdropBlurState = backdropBlurState,
             blurRadius = 36.dp
         ) {
@@ -164,12 +164,12 @@ fun LiquidBottomNavBar(
                             }
                             .clip(CircleShape)
                             .background(
-                                if (isDark) Color.White.copy(alpha = 0.14f)
-                                else Color.Black.copy(alpha = 0.085f)
+                                if (isDark) Color.White.copy(alpha = 0.10f)
+                                else Color.Black.copy(alpha = 0.06f)
                             )
                             .border(
                                 width = 0.85.dp,
-                                color = Color.White.copy(alpha = if (isDark) 0.24f else 0.60f),
+                                color = Color.White.copy(alpha = if (isDark) 0.18f else 0.42f),
                                 shape = CircleShape
                             )
                     )
@@ -243,9 +243,9 @@ fun LiquidBottomNavBar(
                 .pressScale(searchInteraction, pressedScale = 0.90f)
                 .testTag("bottom_nav_search_circle"),
             shape = CircleShape,
-            shadowElevation = 18.dp,
-            frostedAlpha = if (isDark) 0.32f else 0.58f,
-            specularStrength = 1.7f,
+            shadowElevation = 6.dp,
+            frostedAlpha = if (isDark) 0.14f else 0.26f,
+            specularStrength = 0.90f,
             backdropBlurState = backdropBlurState,
             blurRadius = 36.dp
         ) {

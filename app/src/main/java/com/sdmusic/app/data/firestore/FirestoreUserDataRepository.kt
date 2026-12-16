@@ -51,6 +51,7 @@ class FirestoreUserDataRepository(
     private fun historyCollection(uid: String) = userRoot(uid).collection("listening_history")
     private fun deletedLyricsCollection(uid: String) = userRoot(uid).collection("deleted_lyrics")
     private fun preferencesDocRef(uid: String) = userRoot(uid).collection("settings").document("preferences")
+    private fun trackAudioStatusCollection(uid: String) = userRoot(uid).collection("track_audio_status")
 
     // -------------------------------------------------------------------------
     // Disliked Tracks
@@ -672,6 +673,13 @@ class FirestoreUserDataRepository(
                 null
             }
 
+            val statusSnap = trackAudioStatusCollection(uid).get().await()
+            val unplayableIds = statusSnap
+                .toObjects(TrackAudioStatusDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.normalizedStatus() == TrackAudioStatusDoc.STATUS_UNPLAYABLE }
+                .mapNotNull { it.resolvedVideoId().takeIf { id -> id.isNotEmpty() } }
+                .toSet()
+
             Result.success(
                 CloudAccountSnapshot(
                     likedTracks = liked,
@@ -679,13 +687,123 @@ class FirestoreUserDataRepository(
                     playlists = playlists,
                     history = history,
                     deletedLyricsVideoIds = deletedLyrics,
-                    settings = settings
+                    settings = settings,
+                    unplayableVideoIds = unplayableIds
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, rootPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Track Audio URL Status (Unplayable Check & Auto-Update)
+    // -------------------------------------------------------------------------
+    fun observeTrackAudioStatuses(userId: String): Flow<Map<String, String>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/track_audio_status"
+        emitAll(
+            trackAudioStatusCollection(uid)
+                .snapshots()
+                .map { snapshot ->
+                    val map = HashMap<String, String>()
+                    snapshot
+                        .toObjects(TrackAudioStatusDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .forEach { doc ->
+                            val vid = doc.resolvedVideoId()
+                            if (vid.isNotEmpty()) {
+                                map[vid] = doc.normalizedStatus()
+                            }
+                        }
+                    map
+                }
+                .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    suspend fun checkTrackAudioStatus(userId: String, videoId: String): Result<String?> {
+        var docPath = "users/$userId/track_audio_status/$videoId"
+        return try {
+            val uid = requireUserId(userId)
+            if (!FirestoreTrackMapHelper.isValidDocId(videoId)) {
+                return Result.success(null)
+            }
+            val docRef = trackAudioStatusCollection(uid).document(videoId)
+            docPath = docRef.path
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                val doc = snap.toObject(
+                    TrackAudioStatusDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(doc?.normalizedStatus())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markTrackAudioStatus(
+        userId: String,
+        track: QueueTrack,
+        status: String,
+        audioUrl: String? = null,
+        reason: String? = null,
+        errorCode: String? = null,
+        checkedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/$userId/track_audio_status/${track.videoId}"
+        var opType = OperationType.WRITE
+        return try {
+            val uid = requireUserId(userId)
+            require(FirestoreTrackMapHelper.isValidDocId(track.videoId)) {
+                "Track videoId is invalid for Firestore document ID."
+            }
+            val docRef = trackAudioStatusCollection(uid).document(track.videoId)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                docRef.update(
+                    TrackAudioStatusDoc.toUpdateMap(
+                        status = status,
+                        audioUrl = audioUrl,
+                        reason = reason,
+                        errorCode = errorCode,
+                        title = track.title,
+                        artist = track.artist,
+                        checkedAtMs = checkedAtMs
+                    )
+                ).await()
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(
+                    TrackAudioStatusDoc.toCreateMap(
+                        userId = uid,
+                        videoId = track.videoId,
+                        status = status,
+                        audioUrl = audioUrl,
+                        reason = reason,
+                        errorCode = errorCode,
+                        title = track.title,
+                        artist = track.artist,
+                        checkedAtMs = checkedAtMs
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, docPath)
             Result.failure(e)
         }
     }

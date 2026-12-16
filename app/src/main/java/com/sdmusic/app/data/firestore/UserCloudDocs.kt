@@ -437,6 +437,101 @@ data class UserPreferencesDoc(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class TrackAudioStatusDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val videoId: String = "",
+    val status: String = STATUS_PLAYABLE,
+    val audioUrl: String? = null,
+    val reason: String? = null,
+    val errorCode: String? = null,
+    val title: String? = null,
+    val artist: String? = null,
+    val checkedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedVideoId(): String = videoId.ifBlank { id }.trim()
+
+    fun normalizedStatus(): String =
+        if (status.equals(STATUS_UNPLAYABLE, ignoreCase = true)) STATUS_UNPLAYABLE else STATUS_PLAYABLE
+
+    companion object {
+        const val STATUS_UNPLAYABLE = "unplayable"
+        const val STATUS_PLAYABLE = "playable"
+
+        fun normalizeStatus(raw: String): String =
+            if (raw.equals(STATUS_UNPLAYABLE, ignoreCase = true)) STATUS_UNPLAYABLE else STATUS_PLAYABLE
+
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(
+            userId: String,
+            videoId: String,
+            status: String,
+            audioUrl: String?,
+            reason: String?,
+            errorCode: String?,
+            title: String?,
+            artist: String?,
+            checkedAtMs: Long
+        ): Map<String, Any> = toCommonMap(
+            status = status,
+            audioUrl = audioUrl,
+            reason = reason,
+            errorCode = errorCode,
+            title = title,
+            artist = artist,
+            checkedAtMs = checkedAtMs
+        ).apply {
+            put("userId", userId)
+            put("videoId", videoId)
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }.filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(
+            status: String,
+            audioUrl: String?,
+            reason: String?,
+            errorCode: String?,
+            title: String?,
+            artist: String?,
+            checkedAtMs: Long
+        ): Map<String, Any> = toCommonMap(
+            status = status,
+            audioUrl = audioUrl,
+            reason = reason,
+            errorCode = errorCode,
+            title = title,
+            artist = artist,
+            checkedAtMs = checkedAtMs
+        ).apply {
+            put("updatedAt", FieldValue.serverTimestamp())
+        }.filterValues { it != null } as Map<String, Any>
+
+        private fun toCommonMap(
+            status: String,
+            audioUrl: String?,
+            reason: String?,
+            errorCode: String?,
+            title: String?,
+            artist: String?,
+            checkedAtMs: Long
+        ): MutableMap<String, Any?> = mutableMapOf(
+            "status" to normalizeStatus(status),
+            "audioUrl" to audioUrl?.trim()?.takeIf { it.isNotBlank() }?.take(2000),
+            "reason" to reason?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "errorCode" to errorCode?.trim()?.takeIf { it.isNotBlank() }?.take(64),
+            "title" to title?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "artist" to artist?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "checkedAtMs" to checkedAtMs.coerceAtLeast(0L)
+        )
+    }
+}
+
 data class CloudUserSettings(
     val prefs: MusicUserPreferences,
     val displayName: String? = null
@@ -448,5 +543,6 @@ data class CloudAccountSnapshot(
     val playlists: List<UserPlaylist>,
     val history: List<HistoryEntry>,
     val deletedLyricsVideoIds: Set<String>,
-    val settings: CloudUserSettings?
+    val settings: CloudUserSettings?,
+    val unplayableVideoIds: Set<String> = emptySet()
 )

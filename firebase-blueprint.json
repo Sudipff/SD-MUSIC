@@ -418,6 +418,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TrackAudioStatus": {
+      "title": "TrackAudioStatus",
+      "description": "Playability status check record for a track's audio URL, automatically marked unplayable on playback failure.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Unique track video ID matching document ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unplayable", "playable"],
+          "description": "Audio URL playability status."
+        },
+        "audioUrl": {
+          "type": "string",
+          "description": "Optional failed or checked audio stream URL."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional failure reason description."
+        },
+        "errorCode": {
+          "type": "string",
+          "description": "Optional PlaybackErrorCode name."
+        },
+        "title": {
+          "type": "string",
+          "description": "Optional track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Optional track artist."
+        },
+        "checkedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when audio URL status was recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "status",
+        "checkedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -462,6 +524,12 @@
         "$ref": "#/entities/UserPreferences"
       },
       "description": "Per-user settings document (document ID 'preferences')."
+    },
+    "/users/{userId}/track_audio_status/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/TrackAudioStatus"
+      },
+      "description": "Per-user track audio URL status entries (marked unplayable on failure) keyed by videoId."
     }
   }
 }

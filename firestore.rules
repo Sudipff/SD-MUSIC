@@ -105,6 +105,20 @@ service cloud.firestore {
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60));
     }
 
+    function isValidTrackAudioStatus(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoId is string && isValidId(data.videoId) &&
+             data.status in ['unplayable', 'playable'] &&
+             data.checkedAtMs is int && data.checkedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 2000)) &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
+             (!('errorCode' in data) || (data.errorCode is string && data.errorCode.size() <= 64)) &&
+             (!('title' in data) || (data.title is string && data.title.size() <= 300)) &&
+             (!('artist' in data) || (data.artist is string && data.artist.size() <= 300));
+    }
+
     match /users/{userId}/liked_tracks/{videoId} {
       allow get: if isOwner(userId) && isValidId(videoId);
       allow list: if isOwner(userId);
@@ -336,6 +350,37 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && settingId == 'preferences';
+    }
+
+    match /users/{userId}/track_audio_status/{videoId} {
+      allow get: if isOwner(userId) && isValidId(videoId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().videoId == videoId &&
+                       incoming().keys().hasAll([
+                         'userId', 'videoId', 'status', 'checkedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'videoId', 'status', 'audioUrl', 'reason', 'errorCode',
+                         'title', 'artist', 'checkedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTrackAudioStatus(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       isValidTrackAudioStatus(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'audioUrl', 'reason', 'errorCode', 'title', 'artist',
+                         'checkedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(videoId);
     }
   }
 }

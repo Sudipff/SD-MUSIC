@@ -41,6 +41,7 @@ data class UserLibraryState(
     val offlineTracks: List<OfflineTrack> = emptyList(),
     val offlineIds: Set<String> = emptySet(),
     val deletedLyricsVideoIds: Set<String> = emptySet(),
+    val unplayableVideoIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val lastSyncedAtMs: Long? = null,
     val syncStatusText: String = "Local only",
@@ -109,6 +110,14 @@ class UserLibraryRepository(
                         }
                     }
                 }
+                val unplayableIds = buildSet {
+                    val arr = root.optJSONArray("unplayableVideoIds")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }
+                }
                 val lastSynced = root.optLong("lastSyncedAtMs", 0L).takeIf { it > 0L }
                 cloudOwnerUid = root.optString("cloudOwnerUid", "")
                     .ifBlank { root.optString("likedOwnerUid", "") }
@@ -124,6 +133,7 @@ class UserLibraryRepository(
                     offlineTracks = offline,
                     offlineIds = offline.mapTo(HashSet()) { it.track.videoId },
                     deletedLyricsVideoIds = deletedLyrics,
+                    unplayableVideoIds = unplayableIds,
                     lastSyncedAtMs = lastSynced,
                     syncStatusText = if (lastSynced != null) "Synced with Firebase" else "Saved on device"
                 )
@@ -143,6 +153,7 @@ class UserLibraryRepository(
                     put("history", encodeHistory(snapshot.history))
                     put("offlineTracks", encodeOfflineTracks(snapshot.offlineTracks))
                     put("deletedLyricsVideoIds", JSONArray(snapshot.deletedLyricsVideoIds.toList()))
+                    put("unplayableVideoIds", JSONArray(snapshot.unplayableVideoIds.toList()))
                     put("lastSyncedAtMs", snapshot.lastSyncedAtMs ?: 0L)
                     put("cloudOwnerUid", cloudOwnerUid)
                     put("likedOwnerUid", cloudOwnerUid)
@@ -294,6 +305,48 @@ class UserLibraryRepository(
         persistToDisk(updated)
     }
 
+    suspend fun applyTrackAudioStatusesFromFirebase(statusMap: Map<String, String>, ownerUid: String): Set<String> {
+        cloudOwnerUid = ownerUid
+        val now = System.currentTimeMillis()
+        val unplayableFromCloud = statusMap.entries
+            .filter { it.value.equals("unplayable", ignoreCase = true) }
+            .mapTo(HashSet()) { it.key }
+        val playableFromCloud = statusMap.entries
+            .filter { it.value.equals("playable", ignoreCase = true) }
+            .mapTo(HashSet()) { it.key }
+
+        val updated = _state.updateAndGet { cur ->
+            val merged = (cur.unplayableVideoIds - playableFromCloud) + unplayableFromCloud
+            cur.copy(
+                unplayableVideoIds = merged,
+                isSyncing = false,
+                lastSyncedAtMs = now,
+                syncStatusText = "Synced with Firebase",
+                syncError = null
+            )
+        }
+        persistToDisk(updated)
+        return updated.unplayableVideoIds
+    }
+
+    suspend fun markTrackUnplayableLocal(videoId: String) {
+        val clean = videoId.trim()
+        if (clean.isEmpty() || clean in _state.value.unplayableVideoIds) return
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(unplayableVideoIds = cur.unplayableVideoIds + clean)
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun markTrackPlayableLocal(videoId: String) {
+        val clean = videoId.trim()
+        if (clean.isEmpty() || clean !in _state.value.unplayableVideoIds) return
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(unplayableVideoIds = cur.unplayableVideoIds - clean)
+        }
+        persistToDisk(updated)
+    }
+
     suspend fun replaceAllAccountLibraryFromFirebase(
         likedTracks: List<QueueTrack>,
         dislikedTracks: List<QueueTrack>,
@@ -335,6 +388,7 @@ class UserLibraryRepository(
                 playlists = emptyList(),
                 history = emptyList(),
                 deletedLyricsVideoIds = emptySet(),
+                unplayableVideoIds = emptySet(),
                 isSyncing = false,
                 lastSyncedAtMs = null,
                 syncStatusText = "Not signed in · Sign in to sync with Firebase",

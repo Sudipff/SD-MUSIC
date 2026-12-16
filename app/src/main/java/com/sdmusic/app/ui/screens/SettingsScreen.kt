@@ -1,7 +1,10 @@
 package com.sdmusic.app.ui.screens
 
 import android.content.Intent
+import android.media.audiofx.AudioEffect
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -126,8 +129,14 @@ fun SettingsScreen(
     onSelectAudioQuality: (Int) -> Unit,
     onSelectLyricsProvider: (LyricsProviderPreference) -> Unit,
     onCheckForUpdates: () -> Unit = {},
-    onRefreshFeed: () -> Unit
+    onRefreshFeed: () -> Unit,
+    audioSessionId: Int = 0,
+    onEqualizerUnavailable: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val equalizerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { }
     val systemDark = isSystemInDarkTheme()
     val isDark = when (prefs.themeMode) {
         AppThemeMode.DARK -> true
@@ -181,12 +190,13 @@ fun SettingsScreen(
     val showLanguagesRow = matches("music languages", "language", "bengali", "hindi", "english", "filter")
     val showSourceRow = matches("search source", "youtube", "ytmusic", "source")
     val showQualityRow = matches("audio quality", "kbps", "bitrate", "sound", "high quality")
+    val showEqualizerRow = matches("equalizer", "eq", "audio effects", "bass", "sound", "audio", "system equalizer")
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
-        showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow || showRefreshRow
+        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow || showRefreshRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
     val showDevRow = matches("developer", "sudip debnath", "about", "credits")
@@ -494,6 +504,38 @@ fun SettingsScreen(
                                     colors = colors,
                                     onClick = { showAudioQualityDialog = true },
                                     testTag = "settings_audio_quality_row"
+                                )
+                                added = true
+                            }
+                            if (showEqualizerRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsActionRow(
+                                    title = "Equalizer",
+                                    subtitle = "Open your device's native system equalizer",
+                                    colors = colors,
+                                    trailing = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = "Open system equalizer",
+                                            tint = colors.skyAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                                            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                                            if (audioSessionId > 0) {
+                                                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
+                                            }
+                                        }
+                                        runCatching {
+                                            equalizerLauncher.launch(eqIntent)
+                                        }.onFailure {
+                                            onEqualizerUnavailable("No system equalizer is available on this device.")
+                                        }
+                                    },
+                                    testTag = "settings_equalizer_row"
                                 )
                                 added = true
                             }

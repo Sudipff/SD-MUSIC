@@ -873,9 +873,9 @@ private fun HomeFloatingLiquidHeader(
                 }
                 .testTag("home_pill_all"),
             shape = CircleShape,
-            shadowElevation = if (allSelected) 6.dp else 10.dp,
-            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.18f else 0.34f,
-            specularStrength = if (allSelected) 0.3f else 1.55f,
+            shadowElevation = 4.dp,
+            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.10f else 0.20f,
+            specularStrength = if (allSelected) 0.25f else 0.90f,
             backdropBlurState = null
         ) {
             Box(
@@ -924,9 +924,9 @@ private fun HomeFloatingLiquidHeader(
                             .height(42.dp)
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
-                        shadowElevation = 10.dp,
-                        frostedAlpha = if (isDark) 0.18f else 0.34f,
-                        specularStrength = 1.55f,
+                        shadowElevation = 4.dp,
+                        frostedAlpha = if (isDark) 0.10f else 0.20f,
+                        specularStrength = 0.90f,
                         backdropBlurState = null
                     ) {
                         Box(
@@ -953,9 +953,9 @@ private fun HomeFloatingLiquidHeader(
                             .height(44.dp)
                             .testTag("home_right_actions_pill"),
                         shape = CircleShape,
-                        shadowElevation = 12.dp,
-                        frostedAlpha = if (isDark) 0.18f else 0.36f,
-                        specularStrength = 1.65f,
+                        shadowElevation = 5.dp,
+                        frostedAlpha = if (isDark) 0.10f else 0.22f,
+                        specularStrength = 0.90f,
                         backdropBlurState = null
                     ) {
                         Row(
@@ -1001,9 +1001,9 @@ private fun HomeFloatingLiquidHeader(
                         .height(44.dp)
                         .testTag("home_expanded_mood_rail"),
                     shape = CircleShape,
-                    shadowElevation = 12.dp,
-                    frostedAlpha = if (isDark) 0.18f else 0.36f,
-                    specularStrength = 1.6f,
+                    shadowElevation = 5.dp,
+                    frostedAlpha = if (isDark) 0.10f else 0.22f,
+                    specularStrength = 0.90f,
                     backdropBlurState = null
                 ) {
                     LazyRow(

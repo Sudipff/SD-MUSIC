@@ -343,4 +343,83 @@ test("Cross-user isolation: Bob cannot read, write, update, or delete Alice's pl
     themeMode: "light",
     updatedAt: new Date(Date.now() - 1000),
   }));
+  await assertFails(aliceFromBob.collection("track_audio_status").get());
+  await assertFails(aliceFromBob.collection("track_audio_status").doc("vid_1").set({
+    userId: BOB_UID,
+    videoId: "vid_1",
+    status: "unplayable",
+    checkedAtMs: Date.now(),
+    createdAt: new Date(Date.now() - 1000),
+    updatedAt: new Date(Date.now() - 1000),
+  }));
+});
+
+test("Track audio status: unauthenticated denial, valid unplayable/playable write/update, and invalid status rejection", async () => {
+  const created = new Date(Date.now() - 5000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("track_audio_status").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("track_audio_status").doc("badVid01").set({
+      userId: ALICE_UID,
+      videoId: "badVid01",
+      status: "unplayable",
+      checkedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const statusRef = aliceDb.collection("users").doc(ALICE_UID).collection("track_audio_status");
+
+  await assertSucceeds(
+    statusRef.doc("badVid01").set({
+      userId: ALICE_UID,
+      videoId: "badVid01",
+      status: "unplayable",
+      audioUrl: "https://example.com/audio.m4a",
+      reason: "HTTP 403",
+      errorCode: "UNAVAILABLE",
+      title: "Broken Song",
+      artist: "Some Artist",
+      checkedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(statusRef.get());
+
+  await assertSucceeds(
+    statusRef.doc("badVid01").update({
+      status: "playable",
+      reason: "Verified on retry",
+      checkedAtMs: 1700000090000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid status enum
+  await assertFails(
+    statusRef.doc("badVid02").set({
+      userId: ALICE_UID,
+      videoId: "badVid02",
+      status: "broken",
+      checkedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject immutable createdAt mutation
+  await assertFails(
+    statusRef.doc("badVid01").update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(statusRef.doc("badVid01").delete());
 });

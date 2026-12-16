@@ -498,9 +498,9 @@ fun isSdDarkTheme(): Boolean = MaterialTheme.colorScheme.background.luminance() 
 fun GlossyGlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
-    shadowElevation: Dp = 10.dp,
-    frostedAlpha: Float = 0.72f,
-    specularStrength: Float = 1f,
+    shadowElevation: Dp = 6.dp,
+    frostedAlpha: Float = 0.44f,
+    specularStrength: Float = 0.90f,
     accentTint: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     backdropBlurState: BackdropBlurState? = null,
@@ -514,7 +514,7 @@ fun GlossyGlassSurface(
     val glassBackground = if (forceDarkGlass) Color(0xFF0A0E18) else scheme.background
     val useLiveBlur = backdropBlurState != null && blurRadius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val effectiveFrostedAlpha = if (backdropBlurState != null && !useLiveBlur) {
-        (frostedAlpha + 0.24f).coerceIn(0.68f, 0.88f)
+        (frostedAlpha + 0.12f).coerceIn(0.30f, 0.56f)
     } else {
         frostedAlpha
     }
@@ -523,31 +523,31 @@ fun GlossyGlassSurface(
         if (isDark) {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.96f).coerceIn(0.18f, 0.95f)),
-                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.80f).coerceIn(0.16f, 0.92f)),
-                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 1.02f).coerceIn(0.22f, 0.96f))
+                    0.0f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0.07f, 0.62f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.56f).coerceIn(0.05f, 0.56f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.76f).coerceIn(0.09f, 0.64f))
                 )
             )
         } else {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to Color.White.copy(alpha = (effectiveFrostedAlpha + 0.14f).coerceIn(0.32f, 0.94f)),
-                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha + 0.03f).coerceIn(0.28f, 0.90f)),
-                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha + 0.08f).coerceIn(0.32f, 0.92f))
+                    0.0f to Color.White.copy(alpha = (effectiveFrostedAlpha * 0.85f).coerceIn(0.14f, 0.68f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.66f).coerceIn(0.10f, 0.60f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0.12f, 0.64f))
                 )
             )
         }
     }
 
     val specularGlossBrush = remember(isDark, specularStrength, accentTint) {
-        val topAlpha = (if (isDark) 0.22f else 0.66f) * specularStrength
-        val midAlpha = (if (isDark) 0.07f else 0.22f) * specularStrength
+        val topAlpha = (if (isDark) 0.10f else 0.32f) * specularStrength
+        val midAlpha = (if (isDark) 0.03f else 0.09f) * specularStrength
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = topAlpha.coerceIn(0f, 0.88f)),
-                0.35f to Color.White.copy(alpha = midAlpha.coerceIn(0f, 0.44f)),
-                0.68f to accentTint.copy(alpha = if (isDark) 0.06f else 0.04f),
-                1.0f to Color.White.copy(alpha = if (isDark) 0.04f else 0.12f)
+                0.0f to Color.White.copy(alpha = topAlpha.coerceIn(0f, 0.48f)),
+                0.35f to Color.White.copy(alpha = midAlpha.coerceIn(0f, 0.20f)),
+                0.68f to accentTint.copy(alpha = if (isDark) 0.025f else 0.018f),
+                1.0f to Color.White.copy(alpha = if (isDark) 0.02f else 0.05f)
             )
         )
     }
@@ -556,36 +556,30 @@ fun GlossyGlassSurface(
         if (isDark) {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = (0.38f * specularStrength).coerceIn(0.16f, 0.60f)),
-                    accentTint.copy(alpha = 0.26f),
-                    Color.White.copy(alpha = 0.14f)
+                    Color.White.copy(alpha = (0.24f * specularStrength).coerceIn(0.10f, 0.36f)),
+                    accentTint.copy(alpha = 0.16f),
+                    Color.White.copy(alpha = 0.08f)
                 )
             )
         } else {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.94f),
-                    accentTint.copy(alpha = 0.22f),
-                    scheme.outline.copy(alpha = 0.36f)
+                    Color.White.copy(alpha = 0.66f),
+                    accentTint.copy(alpha = 0.14f),
+                    scheme.outline.copy(alpha = 0.24f)
                 )
             )
         }
     }
 
-    val ambientShadow = if (isDark) Color.Black.copy(alpha = 0.55f) else accentTint.copy(alpha = 0.18f)
+    val ambientShadow = if (isDark) Color.Black.copy(alpha = 0.26f) else accentTint.copy(alpha = 0.09f)
     val catchlightBrush = remember(isDark, specularStrength) {
         Brush.horizontalGradient(
             colors = listOf(
                 Color.Transparent,
-                Color.White.copy(alpha = (if (isDark) 0.28f else 0.78f) * specularStrength.coerceAtMost(1.5f)),
+                Color.White.copy(alpha = (if (isDark) 0.16f else 0.46f) * specularStrength.coerceAtMost(1.2f)),
                 Color.Transparent
             )
-        )
-    }
-    val radialAccentColors = remember(accentTint, isDark) {
-        listOf(
-            accentTint.copy(alpha = if (isDark) 0.16f else 0.09f),
-            Color.Transparent
         )
     }
 
@@ -612,13 +606,6 @@ fun GlossyGlassSurface(
             .background(baseFillBrush)
             .drawBehind {
                 drawRect(brush = specularGlossBrush)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = radialAccentColors,
-                        center = Offset(size.width * 0.18f, 0f),
-                        radius = maxOf(size.width, size.height) * 0.85f
-                    )
-                )
                 // Crisp overhead glass catchlight sheen along top rim
                 drawLine(
                     brush = catchlightBrush,
@@ -664,18 +651,18 @@ fun LiquidGlassTopHeaderBar(
             if (useLiveBlur) {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = 0.16f),
-                        0.56f to scheme.surface.copy(alpha = 0.11f),
-                        0.86f to scheme.surface.copy(alpha = 0.07f),
+                        0.00f to baseColor.copy(alpha = 0.08f),
+                        0.56f to scheme.surface.copy(alpha = 0.04f),
+                        0.86f to scheme.surface.copy(alpha = 0.02f),
                         1.00f to Color.Transparent
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = 0.68f),
-                        0.68f to scheme.surface.copy(alpha = 0.44f),
-                        1.00f to baseColor.copy(alpha = 0.08f)
+                        0.00f to baseColor.copy(alpha = 0.42f),
+                        0.68f to scheme.surface.copy(alpha = 0.22f),
+                        1.00f to Color.Transparent
                     )
                 )
             }
@@ -683,18 +670,18 @@ fun LiquidGlassTopHeaderBar(
             if (useLiveBlur) {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = 0.24f),
-                        0.56f to Color.White.copy(alpha = 0.16f),
-                        0.86f to scheme.surface.copy(alpha = 0.09f),
+                        0.00f to Color.White.copy(alpha = 0.12f),
+                        0.56f to Color.White.copy(alpha = 0.07f),
+                        0.86f to scheme.surface.copy(alpha = 0.03f),
                         1.00f to Color.Transparent
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = 0.72f),
-                        0.68f to scheme.surface.copy(alpha = 0.50f),
-                        1.00f to baseColor.copy(alpha = 0.10f)
+                        0.00f to Color.White.copy(alpha = 0.44f),
+                        0.68f to scheme.surface.copy(alpha = 0.26f),
+                        1.00f to Color.Transparent
                     )
                 )
             }
@@ -704,10 +691,10 @@ fun LiquidGlassTopHeaderBar(
     val specularSheenBrush = remember(isDark, accentTint) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.00f to Color.White.copy(alpha = if (isDark) 0.13f else 0.34f),
-                0.38f to Color.White.copy(alpha = if (isDark) 0.04f else 0.12f),
-                0.72f to accentTint.copy(alpha = if (isDark) 0.04f else 0.03f),
-                1.00f to Color.White.copy(alpha = if (isDark) 0.07f else 0.20f)
+                0.00f to Color.White.copy(alpha = if (isDark) 0.05f else 0.14f),
+                0.38f to Color.White.copy(alpha = if (isDark) 0.015f else 0.05f),
+                0.72f to Color.Transparent,
+                1.00f to Color.White.copy(alpha = if (isDark) 0.03f else 0.08f)
             )
         )
     }
@@ -716,18 +703,11 @@ fun LiquidGlassTopHeaderBar(
         Brush.horizontalGradient(
             colors = listOf(
                 Color.Transparent,
-                if (isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.76f),
-                accentTint.copy(alpha = if (isDark) 0.18f else 0.16f),
-                if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.72f),
+                if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.44f),
+                accentTint.copy(alpha = if (isDark) 0.10f else 0.10f),
+                if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.40f),
                 Color.Transparent
             )
-        )
-    }
-
-    val radialAccentColors = remember(isDark, accentTint) {
-        listOf(
-            accentTint.copy(alpha = if (isDark) 0.08f else 0.06f),
-            Color.Transparent
         )
     }
 
@@ -756,13 +736,6 @@ fun LiquidGlassTopHeaderBar(
             .background(glassTintBrush)
             .drawBehind {
                 drawRect(brush = specularSheenBrush)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = radialAccentColors,
-                        center = Offset(size.width * 0.22f, 0f),
-                        radius = size.width * 0.72f
-                    )
-                )
                 val y = (size.height - 0.75.dp.toPx()).coerceAtLeast(0f)
                 drawLine(
                     brush = bottomRimBrush,
@@ -810,15 +783,15 @@ fun GlassIconButton(
         } else if (isDark) {
             Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (useLiveBlur) 0.22f else 0.18f),
-                    Color.White.copy(alpha = if (useLiveBlur) 0.09f else 0.08f)
+                    Color.White.copy(alpha = if (useLiveBlur) 0.14f else 0.12f),
+                    Color.White.copy(alpha = if (useLiveBlur) 0.05f else 0.04f)
                 )
             )
         } else {
             Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (useLiveBlur) 0.68f else 0.78f),
-                    scheme.surface.copy(alpha = if (useLiveBlur) 0.42f else 0.52f)
+                    Color.White.copy(alpha = if (useLiveBlur) 0.46f else 0.56f),
+                    scheme.surface.copy(alpha = if (useLiveBlur) 0.26f else 0.34f)
                 )
             )
         }
@@ -835,17 +808,17 @@ fun GlassIconButton(
         } else if (isDark) {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.42f),
-                    scheme.primary.copy(alpha = 0.20f),
-                    Color.White.copy(alpha = 0.12f)
+                    Color.White.copy(alpha = 0.28f),
+                    scheme.primary.copy(alpha = 0.14f),
+                    Color.White.copy(alpha = 0.08f)
                 )
             )
         } else {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.95f),
-                    scheme.primary.copy(alpha = 0.18f),
-                    scheme.outline.copy(alpha = 0.35f)
+                    Color.White.copy(alpha = 0.72f),
+                    scheme.primary.copy(alpha = 0.14f),
+                    scheme.outline.copy(alpha = 0.26f)
                 )
             )
         }
@@ -869,18 +842,6 @@ fun GlassIconButton(
                 }
             )
             .background(bgBrush)
-            .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isDark) 0.22f else 0.55f),
-                            Color.Transparent
-                        ),
-                        center = Offset(this.size.width * 0.30f, this.size.height * 0.18f),
-                        radius = this.size.minDimension * 0.65f
-                    )
-                )
-            }
             .border(1.dp, borderBrush, shape)
             .clickable(
                 interactionSource = interactionSource,
@@ -1063,7 +1024,7 @@ fun BlurredAlbumBackdrop(
     modifier: Modifier = Modifier,
     blurRadius: Dp = 38.dp,
     scrimAlphaMultiplier: Float = 1f,
-    useAmbientHalo: Boolean = true,
+    useAmbientHalo: Boolean = false,
     forceImmersiveDark: Boolean = false
 ) {
     val context = LocalContext.current

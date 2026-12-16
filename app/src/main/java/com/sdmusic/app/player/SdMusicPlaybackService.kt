@@ -17,11 +17,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -141,45 +138,25 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .setUserAgent(defaultUserAgent)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500
-            )
-            .setTargetBufferBytes(C.LENGTH_UNSET)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(/* backBufferDurationMs = */ 10_000, /* retainBackBufferFromKeyframe = */ false)
-            .build()
-
-        // Explicitly disable any audio bitrate cap so ExoPlayer streams full 320 kbps source quality
-        val trackSelector = DefaultTrackSelector(this).apply {
-            setParameters(
-                buildUponParameters()
-                    .setMaxAudioBitrate(Int.MAX_VALUE)
-                    .setMaxAudioChannelCount(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(true)
-                    .setExceedAudioConstraintsIfNecessary(true)
-            )
-        }
-
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 1))
-
         val exoPlayer = ExoPlayer.Builder(this)
-            .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+
+        val initialSessionId = exoPlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
+        _audioSessionIdFlow.value = initialSessionId
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                _audioSessionIdFlow.value = audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
+            }
+        })
 
         val forwardingPlayer = SdMusicForwardingPlayer(
             player = exoPlayer,
@@ -339,6 +316,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             activeService = null
         }
         _activePlayerFlow.value = null
+        _audioSessionIdFlow.value = 0
         mediaSession?.run {
             player.release()
             release()
@@ -465,6 +443,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         private val _activePlayerFlow = MutableStateFlow<Player?>(null)
         val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
+
+        private val _audioSessionIdFlow = MutableStateFlow(0)
+        val audioSessionIdFlow: StateFlow<Int> = _audioSessionIdFlow.asStateFlow()
 
         fun refreshNotification() {
             activeService?.triggerNotificationRefresh()

@@ -15,6 +15,7 @@ import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
+import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
@@ -41,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Immutable
 sealed interface MusicScreen {
@@ -219,11 +221,14 @@ class MusicViewModel(
                 }
             }
         }
-        playerController.onTrackFailed = { failedTrack, _ ->
-            markAndHideFailedTrack(failedTrack)
+        playerController.onTrackFailed = { failedTrack, playbackErr, failedAudioUrl ->
+            markAndHideFailedTrack(failedTrack, playbackErr, failedAudioUrl)
         }
         playerController.isTrackHidden = { videoId ->
             isTrackHidden(videoId)
+        }
+        playerController.checkDatabaseTrackPlayable = { videoId ->
+            verifyTrackPlayableInDatabase(videoId)
         }
         playerController.isLyricsDeleted = { videoId ->
             videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
@@ -231,6 +236,11 @@ class MusicViewModel(
 
         initialLibraryLoadJob = viewModelScope.launch(vmErrorHandler) {
             userLibraryRepository.loadFromDisk()
+            val persistedUnplayable = userLibraryRepository.state.value.unplayableVideoIds
+            if (persistedUnplayable.isNotEmpty()) {
+                failedVideoIdSet.addAll(persistedUnplayable)
+                purgeHiddenTracksFromUiAndQueue()
+            }
         }
 
         viewModelScope.launch(vmErrorHandler) {
@@ -448,6 +458,8 @@ class MusicViewModel(
                     userLibraryRepository.clearAccountDataOnSignOut()
                     preferencesRepository.resetToDefaults()
                 }
+                failedVideoIdSet.clear()
+                _uiState.update { it.copy(failedVideoIds = emptySet()) }
                 _authState.update {
                     it.copy(
                         user = null,
@@ -592,6 +604,24 @@ class MusicViewModel(
                         }
                     }
             }
+
+            // 7. Track audio URL status stream (auto-filter unplayable tracks in Firestore)
+            launch {
+                firestoreUserDataRepository.observeTrackAudioStatuses(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync track availability.") }
+                    .collect { statusMap ->
+                        val mergedUnplayable = userLibraryRepository.applyTrackAudioStatusesFromFirebase(
+                            statusMap = statusMap,
+                            ownerUid = uid
+                        )
+                        val flippedPlayable = statusMap.entries
+                            .filter { it.value.equals(TrackAudioStatusDoc.STATUS_PLAYABLE, ignoreCase = true) }
+                            .mapTo(HashSet()) { it.key }
+                        failedVideoIdSet.removeAll(flippedPlayable)
+                        failedVideoIdSet.addAll(mergedUnplayable)
+                        purgeHiddenTracksFromUiAndQueue()
+                    }
+            }
         }
     }
 
@@ -648,19 +678,38 @@ class MusicViewModel(
         return videoId in failedVideoIdSet && videoId !in userLibraryRepository.state.value.offlineIds
     }
 
-    private fun markAndHideFailedTrack(track: QueueTrack) {
-        val vid = track.videoId
-        if (vid.isBlank()) return
-        if (vid in userLibraryRepository.state.value.offlineIds) return
-        if (!networkMonitor.checkCurrentConnectivity()) return
+    private suspend fun verifyTrackPlayableInDatabase(videoId: String): Boolean {
+        if (videoId.isBlank()) return false
+        if (isTrackHidden(videoId)) return false
+        val uid = activeUid() ?: return true
+        if (!networkMonitor.checkCurrentConnectivity()) return true
+        val status = withTimeoutOrNull(1_500L) {
+            firestoreUserDataRepository.checkTrackAudioStatus(uid, videoId).getOrNull()
+        }
+        if (status == TrackAudioStatusDoc.STATUS_UNPLAYABLE) {
+            failedVideoIdSet.add(videoId)
+            userLibraryRepository.markTrackUnplayableLocal(videoId)
+            purgeHiddenTracksFromUiAndQueue()
+            return false
+        }
+        if (status == TrackAudioStatusDoc.STATUS_PLAYABLE && videoId in failedVideoIdSet) {
+            failedVideoIdSet.remove(videoId)
+            userLibraryRepository.markTrackPlayableLocal(videoId)
+            _uiState.update { it.copy(failedVideoIds = failedVideoIdSet.toSet()) }
+        }
+        return true
+    }
 
-        val newlyAdded = failedVideoIdSet.add(vid)
+    private fun purgeHiddenTracksFromUiAndQueue() {
         val hiddenIds = effectiveHiddenIds()
-        if (searchOverflowBuffer.isNotEmpty()) {
+        if (searchOverflowBuffer.isNotEmpty() && hiddenIds.isNotEmpty()) {
             searchOverflowBuffer = searchOverflowBuffer.filter { it.videoId == null || it.videoId !in hiddenIds }
         }
 
         _uiState.update { st ->
+            if (hiddenIds.isEmpty()) {
+                return@update st.copy(failedVideoIds = failedVideoIdSet.toSet())
+            }
             val nextMixes = st.songMixes.filter { it.videoId == null || it.videoId !in hiddenIds }
             val nextSections = st.homeSections.map { shelf ->
                 shelf.copy(items = shelf.items.filter { it.videoId == null || it.videoId !in hiddenIds })
@@ -704,12 +753,44 @@ class MusicViewModel(
             )
         }
 
-        playerController.removeFailedTracks(hiddenIds, advanceIfActiveFailed = true)
-        if (playerController.state.value.activeTrack == null && _uiState.value.currentScreen is MusicScreen.NowPlaying) {
-            navigateBack()
+        if (hiddenIds.isNotEmpty()) {
+            playerController.removeFailedTracks(hiddenIds, advanceIfActiveFailed = true)
+            if (playerController.state.value.activeTrack == null && _uiState.value.currentScreen is MusicScreen.NowPlaying) {
+                navigateBack()
+            }
         }
+    }
+
+    private fun markAndHideFailedTrack(
+        track: QueueTrack,
+        error: PlaybackError? = null,
+        audioUrl: String? = null
+    ) {
+        val vid = track.videoId
+        if (vid.isBlank()) return
+        if (vid in userLibraryRepository.state.value.offlineIds) return
+        if (!networkMonitor.checkCurrentConnectivity()) return
+
+        val newlyAdded = failedVideoIdSet.add(vid)
+        purgeHiddenTracksFromUiAndQueue()
+
+        viewModelScope.launch(vmErrorHandler) {
+            userLibraryRepository.markTrackUnplayableLocal(vid)
+            val uid = activeUid()
+            if (uid != null) {
+                firestoreUserDataRepository.markTrackAudioStatus(
+                    userId = uid,
+                    track = track,
+                    status = TrackAudioStatusDoc.STATUS_UNPLAYABLE,
+                    audioUrl = audioUrl,
+                    reason = error?.message,
+                    errorCode = error?.code?.name
+                )
+            }
+        }
+
         if (newlyAdded) {
-            showErrorNotice("Hid \"${track.title}\" (unavailable or server error)")
+            showErrorNotice("Hid \"${track.title}\" (marked unplayable)")
         }
     }
 
@@ -2412,6 +2493,12 @@ class MusicViewModel(
                     deletedLyricsVideoIds = snapshot.deletedLyricsVideoIds,
                     ownerUid = uid
                 )
+                val mergedUnplayable = userLibraryRepository.applyTrackAudioStatusesFromFirebase(
+                    statusMap = snapshot.unplayableVideoIds.associateWith { TrackAudioStatusDoc.STATUS_UNPLAYABLE },
+                    ownerUid = uid
+                )
+                failedVideoIdSet.addAll(mergedUnplayable)
+                purgeHiddenTracksFromUiAndQueue()
                 preferencesRepository.setFavoriteTrackIds(snapshot.likedTracks.mapTo(HashSet()) { it.videoId })
                 val remoteSettings = snapshot.settings
                 if (remoteSettings == null) {

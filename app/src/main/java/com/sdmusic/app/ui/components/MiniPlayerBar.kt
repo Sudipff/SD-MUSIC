@@ -102,9 +102,9 @@ fun MiniPlayerBar(
             }
             .testTag("mini_player_glass_bar"),
         shape = RoundedCornerShape(if (isNarrow) 19.dp else 22.dp),
-        shadowElevation = 18.dp,
-        frostedAlpha = if (isDark) 0.30f else 0.56f,
-        specularStrength = 1.6f,
+        shadowElevation = 6.dp,
+        frostedAlpha = if (isDark) 0.14f else 0.26f,
+        specularStrength = 0.90f,
         backdropBlurState = backdropBlurState,
         blurRadius = 36.dp
     ) {

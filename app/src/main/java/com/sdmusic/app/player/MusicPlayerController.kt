@@ -89,6 +89,7 @@ data class MusicPlayerUiState(
     val lyricsOffsetMs: Long = 0L,
     val lyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val sampleRateHz: Int = 48000,
+    val audioSessionId: Int = 0,
     val isPlayingOffline: Boolean = false
 )
 
@@ -104,9 +105,10 @@ class MusicPlayerController(
     private val offlineDownloadManager: OfflineDownloadManager? = null
 ) : PlaybackActionDelegate {
     var onTrackStarted: ((QueueTrack) -> Unit)? = null
-    var onTrackFailed: ((QueueTrack, PlaybackError) -> Unit)? = null
+    var onTrackFailed: ((QueueTrack, PlaybackError, String?) -> Unit)? = null
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
+    var checkDatabaseTrackPlayable: (suspend (String) -> Boolean)? = null
     private var sleepTimerJob: Job? = null
     private var endlessQueueJob: Job? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -331,7 +333,7 @@ class MusicPlayerController(
                             )
                         }
                         if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
-                            onTrackFailed?.invoke(activeTrack, mapped)
+                            onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
                         }
                     }
                 }
@@ -348,7 +350,7 @@ class MusicPlayerController(
                 )
             }
             if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
-                onTrackFailed?.invoke(activeTrack, mapped)
+                onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
             }
         }
     }
@@ -413,6 +415,13 @@ class MusicPlayerController(
                         connectedController.addListener(playerListener)
                     }
                     _activePlayerFlow.value = connectedController
+                }
+            }
+        }
+        scope.launch {
+            SdMusicPlaybackService.audioSessionIdFlow.collect { sessionId ->
+                if (_state.value.audioSessionId != sessionId) {
+                    _state.update { it.copy(audioSessionId = sessionId) }
                 }
             }
         }
@@ -688,7 +697,7 @@ class MusicPlayerController(
                 recoverable = false
             )
             _state.update { it.copy(playbackError = err) }
-            onTrackFailed?.invoke(track, err)
+            onTrackFailed?.invoke(track, err, null)
             return
         }
 
@@ -767,6 +776,31 @@ class MusicPlayerController(
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
             val localOfflineFile = withContext(Dispatchers.IO) {
                 offlineDownloadManager?.getLocalAudioFile(track.videoId)
+            }
+            val dbPlayable = if (localOfflineFile == null && isTrackHidden?.invoke(track.videoId) != true) {
+                checkDatabaseTrackPlayable?.invoke(track.videoId) ?: true
+            } else {
+                true
+            }
+            if (localOfflineFile == null && (isTrackHidden?.invoke(track.videoId) == true || !dbPlayable)) {
+                val err = PlaybackError(
+                    code = PlaybackErrorCode.UNAVAILABLE,
+                    message = "This track is marked as unplayable.",
+                    recoverable = false
+                )
+                _state.update {
+                    it.copy(
+                        streamLoading = false,
+                        songLoading = false,
+                        metadataLoading = false,
+                        lyricsLoading = false,
+                        isBuffering = false,
+                        playbackError = err
+                    )
+                }
+                SdMusicPlaybackService.refreshNotification()
+                onTrackFailed?.invoke(track, err, null)
+                return@launch
             }
 
             // 1. Resolve audio stream (offline local file takes instant priority!)
@@ -895,7 +929,7 @@ class MusicPlayerController(
                     }
                     SdMusicPlaybackService.refreshNotification()
                     if (onlineNow && localOfflineFile == null) {
-                        onTrackFailed?.invoke(track, err)
+                        onTrackFailed?.invoke(track, err, streamRes.bestAudioUrl.ifBlank { null })
                     }
                 } else {
                     val chosenIdx = 0
@@ -942,7 +976,7 @@ class MusicPlayerController(
                 }
                 SdMusicPlaybackService.refreshNotification()
                 if (localOfflineFile == null && shouldHideTrackForException(err, onlineNow)) {
-                    onTrackFailed?.invoke(track, playbackErr)
+                    onTrackFailed?.invoke(track, playbackErr, null)
                 }
             }
 
@@ -1331,7 +1365,7 @@ class MusicPlayerController(
                                 recoverable = false
                             )
                             withContext(Dispatchers.Main) {
-                                onTrackFailed?.invoke(candidate, err)
+                                onTrackFailed?.invoke(candidate, err, res.bestAudioUrl.ifBlank { null })
                             }
                         }
                     }
@@ -1346,7 +1380,7 @@ class MusicPlayerController(
                             recoverable = false
                         )
                         withContext(Dispatchers.Main) {
-                            onTrackFailed?.invoke(candidate, err)
+                            onTrackFailed?.invoke(candidate, err, null)
                         }
                     }
                 }
@@ -1389,6 +1423,7 @@ class MusicPlayerController(
 
         when {
             playbackState == Player.STATE_READY -> {
+                player.volume = 1f
                 player.playWhenReady = true
                 player.play()
                 _state.update {

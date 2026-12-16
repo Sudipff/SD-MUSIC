@@ -807,6 +807,9 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val audioSessionId by remember(viewModel) {
+        viewModel.playerState.map { it.audioSessionId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
 
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onCheckForUpdates = remember(viewModel) {
@@ -850,7 +853,9 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSelectAudioQuality = viewModel::setPreferredAudioQuality,
         onSelectLyricsProvider = viewModel::setMainLyricsProvider,
         onCheckForUpdates = onCheckForUpdates,
-        onRefreshFeed = onRefreshFeed
+        onRefreshFeed = onRefreshFeed,
+        audioSessionId = audioSessionId,
+        onEqualizerUnavailable = viewModel::showErrorNotice
     )
 }
 
