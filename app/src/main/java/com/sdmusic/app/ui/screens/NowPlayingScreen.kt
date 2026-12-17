@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
@@ -81,6 +82,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -94,6 +98,7 @@ import com.sdmusic.app.ui.components.ArtistMetadataCard
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.TrackMetadataCard
+import com.sdmusic.app.ui.components.resolvePreferredTrackArtworkUrl
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -184,7 +189,8 @@ fun NowPlayingScreen(
 ) {
     val track = playerState.activeTrack ?: return
     val context = LocalContext.current
-    val heroArtworkUrl = playerState.songDetails?.thumbnail ?: track.thumbnail
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val heroArtworkUrl = resolvePreferredTrackArtworkUrl(track.thumbnail, playerState.songDetails?.thumbnail)
     val displayTitle = playerState.songDetails?.title ?: track.title
     val displayArtist = playerState.songDetails?.artists?.displayNames(track.artist) ?: track.artist
 
@@ -273,6 +279,17 @@ fun NowPlayingScreen(
     val dismissThresholdPx = with(density) { 108.dp.toPx() }
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isSwipeDismissed = false
+                scope.launch { dismissOffsetPx.snapTo(0f) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val swipeDownModifier = Modifier.pointerInput(Unit) {
         val velocityTracker = VelocityTracker()
         var lastDy = 0f
@@ -328,6 +345,7 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .onSizeChanged { if (it.height > 0) screenHeightPx = it.height.toFloat() }
             .graphicsLayer {
                 val dy = dismissOffsetPx.value.coerceAtLeast(0f)
@@ -352,6 +370,7 @@ fun NowPlayingScreen(
             scrimAlphaMultiplier = 0.32f,
             useAmbientHalo = false,
             forceImmersiveDark = true,
+            transitionKey = track.videoId,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -463,6 +482,8 @@ fun NowPlayingScreen(
                     when (mode) {
                         NowPlayingMode.PLAYER -> {
                             ApplePlayerCoverStage(
+                                trackId = track.videoId,
+                                transitionDirection = playerState.trackTransitionDirection,
                                 artworkUrl = heroArtworkUrl,
                                 title = displayTitle,
                                 artist = displayArtist,
@@ -879,8 +900,16 @@ private fun NowPlayingCompactHeader(
     }
 }
 
+@Immutable
+private data class CoverTrackKey(
+    val videoId: String,
+    val direction: Int
+)
+
 @Composable
 private fun ApplePlayerCoverStage(
+    trackId: String,
+    transitionDirection: Int,
     artworkUrl: String,
     title: String,
     artist: String,
@@ -898,8 +927,13 @@ private fun ApplePlayerCoverStage(
     val context = LocalContext.current
     var dragTotalX by remember { mutableStateOf(0f) }
     val swipeThreshold = with(LocalDensity.current) { 50.dp.toPx() }
+    val currentArtworkUrl by rememberUpdatedState(artworkUrl)
+    val currentTitle by rememberUpdatedState(title)
+    val currentBeatScale by rememberUpdatedState(beatScale)
+    val currentIsVideo by rememberUpdatedState(isMediaTypeVideo)
+    val currentVideoError by rememberUpdatedState(videoPlaybackError)
 
-    val swipeModifier = Modifier.pointerInput(artworkUrl, onNext, onPrevious) {
+    val swipeModifier = Modifier.pointerInput(trackId, onNext, onPrevious) {
         detectHorizontalDragGestures(
             onDragStart = { dragTotalX = 0f },
             onHorizontalDrag = { _, dragAmount ->
@@ -919,19 +953,25 @@ private fun ApplePlayerCoverStage(
         )
     }
 
+    val coverTrackKey = remember(trackId, transitionDirection) {
+        CoverTrackKey(videoId = trackId, direction = transitionDirection)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .then(swipeModifier)
     ) {
-        // Hero album artwork or video player strictly below the status bar that smartly melts into the blurred backdrop
-        // at BOTH the top (around the drag handle) and bottom with slide & fade transitions
+        // Keyed strictly on track videoId so metadata/songDetails arrivals for the same track
+        // never re-trigger the horizontal slide/fade animation or reload the hero artwork.
         AnimatedContent(
-            targetState = artworkUrl,
+            targetState = coverTrackKey,
+            contentKey = { it.videoId },
             transitionSpec = {
-                (slideInHorizontally(initialOffsetX = { fullWidth -> fullWidth / 2 }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
+                val enterSign = if (targetState.direction < 0) -1 else 1
+                (slideInHorizontally(initialOffsetX = { fullWidth -> (fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
                     .togetherWith(
-                        slideOutHorizontally(targetOffsetX = { fullWidth -> -fullWidth / 2 }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
+                        slideOutHorizontally(targetOffsetX = { fullWidth -> -(fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
                     )
             },
             label = "apple_cover_swipe_transition",
@@ -956,9 +996,30 @@ private fun ApplePlayerCoverStage(
                         blendMode = BlendMode.DstIn
                     )
                 }
-        ) { targetArtworkUrl ->
+        ) { target ->
+            var frozenArtworkUrl by remember(target.videoId) { mutableStateOf(currentArtworkUrl) }
+            var frozenTitle by remember(target.videoId) { mutableStateOf(currentTitle) }
+            if (target.videoId == trackId) {
+                frozenArtworkUrl = currentArtworkUrl
+                frozenTitle = currentTitle
+            }
+            val slotArtworkUrl = frozenArtworkUrl
+            val slotTitle = frozenTitle
+            val slotIsVideo = target.videoId == trackId && currentIsVideo
+            val slotVideoError = target.videoId == trackId && currentVideoError
+            val slotBeatScale = if (target.videoId == trackId) currentBeatScale else 1f
+            val slotCacheKey = remember(target.videoId, slotArtworkUrl) {
+                slotArtworkUrl.takeIf { it.isNotBlank() }?.let { "${upgradeArtworkUrl(it, 1080)}_hero_edge_bleed" }
+            }
+            var previousCacheKey by remember(target.videoId) { mutableStateOf(slotCacheKey) }
+            SideEffect {
+                if (slotCacheKey != null) {
+                    previousCacheKey = slotCacheKey
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
-                if (isMediaTypeVideo && !videoPlaybackError) {
+                if (slotIsVideo && !slotVideoError) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -974,35 +1035,39 @@ private fun ApplePlayerCoverStage(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = beatScale
-                                scaleY = beatScale
+                                scaleX = slotBeatScale
+                                scaleY = slotBeatScale
                             }
                             .testTag("now_playing_video_player")
                     )
-                } else if (targetArtworkUrl.isNotBlank()) {
-                    val request = remember(context, targetArtworkUrl) {
-                        val crispUrl = upgradeArtworkUrl(targetArtworkUrl, 1080)
+                } else if (slotArtworkUrl.isNotBlank()) {
+                    val request = remember(context, target.videoId, slotArtworkUrl) {
+                        val crispUrl = upgradeArtworkUrl(slotArtworkUrl, 1080)
+                        val memKey = "${crispUrl}_hero_edge_bleed"
                         ImageRequest.Builder(context)
                             .data(crispUrl)
                             .diskCacheKey(crispUrl)
-                            .memoryCacheKey("${crispUrl}_hero_edge_bleed")
+                            .memoryCacheKey(memKey)
+                            .apply {
+                                previousCacheKey?.let { placeholderMemoryCacheKey(it) }
+                            }
                             .allowRgb565(false)
                             .precision(Precision.EXACT)
                             .scale(Scale.FILL)
                             .size(1080)
-                            .crossfade(220)
+                            .crossfade(false)
                             .build()
                     }
                     AsyncImage(
                         model = request,
-                        contentDescription = title,
+                        contentDescription = slotTitle,
                         contentScale = ContentScale.Crop,
                         filterQuality = FilterQuality.High,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = beatScale
-                                scaleY = beatScale
+                                scaleX = slotBeatScale
+                                scaleY = slotBeatScale
                             }
                             .testTag("now_playing_hero_artwork")
                     )

@@ -74,6 +74,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        musicViewModel.persistPlaybackSession(commitImmediately = false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        musicViewModel.persistPlaybackSession(commitImmediately = true)
+        super.onStop()
+    }
+
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val handled = super.dispatchKeyEvent(event)

@@ -68,7 +68,7 @@ fun MiniPlayerBar(
     val track = playerState.activeTrack ?: return
     val cardInteraction = remember { MutableInteractionSource() }
     val isDark = isSdDarkTheme()
-    val artworkUrl = playerState.songDetails?.thumbnail ?: track.thumbnail
+    val artworkUrl = resolvePreferredTrackArtworkUrl(track.thumbnail, playerState.songDetails?.thumbnail)
     val displayTitle = playerState.songDetails?.title ?: track.title
     val primaryTextColor = if (isDark) Color.White else Color(0xFF090F1E)
     val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.74f) else Color(0xFF334155)

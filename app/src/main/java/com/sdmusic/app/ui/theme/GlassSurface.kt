@@ -3,6 +3,8 @@ package com.sdmusic.app.ui.theme
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,6 +26,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -230,6 +233,7 @@ private class BackdropBlurSourceNode(
     private var suppressNextNestedNotify: Boolean = false
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
         val nextOrigin = coordinates.positionInWindow()
         val nextSize = coordinates.size
         if (nextOrigin != state.sourceOriginInWindow || nextSize != state.sourceSizePx) {
@@ -399,6 +403,7 @@ private class BackdropBlurTargetNode(
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
         val pos = coordinates.positionInWindow()
         if (pos != targetOriginInWindow) {
             targetOriginInWindow = pos
@@ -1014,6 +1019,12 @@ fun GlassFilterChip(
     }
 }
 
+@Immutable
+private data class BackdropTransitionState(
+    val transitionKey: Any,
+    val artworkUrl: String
+)
+
 /**
  * Full-bleed smoothly crossfading blurred album art background with adaptive
  * glassmorphism scrims for guaranteed foreground legibility across Light & Dark themes.
@@ -1025,7 +1036,8 @@ fun BlurredAlbumBackdrop(
     blurRadius: Dp = 38.dp,
     scrimAlphaMultiplier: Float = 1f,
     useAmbientHalo: Boolean = false,
-    forceImmersiveDark: Boolean = false
+    forceImmersiveDark: Boolean = false,
+    transitionKey: Any? = null
 ) {
     val context = LocalContext.current
     val isDark = forceImmersiveDark || isSdDarkTheme()
@@ -1060,19 +1072,34 @@ fun BlurredAlbumBackdrop(
         }
     }
 
+    val rawUrl = artworkUrl.orEmpty()
+    val effectiveTransitionState = remember(transitionKey, rawUrl) {
+        BackdropTransitionState(
+            transitionKey = transitionKey ?: rawUrl,
+            artworkUrl = rawUrl
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(fallbackBrush)
     ) {
         AnimatedContent(
-            targetState = artworkUrl.orEmpty(),
+            targetState = effectiveTransitionState,
+            contentKey = { it.transitionKey },
             transitionSpec = {
-                fadeIn(tween(durationMillis = 450)) togetherWith fadeOut(tween(durationMillis = 450))
+                if (transitionKey != null && initialState.transitionKey == targetState.transitionKey) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(tween(durationMillis = 450)) togetherWith fadeOut(tween(durationMillis = 450))
+                }
             },
             label = "blurred_album_backdrop_crossfade",
             modifier = Modifier.fillMaxSize()
-        ) { url ->
+        ) { target ->
+            val url = target.artworkUrl
             if (url.isNotBlank()) {
                 val request = remember(context, url, supportsNativeBlur) {
                     ImageRequest.Builder(context)

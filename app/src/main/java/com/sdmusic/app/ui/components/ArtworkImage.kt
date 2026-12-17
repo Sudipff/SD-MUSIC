@@ -84,6 +84,23 @@ internal fun upgradeArtworkUrl(url: String, targetSizePx: Int): String {
     return url
 }
 
+private fun isLowResYoutubeFallback(url: String): Boolean =
+    url.contains("i.ytimg.com/", ignoreCase = true) && url.contains("/hqdefault.jpg", ignoreCase = true)
+
+internal fun resolvePreferredTrackArtworkUrl(
+    trackThumbnail: String,
+    detailsThumbnail: String?
+): String {
+    val base = trackThumbnail.trim()
+    val detail = detailsThumbnail?.trim().orEmpty()
+    if (base.isBlank()) return detail
+    if (detail.isBlank()) return base
+    if (isLowResYoutubeFallback(base) && !isLowResYoutubeFallback(detail)) {
+        return detail
+    }
+    return base
+}
+
 @Composable
 fun ArtworkImage(
     url: String?,

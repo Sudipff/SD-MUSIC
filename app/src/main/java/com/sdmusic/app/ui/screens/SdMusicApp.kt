@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -59,6 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import com.sdmusic.app.data.model.MusicSearchItem
@@ -172,6 +177,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
     var predictiveBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val animatedBackProgress by animateFloatAsState(
@@ -179,6 +185,22 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         animationSpec = spring(dampingRatio = 0.9f, stiffness = 900f),
         label = "predictive_back_progress"
     )
+
+    LaunchedEffect(navSlice.canNavigateBack) {
+        if (!navSlice.canNavigateBack) {
+            predictiveBackProgress = 0f
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                predictiveBackProgress = 0f
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     PredictiveBackHandler(enabled = navSlice.canNavigateBack) { progressFlow ->
         try {
@@ -260,7 +282,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         modifier = Modifier.fillMaxSize(),
         color = appBackgroundColor
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val backTranslationPx = with(density) { 32.dp.toPx() }
             val backCornerPx = with(density) { 24.dp.toPx() }
 
