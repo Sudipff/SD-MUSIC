@@ -91,8 +91,16 @@ data class MusicPlayerUiState(
     val lyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val sampleRateHz: Int = 48000,
     val audioSessionId: Int = 0,
-    val isPlayingOffline: Boolean = false
-)
+    val isPlayingOffline: Boolean = false,
+    val videoPlaybackError: Boolean = false
+) {
+    val isMediaTypeVideo: Boolean
+        get() {
+            if (videoPlaybackError) return false
+            val stream = streamData?.streams?.getOrNull(selectedStreamIdx) ?: return false
+            return stream.mimeType.startsWith("video/", ignoreCase = true)
+        }
+}
 
 /**
  * Coordinates Media3 MediaController playback, full-track stream resolution,
@@ -250,6 +258,12 @@ class MusicPlayerController(
             bufferingWatchdogJob?.cancel()
             val activeTrack = _state.value.activeTrack
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+
+            if (_state.value.isMediaTypeVideo) {
+                Log.w("SdMusicVideo", "Video playback/codec error encountered; gracefully falling back to artwork/audio", error)
+                _state.update { it.copy(videoPlaybackError = true, isBuffering = false, isPlaying = false) }
+                return
+            }
             val httpCode = ErrorMapper.findHttpStatusCode(error)
             val currentStreamData = _state.value.streamData
             val streams = currentStreamData?.streams.orEmpty()
@@ -716,6 +730,7 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        repository.cancelPreloading()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
@@ -829,6 +844,11 @@ class MusicPlayerController(
                         )
                     )
                 } else {
+                    if (forceBypassCache) {
+                        withContext(Dispatchers.IO) {
+                            MediaCacheProvider.evictTrackCache(context, track.videoId)
+                        }
+                    }
                     withTimeoutOrNull(22_000L) {
                         resolveStreamWithRetry(
                             videoId = track.videoId,
@@ -1183,6 +1203,12 @@ class MusicPlayerController(
             .setUri(option.url)
             .setMediaMetadata(metadata)
 
+        if (option.url.startsWith("http", ignoreCase = true)) {
+            mediaItemBuilder.setCustomCacheKey(
+                MediaCacheProvider.buildCacheKey(track.videoId, option.bitrate, option.source)
+            )
+        }
+
         // Explicitly tag adaptive manifests (HLS, DASH, SmoothStreaming); leave progressive containers
         // unset so DefaultExtractorsFactory sniffs MP3/M4A/AAC/OGG/Opus/FLAC/WAV/WebM/AMR/Matroska bytes
         resolveAdaptiveManifestMimeType(option.mimeType, option.url)?.let { manifestMime ->
@@ -1337,46 +1363,37 @@ class MusicPlayerController(
 
     private fun preResolveQueueNeighbors(targetQueue: List<QueueTrack>, targetIndex: Int) {
         prefetchJob?.cancel()
-        if (targetQueue.size <= 1 || targetIndex !in targetQueue.indices) return
+        if (targetQueue.size <= 1 || targetIndex !in targetQueue.indices) {
+            repository.cancelPreloading()
+            return
+        }
+        if (networkMonitor?.checkCurrentConnectivity() == false) {
+            repository.cancelPreloading()
+            return
+        }
         val repeatAll = _state.value.repeatMode == RepeatMode.ALL
-        val offsets = listOf(1, -1)
-        prefetchJob = scope.launch(Dispatchers.IO) {
-            delay(450L)
-            for (offset in offsets) {
-                if (!isActive) break
-                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
-                if (!onlineNow) break
-                var idx = targetIndex + offset
-                if (idx >= targetQueue.size) {
-                    if (repeatAll) idx %= targetQueue.size else continue
-                } else if (idx < 0) {
-                    if (repeatAll) idx = ((idx % targetQueue.size) + targetQueue.size) % targetQueue.size else continue
-                }
-                val candidate = targetQueue.getOrNull(idx) ?: continue
-                if (offlineDownloadManager?.getLocalAudioFile(candidate.videoId) != null) continue
-                try {
-                    val res = repository.getAudioStreams(candidate.videoId, candidate.title, candidate.artist)
-                    if (res.streams.isEmpty()) {
-                        val stillOnline = networkMonitor?.checkCurrentConnectivity() ?: true
-                        if (stillOnline) {
-                            val err = PlaybackError(
-                                code = PlaybackErrorCode.UNAVAILABLE,
-                                message = "No playable audio stream was found for this track.",
-                                recoverable = false
-                            )
-                            withContext(Dispatchers.Main) {
-                                onTrackFailed?.invoke(candidate, err, res.bestAudioUrl.ifBlank { null })
-                            }
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val stillOnline = networkMonitor?.checkCurrentConnectivity() ?: true
-                    if (shouldHideTrackForException(e, stillOnline)) {
+        prefetchJob = repository.preloadNextTracks(
+            queue = targetQueue,
+            currentIndex = targetIndex,
+            lookaheadCount = MusicRepository.DEFAULT_PRELOAD_LOOKAHEAD,
+            isRepeatAll = repeatAll,
+            isOfflineFilePresent = { videoId -> offlineDownloadManager?.getLocalAudioFile(videoId) != null },
+            onTrackUnavailable = { candidate, error, res ->
+                val stillOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (stillOnline) {
+                    if (error == null && res != null && res.streams.isEmpty()) {
                         val err = PlaybackError(
                             code = PlaybackErrorCode.UNAVAILABLE,
-                            message = ErrorMapper.toUserMessage(e, isOnline = stillOnline),
+                            message = "No playable audio stream was found for this track.",
+                            recoverable = false
+                        )
+                        withContext(Dispatchers.Main) {
+                            onTrackFailed?.invoke(candidate, err, res.bestAudioUrl.ifBlank { null })
+                        }
+                    } else if (error != null && shouldHideTrackForException(error, stillOnline)) {
+                        val err = PlaybackError(
+                            code = PlaybackErrorCode.UNAVAILABLE,
+                            message = ErrorMapper.toUserMessage(error, isOnline = stillOnline),
                             recoverable = false
                         )
                         withContext(Dispatchers.Main) {
@@ -1385,7 +1402,7 @@ class MusicPlayerController(
                     }
                 }
             }
-        }
+        )
     }
 
     fun togglePlayPause() {
@@ -1869,6 +1886,7 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        repository.cancelPreloading()
         endlessQueueJob?.cancel()
         sleepTimerJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -1918,6 +1936,7 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        repository.cancelPreloading()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null

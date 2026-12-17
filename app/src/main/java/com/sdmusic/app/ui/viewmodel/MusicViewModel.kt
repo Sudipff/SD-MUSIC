@@ -33,12 +33,14 @@ import com.sdmusic.app.data.update.AppVersionManifest
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
+import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,7 +121,10 @@ data class MusicBrowserUiState(
     val failedVideoIds: Set<String> = emptySet(),
     // Snackbar / Notice feedback
     val noticeMessage: String? = null,
-    val noticeIsError: Boolean = false
+    val noticeIsError: Boolean = false,
+    // Home feed scroll position preservation
+    val homeScrollIndex: Int = 0,
+    val homeScrollOffset: Int = 0
 ) {
     val currentScreen: MusicScreen
         get() = navStack.lastOrNull() ?: MusicScreen.Home
@@ -137,6 +142,10 @@ class MusicViewModel(
     private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
     private val firestoreUserDataRepository: FirestoreUserDataRepository
 ) : ViewModel() {
+
+    fun updateHomeScroll(index: Int, offset: Int) {
+        _uiState.update { it.copy(homeScrollIndex = index, homeScrollOffset = offset) }
+    }
 
     private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable is CancellationException) return@CoroutineExceptionHandler
@@ -187,7 +196,8 @@ class MusicViewModel(
 
     private val seenRecVideoIds = HashSet<String>()
     private val seenSpotlightVideoIds = HashSet<String>()
-    private val failedVideoIdSet = HashSet<String>()
+    private val failedVideoIdSet = Collections.synchronizedSet(HashSet<String>())
+    private val verifiedValidVideoIds = Collections.synchronizedSet(HashSet<String>())
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var discoveryJob: Job? = null
@@ -198,6 +208,7 @@ class MusicViewModel(
     private var searchUsedContinuation: Boolean = false
     private var suggestionJob: Job? = null
     private var detailJob: Job? = null
+    private var urlVerificationJob: Job? = null
     private var spotlightMetadataJob: Job? = null
     private var noticeJob: Job? = null
     private var lastLoadedFeedKey: String = ""
@@ -646,6 +657,8 @@ class MusicViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        urlVerificationJob?.cancel()
+        urlVerificationJob = null
         authStateUnsubscribe?.invoke()
         authStateUnsubscribe = null
         stopObservingCloudAccount()
@@ -663,13 +676,16 @@ class MusicViewModel(
         pushScreen(MusicScreen.Settings)
     }
 
+    private fun snapshotFailedVideoIds(): Set<String> = synchronized(failedVideoIdSet) {
+        failedVideoIdSet.toSet()
+    }
+
     private fun effectiveHiddenIds(): Set<String> {
-        if (failedVideoIdSet.isEmpty()) return emptySet()
         val offlineIds = userLibraryRepository.state.value.offlineIds
-        return if (offlineIds.isEmpty()) {
-            failedVideoIdSet.toSet()
-        } else {
-            failedVideoIdSet.filterTo(HashSet()) { it !in offlineIds }
+        return synchronized(failedVideoIdSet) {
+            if (failedVideoIdSet.isEmpty()) emptySet()
+            else if (offlineIds.isEmpty()) failedVideoIdSet.toSet()
+            else failedVideoIdSet.filterTo(HashSet()) { it !in offlineIds }
         }
     }
 
@@ -695,20 +711,21 @@ class MusicViewModel(
         if (status == TrackAudioStatusDoc.STATUS_PLAYABLE && videoId in failedVideoIdSet) {
             failedVideoIdSet.remove(videoId)
             userLibraryRepository.markTrackPlayableLocal(videoId)
-            _uiState.update { it.copy(failedVideoIds = failedVideoIdSet.toSet()) }
+            _uiState.update { it.copy(failedVideoIds = snapshotFailedVideoIds()) }
         }
         return true
     }
 
     private fun purgeHiddenTracksFromUiAndQueue() {
         val hiddenIds = effectiveHiddenIds()
+        val failedSnapshot = snapshotFailedVideoIds()
         if (searchOverflowBuffer.isNotEmpty() && hiddenIds.isNotEmpty()) {
             searchOverflowBuffer = searchOverflowBuffer.filter { it.videoId == null || it.videoId !in hiddenIds }
         }
 
         _uiState.update { st ->
             if (hiddenIds.isEmpty()) {
-                return@update st.copy(failedVideoIds = failedVideoIdSet.toSet())
+                return@update st.copy(failedVideoIds = failedSnapshot)
             }
             val nextMixes = st.songMixes.filter { it.videoId == null || it.videoId !in hiddenIds }
             val nextSections = st.homeSections.map { shelf ->
@@ -737,7 +754,7 @@ class MusicViewModel(
             }
 
             st.copy(
-                failedVideoIds = failedVideoIdSet.toSet(),
+                failedVideoIds = failedSnapshot,
                 songMixes = nextMixes,
                 homeSections = nextSections,
                 recBatches = nextBatches,
@@ -794,6 +811,75 @@ class MusicViewModel(
         }
     }
 
+    /**
+     * Background Kotlin Coroutine that iterates through [tracks], verifies each track's audio URL,
+     * and marks invalid links in the local database ([UserLibraryRepository]) so they are filtered out.
+     */
+    fun verifyTrackUrlsInBackground(
+        tracks: List<QueueTrack>,
+        trackVerifier: (suspend (QueueTrack) -> TrackUrlVerificationResult)? = null
+    ): Job {
+        urlVerificationJob?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO + vmErrorHandler) {
+            if (tracks.isEmpty()) return@launch
+            if (!networkMonitor.checkCurrentConnectivity()) return@launch
+
+            val offlineIds = userLibraryRepository.state.value.offlineIds
+            val distinctTracks = tracks
+                .asSequence()
+                .filter { it.videoId.isNotBlank() && it.videoId !in offlineIds }
+                .distinctBy { it.videoId }
+                .toList()
+
+            for (track in distinctTracks) {
+                ensureActive()
+                val vid = track.videoId
+                if (isTrackHidden(vid) || vid in verifiedValidVideoIds) continue
+                if (!networkMonitor.checkCurrentConnectivity()) break
+
+                val result = try {
+                    if (trackVerifier != null) {
+                        trackVerifier(track)
+                    } else {
+                        repository.verifyTrackUrl(
+                            videoId = vid,
+                            hintTitle = track.title,
+                            hintArtist = track.artist
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    TrackUrlVerificationResult.NETWORK_ERROR
+                }
+
+                when (result) {
+                    TrackUrlVerificationResult.VALID -> {
+                        verifiedValidVideoIds.add(vid)
+                    }
+                    TrackUrlVerificationResult.INVALID -> {
+                        userLibraryRepository.markTrackUnplayableLocal(vid)
+                        failedVideoIdSet.add(vid)
+                        activeUid()?.let { uid ->
+                            firestoreUserDataRepository.markTrackAudioStatus(
+                                userId = uid,
+                                track = track,
+                                status = TrackAudioStatusDoc.STATUS_UNPLAYABLE,
+                                reason = "Background URL verification failed"
+                            )
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            purgeHiddenTracksFromUiAndQueue()
+                        }
+                    }
+                    TrackUrlVerificationResult.NETWORK_ERROR -> Unit
+                }
+            }
+        }
+        urlVerificationJob = job
+        return job
+    }
+
     fun openAlbum(browseId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
@@ -813,6 +899,15 @@ class MusicViewModel(
                     else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
                 }
                 _uiState.update { it.copy(albumDetails = sanitized, albumLoading = false, albumError = null) }
+                verifyTrackUrlsInBackground(
+                    sanitized.tracks.map {
+                        it.toQueueTrack(
+                            fallbackThumbnail = sanitized.thumbnail,
+                            albumRef = MusicAlbumRef(sanitized.title, sanitized.browseId),
+                            fallbackArtists = sanitized.artists
+                        )
+                    }
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -848,6 +943,7 @@ class MusicViewModel(
                     if (kept.size == details.topSongs.size) details else details.copy(topSongs = kept)
                 }
                 _uiState.update { it.copy(artistDetails = sanitized, artistLoading = false, artistError = null) }
+                verifyTrackUrlsInBackground(sanitized.topSongs.mapNotNull { it.toQueueTrack() })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -884,6 +980,9 @@ class MusicViewModel(
                     else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
                 }
                 _uiState.update { it.copy(playlistDetails = sanitized, playlistLoading = false, playlistError = null) }
+                verifyTrackUrlsInBackground(
+                    sanitized.tracks.map { it.toQueueTrack(fallbackThumbnail = sanitized.thumbnail) }
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1996,6 +2095,7 @@ class MusicViewModel(
                         searchLoadMoreError = null
                     )
                 }
+                verifyTrackUrlsInBackground(initialPage.mapNotNull { it.toQueueTrack() })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

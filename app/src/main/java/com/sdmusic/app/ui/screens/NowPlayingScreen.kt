@@ -22,6 +22,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -69,6 +71,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.sdmusic.app.player.SdMusicPlaybackService
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -462,6 +468,10 @@ fun NowPlayingScreen(
                                 artist = displayArtist,
                                 isLiked = isLiked,
                                 beatScale = beatPulse,
+                                isMediaTypeVideo = playerState.isMediaTypeVideo,
+                                videoPlaybackError = playerState.videoPlaybackError,
+                                onNext = onNext,
+                                onPrevious = onPrevious,
                                 onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                 onToggleLike = { onToggleLike(track) },
                                 onMoreClick = { onOpenTrackMenu(track) },
@@ -876,16 +886,55 @@ private fun ApplePlayerCoverStage(
     artist: String,
     isLiked: Boolean,
     beatScale: Float,
+    isMediaTypeVideo: Boolean,
+    videoPlaybackError: Boolean,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleLike: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    Box(modifier = modifier.fillMaxSize()) {
-        // Hero album artwork strictly below the status bar that smartly melts into the blurred backdrop
-        // at BOTH the top (around the drag handle) and bottom
-        Box(
+    var dragTotalX by remember { mutableStateOf(0f) }
+    val swipeThreshold = with(LocalDensity.current) { 50.dp.toPx() }
+
+    val swipeModifier = Modifier.pointerInput(artworkUrl, onNext, onPrevious) {
+        detectHorizontalDragGestures(
+            onDragStart = { dragTotalX = 0f },
+            onHorizontalDrag = { _, dragAmount ->
+                dragTotalX += dragAmount
+            },
+            onDragEnd = {
+                if (dragTotalX < -swipeThreshold) {
+                    onNext()
+                } else if (dragTotalX > swipeThreshold) {
+                    onPrevious()
+                }
+                dragTotalX = 0f
+            },
+            onDragCancel = {
+                dragTotalX = 0f
+            }
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .then(swipeModifier)
+    ) {
+        // Hero album artwork or video player strictly below the status bar that smartly melts into the blurred backdrop
+        // at BOTH the top (around the drag handle) and bottom with slide & fade transitions
+        AnimatedContent(
+            targetState = artworkUrl,
+            transitionSpec = {
+                (slideInHorizontally(initialOffsetX = { fullWidth -> fullWidth / 2 }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
+                    .togetherWith(
+                        slideOutHorizontally(targetOffsetX = { fullWidth -> -fullWidth / 2 }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
+                    )
+            },
+            label = "apple_cover_swipe_transition",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = 18.dp)
@@ -907,46 +956,70 @@ private fun ApplePlayerCoverStage(
                         blendMode = BlendMode.DstIn
                     )
                 }
-        ) {
-            if (artworkUrl.isNotBlank()) {
-                val request = remember(context, artworkUrl) {
-                    val crispUrl = upgradeArtworkUrl(artworkUrl, 1080)
-                    ImageRequest.Builder(context)
-                        .data(crispUrl)
-                        .diskCacheKey(crispUrl)
-                        .memoryCacheKey("${crispUrl}_hero_edge_bleed")
-                        .allowRgb565(false)
-                        .precision(Precision.EXACT)
-                        .scale(Scale.FILL)
-                        .size(1080)
-                        .crossfade(220)
-                        .build()
+        ) { targetArtworkUrl ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (isMediaTypeVideo && !videoPlaybackError) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = SdMusicPlaybackService.activePlayerFlow.value
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            }
+                        },
+                        update = { view ->
+                            view.player = SdMusicPlaybackService.activePlayerFlow.value
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = beatScale
+                                scaleY = beatScale
+                            }
+                            .testTag("now_playing_video_player")
+                    )
+                } else if (targetArtworkUrl.isNotBlank()) {
+                    val request = remember(context, targetArtworkUrl) {
+                        val crispUrl = upgradeArtworkUrl(targetArtworkUrl, 1080)
+                        ImageRequest.Builder(context)
+                            .data(crispUrl)
+                            .diskCacheKey(crispUrl)
+                            .memoryCacheKey("${crispUrl}_hero_edge_bleed")
+                            .allowRgb565(false)
+                            .precision(Precision.EXACT)
+                            .scale(Scale.FILL)
+                            .size(1080)
+                            .crossfade(220)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = beatScale
+                                scaleY = beatScale
+                            }
+                            .testTag("now_playing_hero_artwork")
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .size(84.dp)
+                            .align(Alignment.Center)
+                    )
                 }
-                AsyncImage(
-                    model = request,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = beatScale
-                            scaleY = beatScale
-                        }
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .size(84.dp)
-                        .align(Alignment.Center)
-                )
             }
         }
 
-        // Track title, artist, and + / ☆ / ⋮ actions seated over the feathered transition (exact screenshot!)
+        // Track title, artist, and + / ☆ / ⋮ actions seated over the feathered transition
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)

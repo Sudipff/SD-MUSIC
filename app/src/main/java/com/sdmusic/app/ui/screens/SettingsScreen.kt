@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,9 +28,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.BuildConfig
+import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
@@ -427,6 +431,17 @@ fun SettingsScreen(
                                     title = "App icon",
                                     subtitle = prefs.appIconStyle.label,
                                     colors = colors,
+                                    trailing = {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_launcher_art),
+                                            contentDescription = "SD Music app icon",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .testTag("settings_app_icon_preview")
+                                        )
+                                    },
                                     onClick = { showAppIconDialog = true },
                                     testTag = "settings_app_icon_row"
                                 )
@@ -600,6 +615,17 @@ fun SettingsScreen(
                                 title = "App updates",
                                 subtitle = updateSubtitle,
                                 colors = colors,
+                                trailing = {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_launcher_art),
+                                        contentDescription = "SD Music app icon",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .testTag("settings_about_app_icon")
+                                    )
+                                },
                                 onClick = onCheckForUpdates,
                                 testTag = "settings_updates_row"
                             )

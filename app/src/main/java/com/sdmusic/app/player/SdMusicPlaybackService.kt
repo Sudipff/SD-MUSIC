@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,8 +14,6 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -33,9 +30,7 @@ import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 interface PlaybackActionDelegate {
     fun hasActiveTrack(): Boolean
@@ -81,64 +76,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
         })
 
         val baseClient = (applicationContext as? SdMusicApplication)?.sharedHttpClient
-        val defaultUserAgent =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        val streamHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val host = req.url.host.lowercase()
-                val reqBuilder = req.newBuilder()
-                    .header("Accept", "*/*")
-                val ua = if (host.endsWith("googlevideo.com")) {
-                    when (req.url.queryParameter("c")?.uppercase()) {
-                        "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-                        "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
-                        "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                        "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
-                        "MWEB" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                        }
-                        "WEB_REMIX" -> {
-                            reqBuilder.header("Origin", "https://music.youtube.com")
-                            reqBuilder.header("Referer", "https://music.youtube.com/")
-                            defaultUserAgent
-                        }
-                        "WEB" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            defaultUserAgent
-                        }
-                        "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
-                        }
-                        else -> defaultUserAgent
-                    }
-                } else {
-                    defaultUserAgent
-                }
-                val response = chain.proceed(
-                    reqBuilder
-                        .header("User-Agent", ua)
-                        .build()
-                )
-                if (response.code == 403 || response.code == 410) {
-                    Log.w("SdMusicStream", "ExoPlayer HTTP ${response.code} host=$host")
-                }
-                response
-            }
-            .build()
-
-        val okHttpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
-            .setUserAgent(defaultUserAgent)
-        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
+        val streamHttpClient = MediaCacheProvider.buildStreamHttpClient(baseClient)
+        val upstreamDataSourceFactory = MediaCacheProvider.createUpstreamDataSourceFactory(
+            context = this,
+            streamHttpClient = streamHttpClient
+        )
+        val cacheDataSourceFactory = MediaCacheProvider.createCacheDataSourceFactory(
+            context = this,
+            streamHttpClient = streamHttpClient
+        )
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
@@ -152,7 +98,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, extractorsFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -186,7 +132,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val bitmapLoader = CacheBitmapLoader(
             DataSourceBitmapLoader(
                 MoreExecutors.listeningDecorator(executor),
-                dataSourceFactory
+                upstreamDataSourceFactory
             )
         )
 

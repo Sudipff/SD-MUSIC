@@ -102,7 +102,8 @@ fun HomeDiscoverScreen(
     onOpenAccount: () -> Unit,
     onCreatePlaylist: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRetrySpotlightMetadata: () -> Unit
+    onRetrySpotlightMetadata: () -> Unit,
+    onUpdateHomeScroll: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -110,7 +111,16 @@ fun HomeDiscoverScreen(
     val feedBottomPad = navBottomPad + if (hasActiveTrack) 166.dp else 98.dp
     val headerBackdropBlurState = rememberBackdropBlurState()
     val screenBackgroundColor = MaterialTheme.colorScheme.background
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = uiState.homeScrollIndex,
+        initialFirstVisibleItemScrollOffset = uiState.homeScrollOffset
+    )
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                onUpdateHomeScroll(index, offset)
+            }
+    }
     val pullRefreshState = rememberPullToRefreshState()
 
     var moodRailExpanded by remember { mutableStateOf(uiState.selectedMood != "all") }

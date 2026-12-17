@@ -2079,27 +2079,36 @@ class MusicApiClient(
     private fun extractStreamsFromPlayerJson(data: JSONObject): List<MusicAudioStreamOption> {
         val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
         val adaptive = jsonArrayToObjectList(streamingData.optJSONArray("adaptiveFormats"))
-        val audioFormats = adaptive
+        val mediaFormats = adaptive
             .filter { f ->
                 val url = f.optString("url", "")
                 val mime = f.optString("mimeType", "")
-                url.isNotEmpty() && mime.startsWith("audio/") && isSafeMediaUrl(url)
+                url.isNotEmpty() && (mime.startsWith("audio/") || mime.startsWith("video/")) && isSafeMediaUrl(url)
             }
             .sortedByDescending { it.optInt("bitrate", 0) }
 
-        if (audioFormats.isNotEmpty()) {
-            return audioFormats.take(5).map { f ->
+        if (mediaFormats.isNotEmpty()) {
+            return mediaFormats.take(6).map { f ->
                 val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
                 val mime = f.optString("mimeType", "audio/mp4").substringBefore(";").ifEmpty { "audio/mp4" }
+                val isVideo = mime.startsWith("video/", ignoreCase = true)
                 MusicAudioStreamOption(
                     url = f.optString("url"),
                     mimeType = mime,
                     bitrate = bps,
-                    audioQuality = when {
-                        bps >= 250_000 -> "High (256k)"
-                        bps >= 150_000 -> "Standard (160k)"
-                        bps >= 90_000 -> "Economy (96k)"
-                        else -> "Saver (64k)"
+                    audioQuality = if (isVideo) {
+                        when {
+                            bps >= 1_000_000 -> "1080p HD"
+                            bps >= 500_000 -> "720p HD"
+                            else -> "480p Video"
+                        }
+                    } else {
+                        when {
+                            bps >= 250_000 -> "High (256k)"
+                            bps >= 150_000 -> "Standard (160k)"
+                            bps >= 90_000 -> "Economy (96k)"
+                            else -> "Saver (64k)"
+                        }
                     },
                     source = StreamSourceType.YOUTUBE,
                     isFullTrack = true,
@@ -2988,6 +2997,58 @@ class MusicApiClient(
             streamCache.put(videoId, response)
         }
         response
+    }
+
+    suspend fun verifyTrackPlayableUrl(
+        videoId: String,
+        hintTitle: String = "",
+        hintArtist: String = ""
+    ): TrackUrlVerificationResult = withContext(Dispatchers.IO) {
+        if (!isValidVideoId(videoId)) {
+            return@withContext TrackUrlVerificationResult.INVALID
+        }
+        try {
+            val streamResponse = getAudioStreamsForVideo(
+                videoId = videoId,
+                hintTitle = hintTitle,
+                hintArtist = hintArtist,
+                bypassCache = false
+            )
+            val candidateUrls = buildList {
+                if (streamResponse.bestAudioUrl.isNotBlank()) add(streamResponse.bestAudioUrl)
+                streamResponse.streams.forEach { if (it.url.isNotBlank()) add(it.url) }
+            }.distinct()
+            if (candidateUrls.isEmpty()) {
+                return@withContext TrackUrlVerificationResult.INVALID
+            }
+
+            var sawTransientFailure = false
+            for (url in candidateUrls.take(3)) {
+                if (!isSafeMediaUrl(url)) continue
+                when (probeStreamStatus(url)) {
+                    StreamProbeResult.REACHABLE -> return@withContext TrackUrlVerificationResult.VALID
+                    StreamProbeResult.BLOCKED -> Unit
+                    StreamProbeResult.FAILED -> sawTransientFailure = true
+                }
+            }
+            if (sawTransientFailure) {
+                TrackUrlVerificationResult.NETWORK_ERROR
+            } else {
+                TrackUrlVerificationResult.INVALID
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: AppException.UnavailableContentException) {
+            TrackUrlVerificationResult.INVALID
+        } catch (e: Exception) {
+            val httpCode = ErrorMapper.findHttpStatusCode(e)
+            when {
+                ErrorMapper.isNetworkCause(e) || ErrorMapper.isTimeoutCause(e) -> TrackUrlVerificationResult.NETWORK_ERROR
+                httpCode == 429 || (httpCode != null && httpCode in 500..599) -> TrackUrlVerificationResult.NETWORK_ERROR
+                httpCode == 403 || httpCode == 404 || httpCode == 410 -> TrackUrlVerificationResult.INVALID
+                else -> TrackUrlVerificationResult.NETWORK_ERROR
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

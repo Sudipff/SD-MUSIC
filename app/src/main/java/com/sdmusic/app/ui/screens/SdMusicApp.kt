@@ -447,7 +447,8 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onOpenAccount = viewModel::openLogin,
         onCreatePlaylist = onCreatePlaylist,
         onOpenSettings = viewModel::openSettings,
-        onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata
+        onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata,
+        onUpdateHomeScroll = viewModel::updateHomeScroll
     )
 }
 

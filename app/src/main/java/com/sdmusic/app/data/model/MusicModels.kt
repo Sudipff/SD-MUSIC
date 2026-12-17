@@ -67,6 +67,12 @@ enum class LyricsProviderPreference(val value: String, val label: String) {
     }
 }
 
+enum class TrackUrlVerificationResult {
+    VALID,
+    INVALID,
+    NETWORK_ERROR
+}
+
 @Immutable
 data class UserPlaylist(
     val id: String,

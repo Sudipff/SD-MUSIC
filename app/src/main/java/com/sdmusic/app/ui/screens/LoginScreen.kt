@@ -90,12 +90,13 @@ fun LoginScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.sd_music_logo),
+                        painter = painterResource(id = R.drawable.ic_launcher_art),
                         contentDescription = "SD MUSIC",
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .testTag("login_app_icon")
                     )
                     Column {
                         Text(

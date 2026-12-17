@@ -6,16 +6,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryRepository
+import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerController
@@ -24,6 +29,9 @@ import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
+import com.sdmusic.app.ui.screens.LoginScreen
+import com.sdmusic.app.ui.screens.NowPlayingScreen
+import com.sdmusic.app.ui.screens.SettingsScreen
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -195,5 +203,114 @@ class AudioStatusAndGlassUiTest {
             val item = MediaItem.Builder().setUri(uri).apply { if (mime != null) setMimeType(mime) }.build()
             assertNotNull("Expected MediaSource for $uri", factory.createMediaSource(item))
         }
+    }
+
+    @Test
+    fun nowPlayingScreen_displaysContainedHeroArtworkInsideFrameWithBlurredBackdrop() {
+        val sampleTrack = QueueTrack(
+            videoId = "heroArt01",
+            title = "Album Fit Song",
+            artist = "Cover Artist",
+            thumbnail = "https://example.com/cover.jpg"
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState())
+
+        composeRule.setContent {
+            SdMusicTheme {
+                NowPlayingScreen(
+                    playerState = MusicPlayerUiState(
+                        activeTrack = sampleTrack,
+                        isPlaying = false
+                    ),
+                    progressStateFlow = progressFlow,
+                    prefs = MusicUserPreferences(),
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenTrackMenu = {},
+                    onOpenAddToPlaylist = {},
+                    onBack = {},
+                    onSeek = {},
+                    onTogglePlayPause = {},
+                    onNext = {},
+                    onPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleEndlessQueue = {},
+                    onSetVolume = {},
+                    onToggleMute = {},
+                    onRetry = {},
+                    onPlayQueueIndex = {},
+                    onPlayMetadataTrack = { _, _ -> },
+                    onQueueMetadataTrack = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("now_playing_root").assertIsDisplayed()
+        composeRule.onNodeWithTag("now_playing_hero_artwork").assertIsDisplayed()
+        composeRule.onNodeWithText("Album Fit Song").assertIsDisplayed()
+    }
+
+    @Test
+    fun loginScreen_displaysUpdatedAppIcon() {
+        composeRule.setContent {
+            SdMusicTheme {
+                LoginScreen(
+                    authState = AuthUiState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onGoogleSignIn = {},
+                    onSignOut = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("login_app_icon").assertIsDisplayed()
+        composeRule.onNodeWithText("SD MUSIC").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsScreen_displaysUpdatedAppIconOnIconAndUpdateRows() {
+        composeRule.setContent {
+            SdMusicTheme {
+                SettingsScreen(
+                    prefs = MusicUserPreferences(),
+                    authState = AuthUiState(),
+                    libraryState = UserLibraryState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = {},
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onRefreshFeed = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_app_icon_row")))
+        composeRule.onNodeWithTag("settings_app_icon_preview", useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_updates_row")))
+        composeRule.onNodeWithTag("settings_about_app_icon", useUnmergedTree = true)
+            .assertIsDisplayed()
     }
 }

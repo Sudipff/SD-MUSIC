@@ -58,10 +58,12 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
             .build()
         MusicRepository(
-            MusicApiClient(
+            api = MusicApiClient(
                 httpClient = apiHttpClient,
                 diskCacheStore = discoveryDiskCacheStore
-            )
+            ),
+            appContext = this,
+            streamHttpClient = sharedHttpClient
         )
     }
 
