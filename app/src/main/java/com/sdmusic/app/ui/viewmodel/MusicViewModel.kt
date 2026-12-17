@@ -371,6 +371,10 @@ class MusicViewModel(
         playerController.persistPlaybackSession(commitImmediately = commitImmediately)
     }
 
+    fun restorePlaybackSessionIfNeeded() {
+        playerController.restoreLastPlaybackSessionIfNeeded()
+    }
+
     // -------------------------------------------------------------------------
     // Authentication
     // -------------------------------------------------------------------------

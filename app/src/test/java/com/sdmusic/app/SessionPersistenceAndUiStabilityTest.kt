@@ -17,9 +17,12 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.model.MusicSongDetails
@@ -195,9 +198,81 @@ class SessionPersistenceAndUiStabilityTest {
         assertEquals("dQw4w9WgXcQ", sessionStore.load()?.activeTrack?.videoId)
         assertEquals(125_000L, sessionStore.load()?.positionMs)
 
+        // Relaunching MainActivity in the same surviving process restores into Mini Player
+        controller.restoreLastPlaybackSessionIfNeeded()
+        assertEquals("dQw4w9WgXcQ", controller.state.value.activeTrack?.videoId)
+        assertEquals(125.0, controller.progressState.value.currentTimeSec, 0.2)
+        assertFalse(controller.state.value.isPlaying)
+
         // Explicit full dismiss clears session store
         controller.stopAndDismissPlayer(clearPersistedSession = true)
         assertNull(sessionStore.load())
+    }
+
+    @Test
+    fun restoredMiniPlayer_displaysSavedTrackPausedAndClickPlayResumesFromSavedPosition() {
+        val restoredTrack = QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Mini Player Restored Hit",
+            artist = "Mini Artist",
+            thumbnail = "https://lh3.googleusercontent.com/cover_mini=w544-h544",
+            duration = "04:00",
+            durationSeconds = null
+        )
+        sessionStore.save(
+            PersistedPlaybackSession(
+                queue = listOf(restoredTrack),
+                currentTrackIndex = 0,
+                activeTrack = restoredTrack,
+                positionMs = 90_000L,
+                durationMs = 0L,
+                shuffleEnabled = false,
+                repeatMode = RepeatMode.OFF
+            ),
+            commitImmediately = true
+        )
+
+        val controller = MusicPlayerController(
+            context = context,
+            repository = MusicRepository(MusicApiClient(OkHttpClient())),
+            networkMonitor = null,
+            offlineDownloadManager = null,
+            sessionStore = sessionStore
+        )
+        activePlayerController = controller
+
+        assertEquals(240.0, controller.progressState.value.durationSec, 0.2)
+        assertEquals(90.0, controller.progressState.value.currentTimeSec, 0.2)
+        assertEquals(0.375f, controller.progressState.value.progressPercent, 0.01f)
+
+        composeRule.setContent {
+            val st by controller.state.collectAsStateWithLifecycle()
+            SdMusicTheme {
+                com.sdmusic.app.ui.components.MiniPlayerBar(
+                    playerState = st,
+                    progressStateFlow = controller.progressState,
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = controller::togglePlayPause,
+                    onNext = controller::playNextTrack,
+                    onPrevious = controller::playPreviousTrack
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mini_player_glass_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("Mini Player Restored Hit").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Play").assertIsDisplayed()
+
+        // Tapping Play on the Mini Player triggers resume/reload at the saved 90s timestamp without zeroing progress
+        composeRule.onNodeWithTag("mini_player_play_pause_button").performClick()
+        composeRule.mainClock.advanceTimeBy(100L)
+
+        assertEquals("dQw4w9WgXcQ", controller.state.value.activeTrack?.videoId)
+        assertEquals(90.0, controller.progressState.value.currentTimeSec, 0.2)
     }
 
     @Test

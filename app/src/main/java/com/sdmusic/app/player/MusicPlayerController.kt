@@ -423,6 +423,19 @@ class MusicPlayerController(
         connectToMediaService()
     }
 
+    fun restoreLastPlaybackSessionIfNeeded() {
+        val st = _state.value
+        if (st.activeTrack == null && !st.streamLoading) {
+            val livePlayer = currentPlayer()
+            if (livePlayer == null || livePlayer.mediaItemCount == 0) {
+                restoreLastPlaybackSession()
+            }
+        }
+        if (_state.value.activeTrack != null && currentPlayer() == null) {
+            connectToMediaService()
+        }
+    }
+
     private fun restoreLastPlaybackSession() {
         if (_state.value.activeTrack != null) return
         val livePlayer = currentPlayer()
@@ -430,10 +443,11 @@ class MusicPlayerController(
         val saved = sessionStore?.load() ?: return
         if (isTrackHidden?.invoke(saved.activeTrack.videoId) == true) return
 
-        val durMs = max(
-            saved.durationMs,
-            (saved.activeTrack.durationSeconds ?: 0).toLong().coerceAtLeast(0L) * 1000L
+        val trackDurMs = max(
+            (saved.activeTrack.durationSeconds ?: 0).toLong().coerceAtLeast(0L) * 1000L,
+            parseDurationTextToMs(saved.activeTrack.duration)
         )
+        val durMs = max(saved.durationMs, trackDurMs)
         val clampedPosMs = if (durMs > 0L) {
             saved.positionMs.coerceIn(0L, durMs)
         } else {
@@ -515,7 +529,10 @@ class MusicPlayerController(
                     mediaController?.removeListener(playerListener)
                     servicePlayer.addListener(playerListener)
                     _activePlayerFlow.value = servicePlayer
-                    syncPlaybackStateFromController()
+                    pendingPlaybackAction?.let { action ->
+                        pendingPlaybackAction = null
+                        action()
+                    } ?: syncPlaybackStateFromController()
                 } else {
                     val connectedController = mediaController?.takeIf { it.isConnected }
                     if (connectedController != null) {
@@ -839,12 +856,17 @@ class MusicPlayerController(
         attemptedFallbackStreamIndices.clear()
         failedStreamSources.clear()
         hasAttemptedExpiredUrlRefresh = false
-        lastSeekTargetSec = null
+        val clampedStartPosMs = initialPositionMs.coerceAtLeast(0L)
+        if (clampedStartPosMs > 0L) {
+            lastSeekTargetSec = clampedStartPosMs / 1000.0
+            lastSeekElapsedMs = SystemClock.elapsedRealtime()
+        } else {
+            lastSeekTargetSec = null
+        }
         pendingRestoredPositionMs = 0L
 
         stopPositionTicker()
 
-        val clampedStartPosMs = initialPositionMs.coerceAtLeast(0L)
         val initialDurSec = max(
             (track.durationSeconds ?: 0).toDouble(),
             if (clampedStartPosMs > 0L) _progressState.value.durationSec else 0.0
@@ -1370,6 +1392,10 @@ class MusicPlayerController(
             stBeforePrepare.playbackError != null
         ) {
             _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, isPlayableReady = false, playbackError = null) }
+        }
+        if (startPositionMs > 0L) {
+            lastSeekTargetSec = startPositionMs / 1000.0
+            lastSeekElapsedMs = SystemClock.elapsedRealtime()
         }
         player.volume = 1f
         player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed, _state.value.playbackPitch))
@@ -2206,6 +2232,20 @@ class MusicPlayerController(
                 "mka", "mkv" -> MimeTypes.AUDIO_MATROSKA
                 else -> MimeTypes.AUDIO_MP4
             }
+        }
+
+        internal fun parseDurationTextToMs(durationText: String?): Long {
+            val raw = durationText?.trim().orEmpty()
+            if (raw.isEmpty()) return 0L
+            val parts = raw.split(':').mapNotNull { it.trim().toLongOrNull() }
+            if (parts.isEmpty()) return 0L
+            val totalSeconds = when (parts.size) {
+                1 -> parts[0]
+                2 -> parts[0] * 60L + parts[1]
+                3 -> parts[0] * 3600L + parts[1] * 60L + parts[2]
+                else -> 0L
+            }
+            return totalSeconds.coerceAtLeast(0L) * 1000L
         }
     }
 }

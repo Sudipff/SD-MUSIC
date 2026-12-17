@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         volumeControlStream = AudioManager.STREAM_MUSIC
         requestNotificationsIfNeeded()
+        musicViewModel.restorePlaybackSessionIfNeeded()
         handleIncomingIntent(intent)
 
         setContent {
@@ -62,6 +63,11 @@ class MainActivity : ComponentActivity() {
                 SdMusicApp(viewModel = musicViewModel)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        musicViewModel.restorePlaybackSessionIfNeeded()
     }
 
     override fun onResume() {
@@ -82,6 +88,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         musicViewModel.persistPlaybackSession(commitImmediately = true)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        musicViewModel.persistPlaybackSession(commitImmediately = true)
+        super.onDestroy()
     }
 
     @SuppressLint("RestrictedApi")

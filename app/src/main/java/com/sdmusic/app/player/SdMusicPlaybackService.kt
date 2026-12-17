@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -152,8 +153,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val loadControl = createFastStartLoadControl()
+
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -169,7 +173,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val forwardingPlayer = SdMusicForwardingPlayer(
             player = exoPlayer,
-            delegateProvider = { (applicationContext as? SdMusicApplication)?.playerController }
+            delegateProvider = { (applicationContext as? SdMusicApplication)?.playerController },
+            onPlaybackResumed = { stoppedForTaskRemoval = false }
         )
 
         val sessionActivityIntent = PendingIntent.getActivity(
@@ -231,6 +236,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         stoppedForTaskRemoval = false
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onRebind(intent: Intent?) {
+        stoppedForTaskRemoval = false
+        super.onRebind(intent)
     }
 
     @OptIn(UnstableApi::class)
@@ -341,7 +351,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     @UnstableApi
     private class SdMusicForwardingPlayer(
         player: Player,
-        private val delegateProvider: () -> PlaybackActionDelegate?
+        private val delegateProvider: () -> PlaybackActionDelegate?,
+        private val onPlaybackResumed: () -> Unit = {}
     ) : ForwardingPlayer(player) {
 
         override fun getAvailableCommands(): Player.Commands {
@@ -424,6 +435,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun play() {
+            onPlaybackResumed()
             val delegate = delegateProvider()
             if (delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
                 delegate.resumeOrRetryFromSession()
@@ -448,6 +460,23 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
+
+        internal const val MIN_BUFFER_MS = 15_000
+        internal const val MAX_BUFFER_MS = 50_000
+        internal const val BUFFER_FOR_PLAYBACK_MS = 1_000
+        internal const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
+
+        @OptIn(UnstableApi::class)
+        internal fun createFastStartLoadControl(): DefaultLoadControl =
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    MIN_BUFFER_MS,
+                    MAX_BUFFER_MS,
+                    BUFFER_FOR_PLAYBACK_MS,
+                    BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
 
         @Volatile
         private var activeService: SdMusicPlaybackService? = null

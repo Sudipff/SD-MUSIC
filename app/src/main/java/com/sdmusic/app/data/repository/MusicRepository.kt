@@ -1,34 +1,24 @@
 package com.sdmusic.app.data.repository
 
-import android.content.Context
-import androidx.annotation.OptIn
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.personalization.UserTasteProfile
-import com.sdmusic.app.player.MediaCacheProvider
-import com.sdmusic.app.player.MusicPlayerController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 
 class MusicRepository(
     private val api: MusicApiClient = MusicApiClient(),
-    private val appContext: Context? = null,
-    private val streamHttpClient: OkHttpClient? = null
+    @Suppress("UNUSED_PARAMETER") appContext: android.content.Context? = null,
+    @Suppress("UNUSED_PARAMETER") streamHttpClient: okhttp3.OkHttpClient? = null
 ) {
     companion object {
         const val DEFAULT_PRELOAD_LOOKAHEAD = 3
@@ -43,15 +33,6 @@ class MusicRepository(
 
     @Volatile
     private var preloadJob: Job? = null
-
-    @OptIn(UnstableApi::class)
-    private val cacheDataSourceFactory: CacheDataSource.Factory? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        val ctx = appContext ?: return@lazy null
-        MediaCacheProvider.createCacheDataSourceFactory(
-            context = ctx.applicationContext,
-            streamHttpClient = MediaCacheProvider.buildStreamHttpClient(streamHttpClient)
-        )
-    }
 
     suspend fun loadCachedHomeFeed(feedKey: String): CachedHomeFeedSnapshot? = withContext(Dispatchers.IO) {
         diskCacheStore?.loadHomeFeed(feedKey)
@@ -273,23 +254,6 @@ class MusicRepository(
                 onTrackUnavailable?.invoke(candidate, null, streamRes)
                 continue
             }
-
-            val primaryOption = streamRes.streams.firstOrNull { opt ->
-                opt.source != StreamSourceType.NONE &&
-                    opt.url.startsWith("http", ignoreCase = true)
-            } ?: continue
-
-            val isAdaptive = MusicPlayerController.resolveAdaptiveManifestMimeType(
-                mimeType = primaryOption.mimeType,
-                url = primaryOption.url
-            ) != null
-            if (!isAdaptive) {
-                prebufferStreamToExoCache(
-                    videoId = vid,
-                    option = primaryOption,
-                    preloadBytes = preloadBytesPerTrack
-                )
-            }
         }
     }
 
@@ -324,58 +288,5 @@ class MusicRepository(
             selected.add(candidate)
         }
         return selected
-    }
-
-    fun getCachedMediaBytes(
-        videoId: String,
-        bitrate: Int,
-        source: StreamSourceType,
-        length: Long = PRELOAD_BYTES_PER_TRACK
-    ): Long {
-        val ctx = appContext ?: return 0L
-        val key = MediaCacheProvider.buildCacheKey(videoId, bitrate, source)
-        return MediaCacheProvider.getCachedBytes(ctx, key, length)
-    }
-
-    @OptIn(UnstableApi::class)
-    private suspend fun prebufferStreamToExoCache(
-        videoId: String,
-        option: MusicAudioStreamOption,
-        preloadBytes: Long
-    ) {
-        val ctx = appContext ?: return
-        val factory = cacheDataSourceFactory ?: return
-        if (preloadBytes <= 0L) return
-
-        val cacheKey = MediaCacheProvider.buildCacheKey(videoId, option.bitrate, option.source)
-        if (MediaCacheProvider.getCachedBytes(ctx, cacheKey, preloadBytes) >= preloadBytes) {
-            return
-        }
-
-        val dataSpec = DataSpec.Builder()
-            .setUri(option.url)
-            .setKey(cacheKey)
-            .setPosition(0L)
-            .setLength(preloadBytes)
-            .build()
-
-        val cacheDataSource = factory.createDataSourceForDownloading()
-        val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
-        val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                writer.cancel()
-            }
-        }
-        try {
-            withContext(Dispatchers.IO) {
-                writer.cache()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            currentCoroutineContext().ensureActive()
-        } finally {
-            completionHandle?.dispose()
-        }
     }
 }

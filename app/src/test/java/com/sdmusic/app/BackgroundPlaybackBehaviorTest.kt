@@ -7,8 +7,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Binder
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.firestore.UserPreferencesDoc
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -181,6 +186,48 @@ class BackgroundPlaybackBehaviorTest {
 
         assertEquals(1, delegate.stopOnTaskRemovedCount)
         assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun fastStartLoadControl_lowersPlaybackAndRebufferThresholdsWhilePreservingDeepAheadBuffer() {
+        assertEquals(15_000, SdMusicPlaybackService.MIN_BUFFER_MS)
+        assertEquals(50_000, SdMusicPlaybackService.MAX_BUFFER_MS)
+        assertEquals(1_000, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(2_500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+
+        val loadControl = SdMusicPlaybackService.createFastStartLoadControl()
+        val playerId = PlayerId.UNSET
+        val periodId = MediaSource.MediaPeriodId(Any())
+        loadControl.onPrepared(playerId)
+
+        fun params(bufferedUs: Long, rebuffering: Boolean) = LoadControl.Parameters(
+            playerId,
+            Timeline.EMPTY,
+            periodId,
+            0L,
+            bufferedUs,
+            1.0f,
+            true,
+            rebuffering,
+            C.TIME_UNSET
+        )
+
+        // Initial playback starts at 1,000 ms (not waiting for ExoPlayer's default 2,500 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 900_000L, rebuffering = false)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 1_000_000L, rebuffering = false)))
+
+        // Resume after rebuffer triggers at 2,500 ms (lowered from ExoPlayer's default 5,000 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 2_400_000L, rebuffering = true)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 2_500_000L, rebuffering = true)))
+
+        // Deep ahead buffer window continues loading below 15s and stops at >= 50s
+        assertTrue(loadControl.shouldContinueLoading(params(bufferedUs = 14_000_000L, rebuffering = false)))
+        assertFalse(loadControl.shouldContinueLoading(params(bufferedUs = 50_000_000L, rebuffering = false)))
+
+        // Verify SdMusicPlaybackService creates an active player cleanly with custom LoadControl
+        val service = createTestService(RecordingPlaybackDelegate(transitioning = false))
+        assertTrue(SdMusicPlaybackService.activePlayerFlow.value != null)
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
     }
 
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
