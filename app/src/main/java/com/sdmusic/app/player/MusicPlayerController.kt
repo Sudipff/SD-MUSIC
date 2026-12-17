@@ -927,12 +927,7 @@ class MusicPlayerController(
             val localOfflineFile = withContext(Dispatchers.IO) {
                 offlineDownloadManager?.getLocalAudioFile(track.videoId)
             }
-            val dbPlayable = if (localOfflineFile == null && isTrackHidden?.invoke(track.videoId) != true) {
-                checkDatabaseTrackPlayable?.invoke(track.videoId) ?: true
-            } else {
-                true
-            }
-            if (localOfflineFile == null && (isTrackHidden?.invoke(track.videoId) == true || !dbPlayable)) {
+            if (localOfflineFile == null && isTrackHidden?.invoke(track.videoId) == true) {
                 val err = PlaybackError(
                     code = PlaybackErrorCode.UNAVAILABLE,
                     message = "This track is marked as unplayable.",
@@ -953,7 +948,7 @@ class MusicPlayerController(
                 return@launch
             }
 
-            // 1. Resolve audio stream (offline local file takes instant priority!)
+            // 1. Resolve audio stream immediately (offline local file takes instant priority!)
             val streamDeferred = async {
                 if (localOfflineFile != null) {
                     val localUri = Uri.fromFile(localOfflineFile).toString()
@@ -990,7 +985,8 @@ class MusicPlayerController(
             }
             val skipRemoteMetadata = localOfflineFile != null && !isOnline
 
-            // 2. Fetch song details, hydrated metadata, and synced lyrics concurrently (skip when offline)
+            // 2. Fetch song details, hydrated metadata, synced lyrics, and remote DB playability check
+            // concurrently (never block stream resolution or playback start on DB status check).
             val songDetailsDeferred = async {
                 if (skipRemoteMetadata) {
                     Result.success(null)
@@ -1046,8 +1042,55 @@ class MusicPlayerController(
                     }
                 }
             }
+            val dbPlayableDeferred = if (localOfflineFile == null && checkDatabaseTrackPlayable != null) {
+                async {
+                    try {
+                        checkDatabaseTrackPlayable?.invoke(track.videoId) ?: true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        true
+                    }
+                }
+            } else {
+                null
+            }
+            dbPlayableDeferred?.let { deferred ->
+                launch {
+                    val playable = deferred.await()
+                    if (!playable && sessionId == playbackSessionCounter.get()) {
+                        streamDeferred.cancel()
+                        songDetailsDeferred.cancel()
+                        metadataDeferred.cancel()
+                        lyricsDeferred.cancel()
+                        bufferingWatchdogJob?.cancel()
+                        currentPlayer()?.let { p ->
+                            p.playWhenReady = false
+                            p.pause()
+                        }
+                        val err = PlaybackError(
+                            code = PlaybackErrorCode.UNAVAILABLE,
+                            message = "This track is marked as unplayable.",
+                            recoverable = false
+                        )
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                streamLoading = false,
+                                songLoading = false,
+                                metadataLoading = false,
+                                lyricsLoading = false,
+                                isBuffering = false,
+                                playbackError = err
+                            )
+                        }
+                        SdMusicPlaybackService.refreshNotification()
+                        onTrackFailed?.invoke(track, err, null)
+                    }
+                }
+            }
 
-            // Start playback as soon as stream resolves (do not block on lyrics/metadata)
+            // Start playback as soon as stream resolves (do not block on DB check, lyrics, or metadata)
             val streamResult = try {
                 Result.success(streamDeferred.await())
             } catch (e: CancellationException) {
@@ -1056,6 +1099,9 @@ class MusicPlayerController(
                 Result.failure(e)
             }
             if (sessionId != playbackSessionCounter.get()) return@launch
+            if (dbPlayableDeferred?.isCompleted == true && !dbPlayableDeferred.await()) {
+                return@launch
+            }
             val isOfflineSource = localOfflineFile != null
 
             streamResult.onSuccess { streamRes ->

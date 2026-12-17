@@ -10,11 +10,17 @@ import com.sdmusic.app.data.personalization.UserTasteAnalyzer
 import com.sdmusic.app.data.personalization.UserTasteProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -33,6 +39,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -501,8 +509,37 @@ class MusicApiClient(
         return headers
     }
 
-    private suspend fun probeStreamStatus(rawUrl: String): StreamProbeResult = withContext(Dispatchers.IO) {
-        if (!isSafeMediaUrl(rawUrl)) return@withContext StreamProbeResult.BLOCKED
+    private suspend inline fun <T> Call.awaitResponse(
+        crossinline parser: (Response) -> T
+    ): T = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isActive) return
+                if (call.isCanceled()) {
+                    cont.resumeWithException(CancellationException("HTTP call cancelled", e))
+                } else {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val result = response.use { parser(it) }
+                    if (cont.isActive) {
+                        cont.resume(result)
+                    }
+                } catch (e: CancellationException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
+            }
+        })
+    }
+
+    private suspend fun probeStreamStatus(rawUrl: String): StreamProbeResult {
+        if (!isSafeMediaUrl(rawUrl)) return StreamProbeResult.BLOCKED
         val reqBuilder = Request.Builder()
             .url(rawUrl)
             .header("Range", "bytes=0-1023")
@@ -510,8 +547,8 @@ class MusicApiClient(
         for ((k, v) in resolveStreamHeaders(rawUrl)) {
             reqBuilder.header(k, v)
         }
-        runCatching {
-            probeHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+        return try {
+            probeHttpClient.newCall(reqBuilder.build()).awaitResponse { response ->
                 when {
                     response.code == 403 || response.code == 410 || response.code == 404 -> {
                         Log.w(
@@ -528,13 +565,17 @@ class MusicApiClient(
                         StreamProbeResult.FAILED
                     }
                     else -> {
-                        val body = response.body ?: return@use StreamProbeResult.FAILED
+                        val body = response.body ?: return@awaitResponse StreamProbeResult.FAILED
                         val firstByte = body.byteStream().read()
                         if (firstByte >= 0) StreamProbeResult.REACHABLE else StreamProbeResult.FAILED
                     }
                 }
             }
-        }.getOrDefault(StreamProbeResult.FAILED)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            StreamProbeResult.FAILED
+        }
     }
 
     private suspend fun probeStreamReachable(rawUrl: String): Boolean =
@@ -545,7 +586,7 @@ class MusicApiClient(
     private suspend fun executeGetText(
         url: String,
         headers: Map<String, String> = emptyMap()
-    ): String = withContext(Dispatchers.IO) {
+    ): String {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", headers["User-Agent"] ?: USER_AGENT)
@@ -555,7 +596,7 @@ class MusicApiClient(
             }
         }
         try {
-            meteredHttpClient.newCall(builder.build()).execute().use { response ->
+            return meteredHttpClient.newCall(builder.build()).awaitResponse { response ->
                 if (!response.isSuccessful) {
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
@@ -593,7 +634,7 @@ class MusicApiClient(
         url: String,
         payload: JSONObject,
         headers: Map<String, String>
-    ): JSONObject = withContext(Dispatchers.IO) {
+    ): JSONObject {
         val body = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
         val builder = Request.Builder()
             .url(url)
@@ -603,7 +644,7 @@ class MusicApiClient(
             builder.header(k, v)
         }
         try {
-            meteredHttpClient.newCall(builder.build()).execute().use { response ->
+            return meteredHttpClient.newCall(builder.build()).awaitResponse { response ->
                 if (!response.isSuccessful) {
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
@@ -2263,114 +2304,134 @@ class MusicApiClient(
         videoId: String,
         preferAlternateOrder: Boolean = false
     ): DirectYtResult = coroutineScope {
-        val visitorData = getYouTubeVisitorData()
+        val now = System.currentTimeMillis()
+        val initialVisitorData = cachedVisitorData
+            ?.takeIf { it.second > now }
+            ?.first
+            .orEmpty()
+        // Refresh visitorData in background only when cold so primary Innertube calls start at t=0ms
+        val visitorRefreshDeferred = if (initialVisitorData.isEmpty()) {
+            async { getYouTubeVisitorData() }
+        } else {
+            null
+        }
 
-        val vrClient = InnertubeClientConfig(
-            clientObj = JSONObject().apply {
-                put("clientName", "ANDROID_VR")
-                put("clientVersion", "1.61.48")
-                put("deviceMake", "Oculus")
-                put("deviceModel", "Quest 3")
-                put("osName", "Android")
-                put("osVersion", "12L")
-                put("hl", "en")
-                put("gl", "US")
-                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
-            },
-            headers = buildMap {
-                put(
-                    "User-Agent",
-                    "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                )
-                put("X-YouTube-Client-Name", "28")
-                put("X-YouTube-Client-Version", "1.61.48")
-                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
-            },
-            sendBrowserHeaders = false
-        )
+        fun buildClientBatches(visitorData: String): Pair<List<InnertubeClientConfig>, List<InnertubeClientConfig>> {
+            val vrClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "ANDROID_VR")
+                    put("clientVersion", "1.61.48")
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put(
+                        "User-Agent",
+                        "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                    )
+                    put("X-YouTube-Client-Name", "28")
+                    put("X-YouTube-Client-Version", "1.61.48")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = false
+            )
 
-        val androidClient = InnertubeClientConfig(
-            clientObj = JSONObject().apply {
-                put("clientName", "ANDROID")
-                put("clientVersion", "20.10.38")
-                put("androidSdkVersion", 30)
-                put("osName", "Android")
-                put("osVersion", "11")
-                put("hl", "en")
-                put("gl", "US")
-                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
-            },
-            headers = buildMap {
-                put("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip")
-                put("X-YouTube-Client-Name", "3")
-                put("X-YouTube-Client-Version", "20.10.38")
-                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
-            },
-            sendBrowserHeaders = false
-        )
+            val androidClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "ANDROID")
+                    put("clientVersion", "20.10.38")
+                    put("androidSdkVersion", 30)
+                    put("osName", "Android")
+                    put("osVersion", "11")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip")
+                    put("X-YouTube-Client-Name", "3")
+                    put("X-YouTube-Client-Version", "20.10.38")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = false
+            )
 
-        val iosClient = InnertubeClientConfig(
-            clientObj = JSONObject().apply {
-                put("clientName", "IOS")
-                put("clientVersion", "20.10.4")
-                put("deviceMake", "Apple")
-                put("deviceModel", "iPhone16,2")
-                put("osName", "iPhone")
-                put("osVersion", "18.3.2.22D82")
-                put("hl", "en")
-                put("gl", "US")
-                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
-            },
-            headers = buildMap {
-                put(
-                    "User-Agent",
-                    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-                )
-                put("X-YouTube-Client-Name", "5")
-                put("X-YouTube-Client-Version", "20.10.4")
-                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
-            },
-            sendBrowserHeaders = false
-        )
+            val iosClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "IOS")
+                    put("clientVersion", "20.10.4")
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "18.3.2.22D82")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put(
+                        "User-Agent",
+                        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+                    )
+                    put("X-YouTube-Client-Name", "5")
+                    put("X-YouTube-Client-Version", "20.10.4")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = false
+            )
 
-        val cleanVrFallback = InnertubeClientConfig(
-            clientObj = JSONObject().apply {
-                put("clientName", "ANDROID_VR")
-                put("clientVersion", "1.60.19")
-                put("deviceMake", "Oculus")
-                put("deviceModel", "Quest 3")
-                put("osName", "Android")
-                put("osVersion", "12L")
-                put("hl", "en")
-                put("gl", "US")
-            },
-            headers = mapOf(
-                "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                "X-YouTube-Client-Name" to "28",
-                "X-YouTube-Client-Version" to "1.60.19"
-            ),
-            sendBrowserHeaders = false
-        )
+            val cleanVrFallback = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "ANDROID_VR")
+                    put("clientVersion", "1.60.19")
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("hl", "en")
+                    put("gl", "US")
+                },
+                headers = mapOf(
+                    "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                    "X-YouTube-Client-Name" to "28",
+                    "X-YouTube-Client-Version" to "1.60.19"
+                ),
+                sendBrowserHeaders = false
+            )
 
-        val mwebClient = InnertubeClientConfig(
-            clientObj = JSONObject().apply {
-                put("clientName", "MWEB")
-                put("clientVersion", "2.20250312.01.00")
-                put("hl", "en")
-                put("gl", "US")
-                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
-            },
-            headers = buildMap {
-                put(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                )
-                put("X-YouTube-Client-Name", "2")
-                put("X-YouTube-Client-Version", "2.20250312.01.00")
-                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
-            },
-            sendBrowserHeaders = true
-        )
+            val mwebClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "MWEB")
+                    put("clientVersion", "2.20250312.01.00")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                    put("X-YouTube-Client-Name", "2")
+                    put("X-YouTube-Client-Version", "2.20250312.01.00")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = true
+            )
+
+            val primary = if (preferAlternateOrder) {
+                listOf(androidClient, iosClient, vrClient)
+            } else {
+                listOf(vrClient, androidClient, iosClient)
+            }
+            val secondary = listOf(cleanVrFallback, mwebClient)
+            return primary to secondary
+        }
 
         suspend fun queryClient(cfg: InnertubeClientConfig): DirectYtResult {
             return try {
@@ -2412,59 +2473,87 @@ class MusicApiClient(
             }
         }
 
-        val primaryClients = if (preferAlternateOrder) {
-            listOf(androidClient, iosClient, vrClient)
-        } else {
-            listOf(vrClient, androidClient, iosClient)
-        }
-        val secondaryClients = listOf(cleanVrFallback, mwebClient)
+        val lastErrorRef = AtomicReference<Throwable?>(null)
+        val fallbackMetaRef = AtomicReference<DirectYtResult?>(null)
+        val transientFallbackRef = AtomicReference<DirectYtResult?>(null)
 
-        var lastError: Throwable? = null
-        var fallbackMeta: DirectYtResult? = null
-
-        var transientFallback: DirectYtResult? = null
-
-        suspend fun evaluateBatch(configs: List<InnertubeClientConfig>): DirectYtResult? {
-            val batchResults = configs.map { cfg -> async { queryClient(cfg) } }.awaitAll()
-            for (res in batchResults) {
-                if (res.lastError != null) lastError = res.lastError
-                if (fallbackMeta == null && res.title != null) fallbackMeta = res
-                if (res.streams.isNotEmpty()) {
-                    // Verify top candidate URLs in parallel and strictly discard HTTP 403/410/404 links
-                    val probed = res.streams
-                        .take(3)
-                        .map { opt -> async { opt to probeStreamStatus(opt.url) } }
-                        .awaitAll()
-                    val verified = probed
-                        .filter { it.second == StreamProbeResult.REACHABLE }
-                        .map { it.first }
-                    if (verified.isNotEmpty()) {
-                        return res.copy(streams = verified)
+        suspend fun evaluateBatchFirstWins(configs: List<InnertubeClientConfig>): DirectYtResult? = coroutineScope {
+            if (configs.isEmpty()) return@coroutineScope null
+            val resultChannel = Channel<DirectYtResult?>(configs.size)
+            val jobs = configs.map { cfg ->
+                launch {
+                    val res = queryClient(cfg)
+                    if (res.lastError != null) {
+                        lastErrorRef.compareAndSet(null, res.lastError)
                     }
-                    // Keep only non-blocked (e.g., transient timeout) candidates as a last resort
-                    val nonBlocked = probed
-                        .filter { it.second != StreamProbeResult.BLOCKED }
-                        .map { it.first }
-                    if (transientFallback == null && nonBlocked.isNotEmpty()) {
-                        transientFallback = res.copy(streams = nonBlocked)
+                    if (res.title != null) {
+                        fallbackMetaRef.compareAndSet(null, res)
                     }
+                    if (res.streams.isNotEmpty()) {
+                        // Verify top candidate URLs in parallel and discard HTTP 403/410/404 links
+                        val probed = res.streams
+                            .take(2)
+                            .map { opt -> async { opt to probeStreamStatus(opt.url) } }
+                            .awaitAll()
+                        val verified = probed
+                            .filter { it.second == StreamProbeResult.REACHABLE }
+                            .map { it.first }
+                        if (verified.isNotEmpty()) {
+                            resultChannel.trySend(res.copy(streams = verified))
+                            return@launch
+                        }
+                        val nonBlocked = probed
+                            .filter { it.second != StreamProbeResult.BLOCKED }
+                            .map { it.first }
+                        if (nonBlocked.isNotEmpty()) {
+                            transientFallbackRef.compareAndSet(null, res.copy(streams = nonBlocked))
+                        }
+                    }
+                    resultChannel.trySend(null)
                 }
             }
-            return null
+
+            try {
+                var remaining = configs.size
+                while (remaining > 0) {
+                    val winner = resultChannel.receive()
+                    if (winner != null) {
+                        jobs.forEach { it.cancel() }
+                        return@coroutineScope winner
+                    }
+                    remaining--
+                }
+                null
+            } finally {
+                jobs.forEach { it.cancel() }
+                resultChannel.close()
+            }
         }
 
-        val resolvedResult = withTimeoutOrNull(7_500L) {
-            evaluateBatch(primaryClients)?.let { return@withTimeoutOrNull it }
-            evaluateBatch(secondaryClients)?.let { return@withTimeoutOrNull it }
-            transientFallback
+        val resolvedResult = try {
+            withTimeoutOrNull(7_500L) {
+                val (primaryClients, _) = buildClientBatches(initialVisitorData)
+                evaluateBatchFirstWins(primaryClients)?.let { return@withTimeoutOrNull it }
+                val refreshedVisitor = if (initialVisitorData.isEmpty() && visitorRefreshDeferred != null) {
+                    withTimeoutOrNull(800L) { visitorRefreshDeferred.await() }.orEmpty()
+                } else {
+                    initialVisitorData
+                }
+                val (_, secondaryClients) = buildClientBatches(refreshedVisitor)
+                evaluateBatchFirstWins(secondaryClients)?.let { return@withTimeoutOrNull it }
+                transientFallbackRef.get()
+            }
+        } finally {
+            visitorRefreshDeferred?.cancel()
         }
         if (resolvedResult != null) return@coroutineScope resolvedResult
 
+        val fallbackMeta = fallbackMetaRef.get()
         return@coroutineScope DirectYtResult(
             title = fallbackMeta?.title,
             author = fallbackMeta?.author,
             durationSeconds = fallbackMeta?.durationSeconds,
-            lastError = lastError
+            lastError = lastErrorRef.get()
         )
     }
 
@@ -2886,6 +2975,100 @@ class MusicApiClient(
         }.getOrDefault(emptyList())
     }
 
+    private suspend fun resolveWorkerStreams(
+        videoId: String,
+        hintTitle: String,
+        sanitizedHintArtist: String
+    ): MusicStreamResponse? = coroutineScope {
+        if (apiBaseUrl.isBlank()) return@coroutineScope null
+        val workerStreamJson = fetchWorkerJson("/api/stream?id=${encodeUrl(videoId)}") ?: return@coroutineScope null
+        val workerOptions = mutableListOf<MusicAudioStreamOption>()
+        for (obj in jsonArrayToObjectList(workerStreamJson.optJSONArray("streams"))) {
+            val rawUrl = obj.optString("url", "").trim()
+            if (isSafeMediaUrl(rawUrl)) {
+                val bitrate = obj.optInt("bitrate", 128000).coerceAtLeast(32000)
+                val mime = obj.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
+                workerOptions.add(
+                    MusicAudioStreamOption(
+                        url = rawUrl,
+                        mimeType = mime,
+                        bitrate = bitrate,
+                        audioQuality = formatBitrateLabel(bitrate),
+                        source = StreamSourceType.YOUTUBE,
+                        isFullTrack = true
+                    )
+                )
+            }
+        }
+        if (workerOptions.isEmpty()) {
+            val primaryUrl = workerStreamJson.optString("streamUrl", "").trim()
+            if (isSafeMediaUrl(primaryUrl)) {
+                val bitrate = workerStreamJson.optInt("bitrate", 128000).coerceAtLeast(32000)
+                val mime = workerStreamJson.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
+                workerOptions.add(
+                    MusicAudioStreamOption(
+                        url = primaryUrl,
+                        mimeType = mime,
+                        bitrate = bitrate,
+                        audioQuality = formatBitrateLabel(bitrate),
+                        source = StreamSourceType.YOUTUBE,
+                        isFullTrack = true
+                    )
+                )
+            }
+        }
+        if (workerOptions.isEmpty()) return@coroutineScope null
+
+        val sortedWorker = workerOptions.distinctBy { it.url }.sortedByDescending { it.bitrate }
+        // Probe worker stream URLs before returning/caching to prevent HTTP 403 playback errors
+        val verifiedWorker = sortedWorker.take(2).map { opt ->
+            async {
+                val directStatus = probeStreamStatus(opt.url)
+                when {
+                    directStatus == StreamProbeResult.REACHABLE -> opt
+                    directStatus == StreamProbeResult.BLOCKED &&
+                        !opt.url.startsWith("$apiBaseUrl/api/proxy") -> {
+                        val proxiedUrl = "$apiBaseUrl/api/proxy?url=${encodeUrl(opt.url)}"
+                        if (probeStreamStatus(proxiedUrl) == StreamProbeResult.REACHABLE) {
+                            opt.copy(url = proxiedUrl)
+                        } else {
+                            null
+                        }
+                    }
+                    else -> null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        if (verifiedWorker.isNotEmpty()) {
+            val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
+            MusicStreamResponse(
+                videoId = videoId,
+                title = hintTitle.ifBlank { workerStreamJson.optString("title", "").ifBlank { "Unknown Track" } },
+                artist = sanitizedHintArtist.ifBlank { workerStreamJson.optString("artist", "") },
+                durationSeconds = workerDuration,
+                thumbnail = workerStreamJson.optString("thumbnail", "")
+                    .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                bestAudioUrl = verifiedWorker.first().url,
+                source = StreamSourceType.YOUTUBE,
+                isFullTrack = true,
+                streams = verifiedWorker
+            )
+        } else {
+            Log.w(
+                STREAM_LOG_TAG,
+                "Worker /api/stream URLs failed verification for videoId=$videoId; falling back to direct resolvers"
+            )
+            null
+        }
+    }
+
+    private sealed interface StreamRaceEvent {
+        data class Winner(val response: MusicStreamResponse) : StreamRaceEvent
+        data class YtFinishedEmpty(val result: DirectYtResult) : StreamRaceEvent
+        data object NoStreams : StreamRaceEvent
+    }
+
     suspend fun getAudioStreamsForVideo(
         videoId: String,
         hintTitle: String = "",
@@ -2908,122 +3091,133 @@ class MusicApiClient(
             }
         }
 
-        val workerStreamJson = if (!bypassCache) {
-            fetchWorkerJson("/api/stream?id=${encodeUrl(videoId)}")
-        } else {
+        val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
+        val defaultThumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+        // First-Success-Wins parallel race across Tier-1 resolvers (Worker, Direct Innertube, Saavn hint).
+        // Metadata (getSongDetails) is NOT awaited on the critical playback path.
+        val racerCount = (if (!bypassCache && apiBaseUrl.isNotBlank()) 1 else 0) +
+            1 +
+            (if (hintTitle.isNotBlank()) 1 else 0)
+        val raceChannel = Channel<StreamRaceEvent>(racerCount)
+        val racerJobs = mutableListOf<Job>()
+
+        if (!bypassCache && apiBaseUrl.isNotBlank()) {
+            racerJobs += launch {
+                val workerRes = try {
+                    resolveWorkerStreams(videoId, hintTitle, sanitizedHintArtist)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (workerRes != null && workerRes.streams.isNotEmpty()) {
+                    raceChannel.trySend(StreamRaceEvent.Winner(workerRes))
+                } else {
+                    raceChannel.trySend(StreamRaceEvent.NoStreams)
+                }
+            }
+        }
+
+        racerJobs += launch {
+            val ytDirect = resolveDirectYouTubeStreams(videoId, preferAlternateOrder = bypassCache)
+            if (ytDirect.streams.isNotEmpty()) {
+                val sortedYt = ytDirect.streams.distinctBy { it.url }.sortedByDescending { it.bitrate }
+                val resolvedTitle = hintTitle.ifBlank { ytDirect.title ?: "Unknown Track" }
+                val resolvedArtist = sanitizedHintArtist.ifBlank {
+                    ytDirect.author?.let(::cleanRawArtistHint)?.takeIf { it.isNotEmpty() } ?: ""
+                }
+                val response = MusicStreamResponse(
+                    videoId = videoId,
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
+                    durationSeconds = ytDirect.durationSeconds,
+                    thumbnail = defaultThumbnail,
+                    bestAudioUrl = sortedYt.first().url,
+                    source = sortedYt.first().source,
+                    isFullTrack = true,
+                    streams = sortedYt
+                )
+                raceChannel.trySend(StreamRaceEvent.Winner(response))
+            } else {
+                raceChannel.trySend(StreamRaceEvent.YtFinishedEmpty(ytDirect))
+            }
+        }
+
+        if (hintTitle.isNotBlank()) {
+            racerJobs += launch {
+                val saavnStreams = try {
+                    resolveSaavnFullStreams(hintTitle, sanitizedHintArtist, null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (saavnStreams.isNotEmpty()) {
+                    val sortedSaavn = saavnStreams.distinctBy { it.url }.sortedByDescending { it.bitrate }
+                    val response = MusicStreamResponse(
+                        videoId = videoId,
+                        title = hintTitle,
+                        artist = sanitizedHintArtist,
+                        durationSeconds = null,
+                        thumbnail = defaultThumbnail,
+                        bestAudioUrl = sortedSaavn.first().url,
+                        source = sortedSaavn.first().source,
+                        isFullTrack = true,
+                        streams = sortedSaavn
+                    )
+                    raceChannel.trySend(StreamRaceEvent.Winner(response))
+                } else {
+                    raceChannel.trySend(StreamRaceEvent.NoStreams)
+                }
+            }
+        }
+
+        var ytEmptyResult: DirectYtResult? = null
+        val fastWinner: MusicStreamResponse? = try {
+            var remaining = racerCount
+            var winner: MusicStreamResponse? = null
+            while (remaining > 0) {
+                when (val event = raceChannel.receive()) {
+                    is StreamRaceEvent.Winner -> {
+                        winner = event.response
+                        racerJobs.forEach { it.cancel() }
+                        break
+                    }
+                    is StreamRaceEvent.YtFinishedEmpty -> {
+                        ytEmptyResult = event.result
+                    }
+                    StreamRaceEvent.NoStreams -> Unit
+                }
+                remaining--
+            }
+            winner
+        } finally {
+            racerJobs.forEach { it.cancel() }
+            raceChannel.close()
+        }
+
+        if (fastWinner != null) {
+            streamCache.put(videoId, fastWinner)
+            val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
+            streamLogSink(
+                Log.INFO,
+                STREAM_LOG_TAG,
+                "[AudioStreamFetch] videoId=$videoId cacheHit=false source=${fastWinner.source.name} streamCount=${fastWinner.streams.size} totalTimeMs=$elapsedMs"
+            )
+            return@coroutineScope fastWinner
+        }
+
+        // Fallback path (runs only if all fast Tier-1 racers returned empty):
+        // Now fetch song details if needed to enrich fallback title/artist/duration.
+        val ytDirect = ytEmptyResult ?: DirectYtResult()
+        val songMeta = try {
+            getSongDetails(videoId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             null
         }
-        if (workerStreamJson != null) {
-            val workerOptions = mutableListOf<MusicAudioStreamOption>()
-            for (obj in jsonArrayToObjectList(workerStreamJson.optJSONArray("streams"))) {
-                val rawUrl = obj.optString("url", "").trim()
-                if (isSafeMediaUrl(rawUrl)) {
-                    val bitrate = obj.optInt("bitrate", 128000).coerceAtLeast(32000)
-                    val mime = obj.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
-                    workerOptions.add(
-                        MusicAudioStreamOption(
-                            url = rawUrl,
-                            mimeType = mime,
-                            bitrate = bitrate,
-                            audioQuality = formatBitrateLabel(bitrate),
-                            source = StreamSourceType.YOUTUBE,
-                            isFullTrack = true
-                        )
-                    )
-                }
-            }
-            if (workerOptions.isEmpty()) {
-                val primaryUrl = workerStreamJson.optString("streamUrl", "").trim()
-                if (isSafeMediaUrl(primaryUrl)) {
-                    val bitrate = workerStreamJson.optInt("bitrate", 128000).coerceAtLeast(32000)
-                    val mime = workerStreamJson.optString("mimeType", "audio/mp4").ifBlank { "audio/mp4" }
-                    workerOptions.add(
-                        MusicAudioStreamOption(
-                            url = primaryUrl,
-                            mimeType = mime,
-                            bitrate = bitrate,
-                            audioQuality = formatBitrateLabel(bitrate),
-                            source = StreamSourceType.YOUTUBE,
-                            isFullTrack = true
-                        )
-                    )
-                }
-            }
-            if (workerOptions.isNotEmpty()) {
-                val sortedWorker = workerOptions.distinctBy { it.url }.sortedByDescending { it.bitrate }
-                // Probe worker stream URLs before returning/caching to prevent HTTP 403 playback errors
-                val verifiedWorker = sortedWorker.take(2).map { opt ->
-                    async {
-                        val directStatus = probeStreamStatus(opt.url)
-                        when {
-                            directStatus == StreamProbeResult.REACHABLE -> opt
-                            directStatus == StreamProbeResult.BLOCKED &&
-                                apiBaseUrl.isNotBlank() &&
-                                !opt.url.startsWith("$apiBaseUrl/api/proxy") -> {
-                                val proxiedUrl = "$apiBaseUrl/api/proxy?url=${encodeUrl(opt.url)}"
-                                if (probeStreamStatus(proxiedUrl) == StreamProbeResult.REACHABLE) {
-                                    opt.copy(url = proxiedUrl)
-                                } else {
-                                    null
-                                }
-                            }
-                            else -> null
-                        }
-                    }
-                }.awaitAll().filterNotNull()
-
-                if (verifiedWorker.isNotEmpty()) {
-                    val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
-                    val workerResponse = MusicStreamResponse(
-                        videoId = videoId,
-                        title = hintTitle.ifBlank { workerStreamJson.optString("title", "").ifBlank { "Unknown Track" } },
-                        artist = cleanRawArtistHint(hintArtist).ifBlank { workerStreamJson.optString("artist", "") },
-                        durationSeconds = workerDuration,
-                        thumbnail = workerStreamJson.optString("thumbnail", "")
-                            .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
-                        bestAudioUrl = verifiedWorker.first().url,
-                        source = StreamSourceType.YOUTUBE,
-                        isFullTrack = true,
-                        streams = verifiedWorker
-                    )
-                    streamCache.put(videoId, workerResponse)
-                    val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
-                    streamLogSink(
-                        Log.INFO,
-                        STREAM_LOG_TAG,
-                        "[AudioStreamFetch] videoId=$videoId cacheHit=false source=${workerResponse.source.name} streamCount=${workerResponse.streams.size} totalTimeMs=$elapsedMs"
-                    )
-                    return@coroutineScope workerResponse
-                } else {
-                    Log.w(
-                        STREAM_LOG_TAG,
-                        "Worker /api/stream URLs failed verification for videoId=$videoId; falling back to direct resolvers"
-                    )
-                }
-            }
-        }
-
-        val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
-        val ytDirectDeferred = async {
-            resolveDirectYouTubeStreams(videoId, preferAlternateOrder = bypassCache)
-        }
-        val songMetaDeferred = async {
-            try {
-                getSongDetails(videoId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-        val saavnHintDeferred = if (hintTitle.isNotBlank()) {
-            async {
-                resolveSaavnFullStreams(hintTitle, sanitizedHintArtist, null)
-            }
-        } else null
-
-        val ytDirect = ytDirectDeferred.await()
-        val songMeta = songMetaDeferred.await()
 
         val title = hintTitle.ifBlank { ytDirect.title ?: songMeta?.title ?: "Unknown Track" }
         val artist = sanitizedHintArtist.ifBlank {
@@ -3032,23 +3226,13 @@ class MusicApiClient(
                 ?: ""
         }
         val durationSeconds = ytDirect.durationSeconds ?: songMeta?.durationSeconds
-        val thumbnail = songMeta?.thumbnail?.ifEmpty { null }
-            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-
-        val hintSaavnStreams = saavnHintDeferred?.await().orEmpty()
-        val saavnStreams = when {
-            hintSaavnStreams.isNotEmpty() -> hintSaavnStreams
-            ytDirect.streams.isEmpty() || bypassCache -> resolveSaavnFullStreams(title, artist, durationSeconds)
-            else -> emptyList()
-        }
+        val thumbnail = songMeta?.thumbnail?.ifEmpty { null } ?: defaultThumbnail
 
         val allStreams = mutableListOf<MusicAudioStreamOption>()
-        if (saavnStreams.isNotEmpty()) {
-            allStreams.addAll(saavnStreams)
-        }
-        allStreams.addAll(ytDirect.streams)
-
-        if (allStreams.isEmpty() && title != "Unknown Track") {
+        if (title != "Unknown Track") {
+            val saavnDeferred = if (hintTitle.isBlank() || title != hintTitle) {
+                async { resolveSaavnFullStreams(title, artist, durationSeconds) }
+            } else null
             val altDef = async {
                 resolveAlternateYouTubeTrackStreams(
                     originalVideoId = videoId,
@@ -3060,10 +3244,11 @@ class MusicApiClient(
             val audiusDef = async {
                 resolveAudiusFallbackStreams(title, artist, durationSeconds)
             }
-            val altStreams = altDef.await()
-            val audiusStreams = audiusDef.await()
-            allStreams.addAll(altStreams)
-            allStreams.addAll(audiusStreams)
+            if (saavnDeferred != null) {
+                allStreams.addAll(saavnDeferred.await())
+            }
+            allStreams.addAll(altDef.await())
+            allStreams.addAll(audiusDef.await())
         }
 
         val sortedStreams = allStreams
