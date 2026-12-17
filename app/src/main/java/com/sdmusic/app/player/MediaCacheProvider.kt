@@ -1,0 +1,176 @@
+package com.sdmusic.app.player
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * Provides a shared process-wide Media3 [SimpleCache] and [CacheDataSource.Factory]
+ * so streamed audio segments are cached locally on disk for instant replay, scrubbing,
+ * and background track pre-loading, alongside extended media HTTP timeouts.
+ */
+@OptIn(UnstableApi::class)
+object MediaCacheProvider {
+
+    private const val TAG = "SdMusicMediaCache"
+    private const val CACHE_DIR_NAME = "sd_media_cache"
+    internal const val MAX_CACHE_BYTES: Long = 256L * 1024L * 1024L
+    internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 30L
+    internal const val MEDIA_READ_TIMEOUT_SECONDS = 30L
+    internal const val MEDIA_WRITE_TIMEOUT_SECONDS = 30L
+
+    internal const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val lock = Any()
+
+    @Volatile
+    private var simpleCache: SimpleCache? = null
+
+    @Volatile
+    private var databaseProvider: StandaloneDatabaseProvider? = null
+
+    fun getCache(context: Context): SimpleCache {
+        simpleCache?.let { return it }
+        synchronized(lock) {
+            simpleCache?.let { return it }
+            val appContext = context.applicationContext
+            val cacheDir = File(appContext.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+            val dbProvider = databaseProvider ?: StandaloneDatabaseProvider(appContext).also {
+                databaseProvider = it
+            }
+            val evictor = LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES)
+            return SimpleCache(cacheDir, evictor, dbProvider).also {
+                simpleCache = it
+            }
+        }
+    }
+
+    fun buildStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
+        return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(MEDIA_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host.lowercase()
+                val reqBuilder = req.newBuilder()
+                    .header("Accept", "*/*")
+                val ua = if (host.endsWith("googlevideo.com")) {
+                    when (req.url.queryParameter("c")?.uppercase()) {
+                        "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+                        "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+                        "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                        "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
+                        "MWEB" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }
+                        "WEB_REMIX" -> {
+                            reqBuilder.header("Origin", "https://music.youtube.com")
+                            reqBuilder.header("Referer", "https://music.youtube.com/")
+                            DEFAULT_USER_AGENT
+                        }
+                        "WEB" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            DEFAULT_USER_AGENT
+                        }
+                        "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
+                            reqBuilder.header("Origin", "https://www.youtube.com")
+                            reqBuilder.header("Referer", "https://www.youtube.com/")
+                            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+                        }
+                        else -> DEFAULT_USER_AGENT
+                    }
+                } else {
+                    DEFAULT_USER_AGENT
+                }
+                val response = chain.proceed(
+                    reqBuilder
+                        .header("User-Agent", ua)
+                        .build()
+                )
+                if (response.code == 403 || response.code == 410) {
+                    Log.w("SdMusicStream", "ExoPlayer HTTP ${response.code} host=$host")
+                }
+                response
+            }
+            .build()
+    }
+
+    fun createCacheDataSourceFactory(
+        context: Context,
+        upstreamHttpFactory: DataSource.Factory
+    ): CacheDataSource.Factory {
+        val cache = getCache(context)
+        val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, upstreamHttpFactory)
+        val writeSinkFactory = CacheDataSink.Factory()
+            .setCache(cache)
+            .setFragmentSize(CacheDataSink.DEFAULT_FRAGMENT_SIZE)
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setCacheWriteDataSinkFactory(writeSinkFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    fun prebufferStream(
+        context: Context,
+        streamHttpClient: OkHttpClient,
+        streamUrl: String,
+        bytesToPreload: Long
+    ): Boolean {
+        if (streamUrl.isBlank() || bytesToPreload <= 0L) return false
+        val cache = getCache(context)
+        val dataSpec = DataSpec.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setPosition(0L)
+            .setLength(bytesToPreload)
+            .build()
+        val cacheKey = dataSpec.key ?: streamUrl
+        if (cache.getCachedBytes(cacheKey, 0L, bytesToPreload) >= bytesToPreload) {
+            return true
+        }
+        val httpFactory = OkHttpDataSource.Factory(streamHttpClient)
+            .setUserAgent(DEFAULT_USER_AGENT)
+        val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        return runCatching {
+            CacheWriter(cacheDataSource, dataSpec, null, null).cache()
+            true
+        }.onFailure { err ->
+            Log.d(TAG, "Stream pre-buffer skipped: ${err.message}")
+        }.getOrDefault(false)
+    }
+
+    fun getCachedBytes(context: Context, streamUrl: String, length: Long = Long.MAX_VALUE): Long {
+        if (streamUrl.isBlank()) return 0L
+        val cache = getCache(context)
+        return cache.getCachedBytes(streamUrl, 0L, length)
+    }
+
+    internal fun releaseForTest() {
+        synchronized(lock) {
+            runCatching { simpleCache?.release() }
+            simpleCache = null
+            databaseProvider = null
+        }
+    }
+}

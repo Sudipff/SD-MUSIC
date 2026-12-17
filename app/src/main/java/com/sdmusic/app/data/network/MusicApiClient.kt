@@ -15,10 +15,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -27,6 +29,7 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -41,13 +44,16 @@ import kotlin.math.min
  */
 class MusicApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(API_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(API_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .followRedirects(true)
         .build(),
     private val apiBaseUrl: String = BuildConfig.MUSIC_API_BASE_URL.trimEnd('/'),
-    val diskCacheStore: DiscoveryDiskCacheStore? = null
+    val diskCacheStore: DiscoveryDiskCacheStore? = null,
+    private val streamLogSink: (level: Int, tag: String, message: String) -> Unit = { level, tag, message ->
+        Log.println(level, tag, message)
+    }
 ) {
     companion object {
         private const val YTM_BASE = "https://music.youtube.com/youtubei/v1"
@@ -77,7 +83,30 @@ class MusicApiClient(
             RegexOption.IGNORE_CASE
         )
 
-        private const val STREAM_LOG_TAG = "SdMusicStream"
+        internal const val API_CONNECT_TIMEOUT_SECONDS = 30L
+        internal const val API_READ_TIMEOUT_SECONDS = 30L
+        internal const val API_WRITE_TIMEOUT_SECONDS = 30L
+        internal const val STREAM_LOG_TAG = "SdMusicStream"
+
+        internal fun classifyAudioStreamApiKind(request: Request): String? {
+            val url = request.url
+            val host = url.host.lowercase(Locale.US)
+            val path = url.encodedPath.lowercase(Locale.US)
+            return when {
+                path.endsWith("/youtubei/v1/player") -> "innertube-player"
+                path.endsWith("/api/stream") -> "worker-stream"
+                path.endsWith("/api/proxy") -> "worker-proxy-probe"
+                host.contains("jiosaavn.com") -> when (url.queryParameter("__call")) {
+                    "song.generateAuthToken" -> "saavn-auth-token"
+                    "search.getResults" -> "saavn-search"
+                    else -> null
+                }
+                host.contains("audius.co") && path.contains("/tracks/search") -> "audius-search"
+                host.contains("audius.co") && path.endsWith("/stream") -> "audius-stream"
+                request.header("Range")?.startsWith("bytes=0-") == true -> "stream-probe"
+                else -> null
+            }
+        }
 
         private val ALLOWED_MEDIA_HOST_SUFFIXES = listOf(
             ".googlevideo.com",
@@ -344,8 +373,64 @@ class MusicApiClient(
     private val metadataCache = TtlLruCache<String, MusicTrackMetadataResponse>(160, 10 * 60_000L)
     private val streamCache = TtlLruCache<String, MusicStreamResponse>(64, 15 * 60_000L)
 
+    internal class AudioStreamTimingInterceptor(
+        private val logSink: (level: Int, tag: String, message: String) -> Unit
+    ) : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            val streamKind = classifyAudioStreamApiKind(request)
+                ?: return chain.proceed(request)
+
+            val startNs = System.nanoTime()
+            val method = request.method
+            val host = request.url.host.lowercase(Locale.US)
+            val path = request.url.encodedPath
+            return try {
+                val response = chain.proceed(request)
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                val formattedMs = String.format(Locale.US, "%.1f", elapsedMs)
+                val level = if (response.isSuccessful) Log.INFO else Log.WARN
+                logSink(
+                    level,
+                    STREAM_LOG_TAG,
+                    "[AudioStreamTiming] kind=$streamKind method=$method host=$host path=$path status=${response.code} responseTimeMs=$formattedMs"
+                )
+                response
+            } catch (err: Throwable) {
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                val formattedMs = String.format(Locale.US, "%.1f", elapsedMs)
+                logSink(
+                    Log.WARN,
+                    STREAM_LOG_TAG,
+                    "[AudioStreamTiming] kind=$streamKind method=$method host=$host path=$path status=ERROR error=${err::class.java.simpleName} responseTimeMs=$formattedMs"
+                )
+                throw err
+            }
+        }
+    }
+
+    private val streamTimingInterceptor = AudioStreamTimingInterceptor(streamLogSink)
+
+    private val meteredHttpClient: OkHttpClient = httpClient.newBuilder().apply {
+        val existing = interceptors().toList()
+        if (existing.none { it is AudioStreamTimingInterceptor }) {
+            interceptors().clear()
+            addInterceptor(streamTimingInterceptor)
+            existing.forEach { addInterceptor(it) }
+        }
+    }.build()
+
+    internal val configuredConnectTimeoutMillis: Int
+        get() = meteredHttpClient.connectTimeoutMillis
+
+    internal val configuredReadTimeoutMillis: Int
+        get() = meteredHttpClient.readTimeoutMillis
+
+    internal val configuredWriteTimeoutMillis: Int
+        get() = meteredHttpClient.writeTimeoutMillis
+
     private val probeHttpClient: OkHttpClient by lazy {
-        httpClient.newBuilder()
+        meteredHttpClient.newBuilder()
             .cache(null)
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
             .readTimeout(2800, TimeUnit.MILLISECONDS)
@@ -470,7 +555,7 @@ class MusicApiClient(
             }
         }
         try {
-            httpClient.newCall(builder.build()).execute().use { response ->
+            meteredHttpClient.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
@@ -518,7 +603,7 @@ class MusicApiClient(
             builder.header(k, v)
         }
         try {
-            httpClient.newCall(builder.build()).execute().use { response ->
+            meteredHttpClient.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
@@ -2810,8 +2895,17 @@ class MusicApiClient(
         if (!isValidVideoId(videoId)) {
             throw AppException.UnavailableContentException("Invalid track identifier.")
         }
+        val resolveStartNs = System.nanoTime()
         if (!bypassCache) {
-            streamCache.get(videoId)?.let { return@coroutineScope it }
+            streamCache.get(videoId)?.let { cached ->
+                val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
+                streamLogSink(
+                    Log.INFO,
+                    STREAM_LOG_TAG,
+                    "[AudioStreamFetch] videoId=$videoId cacheHit=true source=${cached.source.name} streamCount=${cached.streams.size} totalTimeMs=$elapsedMs"
+                )
+                return@coroutineScope cached
+            }
         }
 
         val workerStreamJson = if (!bypassCache) {
@@ -2893,6 +2987,12 @@ class MusicApiClient(
                         streams = verifiedWorker
                     )
                     streamCache.put(videoId, workerResponse)
+                    val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
+                    streamLogSink(
+                        Log.INFO,
+                        STREAM_LOG_TAG,
+                        "[AudioStreamFetch] videoId=$videoId cacheHit=false source=${workerResponse.source.name} streamCount=${workerResponse.streams.size} totalTimeMs=$elapsedMs"
+                    )
                     return@coroutineScope workerResponse
                 } else {
                     Log.w(
@@ -2996,6 +3096,12 @@ class MusicApiClient(
         if (sortedStreams.isNotEmpty()) {
             streamCache.put(videoId, response)
         }
+        val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
+        streamLogSink(
+            if (sortedStreams.isNotEmpty()) Log.INFO else Log.WARN,
+            STREAM_LOG_TAG,
+            "[AudioStreamFetch] videoId=$videoId cacheHit=false source=${response.source.name} streamCount=${sortedStreams.size} totalTimeMs=$elapsedMs"
+        )
         response
     }
 

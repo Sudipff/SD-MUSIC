@@ -55,6 +55,9 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     val musicRepository: MusicRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val apiHttpClient = sharedHttpClient.newBuilder()
+            .connectTimeout(MusicApiClient.API_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(MusicApiClient.API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(MusicApiClient.API_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
             .build()
         MusicRepository(

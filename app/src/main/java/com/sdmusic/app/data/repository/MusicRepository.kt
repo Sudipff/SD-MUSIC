@@ -5,6 +5,7 @@ import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.personalization.UserTasteProfile
+import com.sdmusic.app.player.MediaCacheProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,13 +18,20 @@ import kotlinx.coroutines.withContext
 
 class MusicRepository(
     private val api: MusicApiClient = MusicApiClient(),
-    @Suppress("UNUSED_PARAMETER") appContext: android.content.Context? = null,
-    @Suppress("UNUSED_PARAMETER") streamHttpClient: okhttp3.OkHttpClient? = null
+    appContext: android.content.Context? = null,
+    streamHttpClient: okhttp3.OkHttpClient? = null
 ) {
     companion object {
         const val DEFAULT_PRELOAD_LOOKAHEAD = 3
         const val PRELOAD_BYTES_PER_TRACK = 512L * 1024L
         private const val PRELOAD_DEBOUNCE_MS = 350L
+    }
+
+    private val cacheContext: android.content.Context? = appContext?.applicationContext
+    private val prebufferClient: okhttp3.OkHttpClient? = if (appContext != null) {
+        MediaCacheProvider.buildStreamOkHttpClient(streamHttpClient)
+    } else {
+        null
     }
 
     private val diskCacheStore: DiscoveryDiskCacheStore?
@@ -254,7 +262,35 @@ class MusicRepository(
                 onTrackUnavailable?.invoke(candidate, null, streamRes)
                 continue
             }
+
+            prebufferStreamResponse(streamRes, preloadBytesPerTrack)
         }
+    }
+
+    suspend fun prebufferStreamResponse(
+        streamRes: MusicStreamResponse,
+        preloadBytesPerTrack: Long = PRELOAD_BYTES_PER_TRACK
+    ): Boolean = withContext(Dispatchers.IO) {
+        val ctx = cacheContext ?: return@withContext false
+        val client = prebufferClient ?: return@withContext false
+        if (preloadBytesPerTrack <= 0L) return@withContext false
+
+        val progressiveOption = streamRes.streams.firstOrNull { opt ->
+            val path = opt.url.substringBefore('#').substringBefore('?').lowercase()
+            val mime = opt.mimeType.lowercase()
+            !path.endsWith(".m3u8") &&
+                !path.endsWith(".mpd") &&
+                !path.endsWith(".ism") &&
+                !mime.contains("mpegurl") &&
+                !mime.contains("dash+xml")
+        } ?: return@withContext false
+
+        MediaCacheProvider.prebufferStream(
+            context = ctx,
+            streamHttpClient = client,
+            streamUrl = progressiveOption.url,
+            bytesToPreload = preloadBytesPerTrack
+        )
     }
 
     fun selectUpcomingTracks(

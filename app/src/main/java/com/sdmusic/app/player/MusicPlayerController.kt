@@ -1574,6 +1574,8 @@ class MusicPlayerController(
                                 onTrackFailed?.invoke(candidate, err, res.bestAudioUrl.ifBlank { null })
                             }
                         }
+                    } else {
+                        repository.prebufferStreamResponse(res)
                     }
                 } catch (e: CancellationException) {
                     throw e
