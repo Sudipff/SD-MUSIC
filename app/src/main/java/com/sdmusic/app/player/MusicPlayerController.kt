@@ -269,14 +269,18 @@ class MusicPlayerController(
             val activeTrack = _state.value.activeTrack
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
 
-            if (_state.value.isMediaTypeVideo) {
+            val streams = _state.value.streamData?.streams.orEmpty()
+            val hasUntriedAudioFallback = isOnline && streams.indices.any { idx ->
+                idx !in attemptedFallbackStreamIndices &&
+                    !streams[idx].mimeType.startsWith("video/", ignoreCase = true)
+            }
+            if (_state.value.isMediaTypeVideo && !hasUntriedAudioFallback) {
                 Log.w("SdMusicVideo", "Video playback/codec error encountered; gracefully falling back to artwork/audio", error)
                 _state.update { it.copy(videoPlaybackError = true, isBuffering = false, isPlaying = false) }
                 return
             }
             val httpCode = ErrorMapper.findHttpStatusCode(error)
             val currentStreamData = _state.value.streamData
-            val streams = currentStreamData?.streams.orEmpty()
             val failedOption = streams.getOrNull(_state.value.selectedStreamIdx)
 
             if (failedOption != null && (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error))) {
@@ -973,7 +977,7 @@ class MusicPlayerController(
                         )
                     )
                 } else {
-                    withTimeoutOrNull(22_000L) {
+                    withTimeoutOrNull(32_000L) {
                         resolveStreamWithRetry(
                             videoId = track.videoId,
                             title = track.title,
@@ -1540,7 +1544,7 @@ class MusicPlayerController(
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
-            delay(10_000L)
+            delay(18_000L)
             if (sessionId != playbackSessionCounter.get()) return@launch
             val st = _state.value
             if (st.activeTrack?.videoId != track.videoId) return@launch
@@ -2248,19 +2252,32 @@ class MusicPlayerController(
         internal fun resolveAdaptiveManifestMimeType(mimeType: String, url: String): String? {
             val cleanMime = mimeType.substringBefore(';').trim().lowercase()
             val cleanPath = url.substringBefore('#').substringBefore('?').trim().lowercase()
+            val proxiedTargetPath = runCatching {
+                Uri.parse(url).getQueryParameter("url")
+                    ?.substringBefore('#')
+                    ?.substringBefore('?')
+                    ?.trim()
+                    ?.lowercase()
+            }.getOrNull().orEmpty()
             return when {
                 cleanMime == "application/x-mpegurl" ||
                     cleanMime == "application/vnd.apple.mpegurl" ||
                     cleanMime == "audio/mpegurl" ||
                     cleanMime == "audio/x-mpegurl" ||
-                    cleanPath.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                    cleanPath.endsWith(".m3u8") ||
+                    proxiedTargetPath.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
                 cleanMime == "application/dash+xml" ||
-                    cleanPath.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+                    cleanPath.endsWith(".mpd") ||
+                    proxiedTargetPath.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
                 cleanMime == "application/vnd.ms-sstr+xml" ||
                     cleanPath.endsWith(".ism") ||
                     cleanPath.endsWith(".ism/manifest") ||
                     cleanPath.endsWith(".isml") ||
-                    cleanPath.endsWith(".isml/manifest") -> MimeTypes.APPLICATION_SS
+                    cleanPath.endsWith(".isml/manifest") ||
+                    proxiedTargetPath.endsWith(".ism") ||
+                    proxiedTargetPath.endsWith(".ism/manifest") ||
+                    proxiedTargetPath.endsWith(".isml") ||
+                    proxiedTargetPath.endsWith(".isml/manifest") -> MimeTypes.APPLICATION_SS
                 else -> null
             }
         }
