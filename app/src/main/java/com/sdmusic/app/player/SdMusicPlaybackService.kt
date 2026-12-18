@@ -131,6 +131,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
 
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)

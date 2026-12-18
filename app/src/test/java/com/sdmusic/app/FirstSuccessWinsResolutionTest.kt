@@ -317,4 +317,181 @@ class FirstSuccessWinsResolutionTest {
         assertEquals(1, failedCount.get())
         assertEquals(PlaybackErrorCode.UNAVAILABLE, controller.state.value.playbackError?.code)
     }
+
+    @Test
+    fun getAudioStreamsForVideo_fallsBackToTvEmbeddedClientAndPreservesSecondaryStreams() = runBlocking {
+        val tvStream1 = "https://rr3---tv.googlevideo.com/videoplayback?id=tv140&c=TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+        val tvStream2 = "https://rr3---tv.googlevideo.com/videoplayback?id=tv251&c=TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+        val tvStream3 = "https://rr3---tv.googlevideo.com/videoplayback?id=tv139&c=TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+        val tvStream4 = "https://rr3---tv.googlevideo.com/videoplayback?id=tv249&c=TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+        val capturedThirdPartyEmbedUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath.lowercase()
+            val clientName = req.header("X-YouTube-Client-Name").orEmpty()
+
+            when {
+                path.endsWith("/youtubei/v1/player") -> {
+                    when (clientName) {
+                        "28", "3", "5" -> jsonResponse(req, """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""")
+                        "85" -> {
+                            val bodyBuf = okio.Buffer()
+                            req.body?.writeTo(bodyBuf)
+                            val reqJson = runCatching { JSONObject(bodyBuf.readUtf8()) }.getOrNull()
+                            capturedThirdPartyEmbedUrl.set(
+                                reqJson?.optJSONObject("context")
+                                    ?.optJSONObject("thirdParty")
+                                    ?.optString("embedUrl")
+                            )
+                            val body = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put(
+                                    "videoDetails",
+                                    JSONObject().apply {
+                                        put("title", "Embed Fallback Track")
+                                        put("author", "Embed Artist")
+                                        put("lengthSeconds", "210")
+                                    }
+                                )
+                                put(
+                                    "streamingData",
+                                    JSONObject().put(
+                                        "adaptiveFormats",
+                                        JSONArray()
+                                            .put(JSONObject().apply {
+                                                put("itag", 140)
+                                                put("url", tvStream1)
+                                                put("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"")
+                                                put("bitrate", 128_000)
+                                            })
+                                            .put(JSONObject().apply {
+                                                put("itag", 251)
+                                                put("url", tvStream2)
+                                                put("mimeType", "audio/webm; codecs=\"opus\"")
+                                                put("bitrate", 160_000)
+                                            })
+                                            .put(JSONObject().apply {
+                                                put("itag", 139)
+                                                put("url", tvStream3)
+                                                put("mimeType", "audio/mp4; codecs=\"mp4a.40.5\"")
+                                                put("bitrate", 48_000)
+                                            })
+                                            .put(JSONObject().apply {
+                                                put("itag", 249)
+                                                put("url", tvStream4)
+                                                put("mimeType", "audio/webm; codecs=\"opus\"")
+                                                put("bitrate", 55_000)
+                                            })
+                                    )
+                                )
+                            }.toString()
+                            jsonResponse(req, body)
+                        }
+                        else -> jsonResponse(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                    }
+                }
+                req.header("Range")?.startsWith("bytes=0-") == true -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02, 0x03).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "tvFallback01",
+            hintTitle = "Embed Fallback Track",
+            hintArtist = "Embed Artist"
+        )
+
+        assertEquals("https://www.youtube.com/", capturedThirdPartyEmbedUrl.get())
+        assertEquals(StreamSourceType.YOUTUBE, result.source)
+        assertEquals(4, result.streams.size)
+        assertTrue(result.streams.any { it.url == tvStream3 })
+        assertTrue(result.streams.any { it.url == tvStream4 })
+    }
+
+    @Test
+    fun getAudioStreamsForVideo_wrongArtistSaavnDoesNotHijackValidYouTubeStream() = runBlocking {
+        val ytUrl = "https://rr4---sn.googlevideo.com/videoplayback?id=realYt01&c=ANDROID"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host.lowercase()
+            val path = req.url.encodedPath.lowercase()
+            val clientName = req.header("X-YouTube-Client-Name").orEmpty()
+
+            when {
+                host.contains("jiosaavn.com") && req.url.queryParameter("__call") == "search.getResults" -> {
+                    val body = JSONObject().put(
+                        "results",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("title", "Race Song")
+                                put("subtitle", "Completely Wrong Singer")
+                                put(
+                                    "more_info",
+                                    JSONObject().apply {
+                                        put("encrypted_media_url", "ENC_WRONG_ARTIST")
+                                        put("duration", "200")
+                                    }
+                                )
+                            }
+                        )
+                    ).toString()
+                    jsonResponse(req, body)
+                }
+                host.contains("jiosaavn.com") && req.url.queryParameter("__call") == "song.generateAuthToken" -> {
+                    val body = JSONObject().put(
+                        "auth_url",
+                        "https://aac.saavncdn.com/wrong/artist_320.mp4?Expires=999999"
+                    ).toString()
+                    jsonResponse(req, body)
+                }
+                path.endsWith("/youtubei/v1/player") -> {
+                    if (clientName == "3") {
+                        Thread.sleep(150)
+                        jsonResponse(req, buildPlayerJson(ytUrl, title = "Race Song"))
+                    } else {
+                        jsonResponse(req, """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""")
+                    }
+                }
+                req.header("Range")?.startsWith("bytes=0-") == true -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "ytRealTrack1",
+            hintTitle = "Race Song",
+            hintArtist = "Actual Original Artist"
+        )
+
+        assertEquals(StreamSourceType.YOUTUBE, result.source)
+        assertEquals(ytUrl, result.bestAudioUrl)
+    }
 }

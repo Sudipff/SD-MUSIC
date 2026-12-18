@@ -515,7 +515,7 @@ class MusicApiClient(
                 headers["Origin"] = "https://music.youtube.com"
                 headers["Referer"] = "https://music.youtube.com/"
             }
-            "WEB" -> {
+            "WEB", "WEB_EMBEDDED_PLAYER" -> {
                 headers["Origin"] = "https://www.youtube.com"
                 headers["Referer"] = "https://www.youtube.com/"
             }
@@ -559,13 +559,16 @@ class MusicApiClient(
 
     private suspend fun probeStreamStatus(
         rawUrl: String,
-        allowWorkerHost: Boolean = false
+        allowWorkerHost: Boolean = false,
+        sendRange: Boolean = true
     ): StreamProbeResult {
         val isSafe = if (allowWorkerHost) isSafeWorkerMediaUrl(rawUrl) else isSafeMediaUrl(rawUrl)
         if (!isSafe) return StreamProbeResult.BLOCKED
         val reqBuilder = Request.Builder()
             .url(rawUrl)
-            .header("Range", "bytes=0-1023")
+            .apply {
+                if (sendRange) header("Range", "bytes=0-1023")
+            }
             .get()
         for ((k, v) in resolveStreamHeaders(rawUrl)) {
             reqBuilder.header(k, v)
@@ -782,7 +785,8 @@ class MusicApiClient(
         clientOverride: JSONObject? = null,
         extraHeaders: Map<String, String> = emptyMap(),
         sendBrowserHeaders: Boolean = true,
-        baseUrl: String = YT_BASE
+        baseUrl: String = YT_BASE,
+        thirdPartyEmbedUrl: String? = null
     ): JSONObject {
         val client = clientOverride ?: JSONObject().apply {
             put("clientName", "WEB")
@@ -790,8 +794,13 @@ class MusicApiClient(
             put("hl", "en")
             put("gl", "US")
         }
+        val contextObj = JSONObject().put("client", client).apply {
+            if (!thirdPartyEmbedUrl.isNullOrBlank()) {
+                put("thirdParty", JSONObject().put("embedUrl", thirdPartyEmbedUrl))
+            }
+        }
         val payload = JSONObject(body.toString()).apply {
-            put("context", JSONObject().put("client", client))
+            put("context", contextObj)
         }
         val headers = mutableMapOf(
             "User-Agent" to (extraHeaders["User-Agent"] ?: USER_AGENT),
@@ -2231,13 +2240,15 @@ class MusicApiClient(
         val clientObj: JSONObject,
         val headers: Map<String, String>,
         val sendBrowserHeaders: Boolean,
-        val baseUrl: String = YT_BASE
+        val baseUrl: String = YT_BASE,
+        val thirdPartyEmbedUrl: String? = null
     )
 
     private fun extractStreamsFromPlayerJson(data: JSONObject): List<MusicAudioStreamOption> {
         val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
         val adaptive = jsonArrayToObjectList(streamingData.optJSONArray("adaptiveFormats"))
-        // Strictly select audio-only adaptive streams (adaptive video/* tracks contain no audio)
+        // Strictly select audio-only adaptive streams (adaptive video/* tracks contain no audio).
+        // Prefer standard/high-quality audio/mp4 (AAC) first for universal hardware decoding & fast seeking.
         val audioFormats = adaptive
             .filter { f ->
                 val url = f.optString("url", "")
@@ -2245,12 +2256,13 @@ class MusicApiClient(
                 url.isNotEmpty() && mime.startsWith("audio/") && isSafeMediaUrl(url)
             }
             .sortedWith(
-                compareByDescending<JSONObject> { it.optInt("bitrate", 0) }
+                compareByDescending<JSONObject> { it.optInt("bitrate", 0) >= 96_000 }
                     .thenByDescending { it.optString("mimeType", "").startsWith("audio/mp4", ignoreCase = true) }
+                    .thenByDescending { it.optInt("bitrate", 0) }
             )
 
         if (audioFormats.isNotEmpty()) {
-            return audioFormats.take(6).map { f ->
+            return audioFormats.take(8).map { f ->
                 val bps = f.optInt("bitrate", 128000).takeIf { it > 0 } ?: 128000
                 val mime = f.optString("mimeType", "audio/mp4").substringBefore(";").ifEmpty { "audio/mp4" }
                 MusicAudioStreamOption(
@@ -2451,12 +2463,51 @@ class MusicApiClient(
                 sendBrowserHeaders = true
             )
 
+            val androidMusicClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "ANDROID_MUSIC")
+                    put("clientVersion", "7.29.52")
+                    put("androidSdkVersion", 30)
+                    put("osName", "Android")
+                    put("osVersion", "11")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put("User-Agent", "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip")
+                    put("X-YouTube-Client-Name", "21")
+                    put("X-YouTube-Client-Version", "7.29.52")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = false,
+                baseUrl = YTM_BASE
+            )
+
+            val tvEmbeddedClient = InnertubeClientConfig(
+                clientObj = JSONObject().apply {
+                    put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
+                    put("clientVersion", "2.0")
+                    put("hl", "en")
+                    put("gl", "US")
+                    if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                },
+                headers = buildMap {
+                    put("User-Agent", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version")
+                    put("X-YouTube-Client-Name", "85")
+                    put("X-YouTube-Client-Version", "2.0")
+                    if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                },
+                sendBrowserHeaders = true,
+                thirdPartyEmbedUrl = "https://www.youtube.com/"
+            )
+
             val primary = if (preferAlternateOrder) {
                 listOf(androidClient, iosClient, vrClient)
             } else {
                 listOf(vrClient, androidClient, iosClient)
             }
-            val secondary = listOf(cleanVrFallback, mwebClient)
+            val secondary = listOf(tvEmbeddedClient, androidMusicClient, cleanVrFallback, mwebClient)
             return primary to secondary
         }
 
@@ -2472,7 +2523,8 @@ class MusicApiClient(
                     clientOverride = cfg.clientObj,
                     extraHeaders = cfg.headers,
                     sendBrowserHeaders = cfg.sendBrowserHeaders,
-                    baseUrl = cfg.baseUrl
+                    baseUrl = cfg.baseUrl,
+                    thirdPartyEmbedUrl = cfg.thirdPartyEmbedUrl
                 )
                 val playability = data.optJSONObject("playabilityStatus")
                 val status = playability?.optString("status").orEmpty()
@@ -2517,23 +2569,34 @@ class MusicApiClient(
                         fallbackMetaRef.compareAndSet(null, res)
                     }
                     if (res.streams.isNotEmpty()) {
-                        // Verify top candidate URLs in parallel and discard HTTP 403/410/404 links
-                        val probed = res.streams
-                            .take(2)
-                            .map { opt -> async { opt to probeStreamStatus(opt.url) } }
+                        // Verify top candidate URLs in parallel, discard HTTP 403/410/404 links,
+                        // and preserve remaining unprobed formats/codecs as player fallbacks.
+                        val head = res.streams.take(2)
+                        val tail = res.streams.drop(2)
+                        val probed = head
+                            .map { opt ->
+                                async {
+                                    opt to probeStreamStatus(
+                                        rawUrl = opt.url,
+                                        sendRange = !isAdaptiveManifestOption(opt)
+                                    )
+                                }
+                            }
                             .awaitAll()
                         val verified = probed
                             .filter { it.second == StreamProbeResult.REACHABLE }
                             .map { it.first }
                         if (verified.isNotEmpty()) {
-                            resultChannel.trySend(res.copy(streams = verified))
+                            val combined = (verified + tail).distinctBy { it.url }
+                            resultChannel.trySend(res.copy(streams = combined))
                             return@launch
                         }
                         val nonBlocked = probed
                             .filter { it.second != StreamProbeResult.BLOCKED }
                             .map { it.first }
                         if (nonBlocked.isNotEmpty()) {
-                            transientFallbackRef.compareAndSet(null, res.copy(streams = nonBlocked))
+                            val combinedFallback = (nonBlocked + tail).distinctBy { it.url }
+                            transientFallbackRef.compareAndSet(null, res.copy(streams = combinedFallback))
                         }
                     }
                     resultChannel.trySend(null)
@@ -2558,17 +2621,22 @@ class MusicApiClient(
         }
 
         val resolvedResult = try {
-            withTimeoutOrNull(7_500L) {
-                val (primaryClients, _) = buildClientBatches(initialVisitorData)
-                evaluateBatchFirstWins(primaryClients)?.let { return@withTimeoutOrNull it }
+            val (primaryClients, _) = buildClientBatches(initialVisitorData)
+            val primaryWin = withTimeoutOrNull(4_500L) {
+                evaluateBatchFirstWins(primaryClients)
+            }
+            if (primaryWin != null) {
+                primaryWin
+            } else {
                 val refreshedVisitor = if (initialVisitorData.isEmpty() && visitorRefreshDeferred != null) {
                     withTimeoutOrNull(800L) { visitorRefreshDeferred.await() }.orEmpty()
                 } else {
                     initialVisitorData
                 }
                 val (_, secondaryClients) = buildClientBatches(refreshedVisitor)
-                evaluateBatchFirstWins(secondaryClients)?.let { return@withTimeoutOrNull it }
-                transientFallbackRef.get()
+                withTimeoutOrNull(4_500L) {
+                    evaluateBatchFirstWins(secondaryClients)
+                } ?: transientFallbackRef.get()
             }
         } finally {
             visitorRefreshDeferred?.cancel()
@@ -2713,7 +2781,8 @@ class MusicApiClient(
     private suspend fun resolveSaavnFullStreams(
         title: String,
         artist: String,
-        targetDurationSec: Int?
+        targetDurationSec: Int?,
+        requireArtistMatchWhenProvided: Boolean = false
     ): List<MusicAudioStreamOption> = coroutineScope {
         val (cleanTitle, cleanArtist, queries) = extractCleanTitleAndArtist(title, artist)
         if (queries.isEmpty()) return@coroutineScope emptyList()
@@ -2816,7 +2885,7 @@ class MusicApiClient(
 
             val matched = when {
                 bestArtistMatchedItem != null && bestArtistMatchedScore >= 45 -> bestArtistMatchedItem
-                bestTitleOnlyItem != null && bestTitleOnlyScore >= 52 -> bestTitleOnlyItem
+                !requireArtistMatchWhenProvided && bestTitleOnlyItem != null && bestTitleOnlyScore >= 52 -> bestTitleOnlyItem
                 else -> return@coroutineScope emptyList()
             }
 
@@ -3091,6 +3160,8 @@ class MusicApiClient(
             .distinctBy { it.url }
             .sortedWith(
                 compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }
+                    .thenByDescending { it.bitrate >= 96_000 }
+                    .thenByDescending { it.mimeType.startsWith("audio/mp4", ignoreCase = true) }
                     .thenByDescending { it.bitrate }
             )
         // Probe progressive non-proxy URLs to rewrite HTTP 403/410 links through /api/proxy;
@@ -3157,7 +3228,8 @@ class MusicApiClient(
         videoId: String,
         hintTitle: String = "",
         hintArtist: String = "",
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        hintDurationSec: Int? = null
     ): MusicStreamResponse = coroutineScope {
         if (!isValidVideoId(videoId)) {
             throw AppException.UnavailableContentException("Invalid track identifier.")
@@ -3210,6 +3282,8 @@ class MusicApiClient(
                     .distinctBy { it.url }
                     .sortedWith(
                         compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }
+                            .thenByDescending { it.bitrate >= 96_000 }
+                            .thenByDescending { it.mimeType.startsWith("audio/mp4", ignoreCase = true) }
                             .thenByDescending { it.bitrate }
                     )
                 val resolvedTitle = hintTitle.ifBlank { ytDirect.title ?: "Unknown Track" }
@@ -3220,7 +3294,7 @@ class MusicApiClient(
                     videoId = videoId,
                     title = resolvedTitle,
                     artist = resolvedArtist,
-                    durationSeconds = ytDirect.durationSeconds,
+                    durationSeconds = ytDirect.durationSeconds ?: hintDurationSec,
                     thumbnail = defaultThumbnail,
                     bestAudioUrl = sortedYt.first().url,
                     source = sortedYt.first().source,
@@ -3236,7 +3310,12 @@ class MusicApiClient(
         if (hintTitle.isNotBlank()) {
             racerJobs += launch {
                 val saavnStreams = try {
-                    resolveSaavnFullStreams(hintTitle, sanitizedHintArtist, null)
+                    resolveSaavnFullStreams(
+                        title = hintTitle,
+                        artist = sanitizedHintArtist,
+                        targetDurationSec = hintDurationSec,
+                        requireArtistMatchWhenProvided = true
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -3248,7 +3327,7 @@ class MusicApiClient(
                         videoId = videoId,
                         title = hintTitle,
                         artist = sanitizedHintArtist,
-                        durationSeconds = null,
+                        durationSeconds = hintDurationSec,
                         thumbnail = defaultThumbnail,
                         bestAudioUrl = sortedSaavn.first().url,
                         source = sortedSaavn.first().source,
@@ -3391,34 +3470,55 @@ class MusicApiClient(
             return@withContext TrackUrlVerificationResult.INVALID
         }
         try {
-            val streamResponse = getAudioStreamsForVideo(
-                videoId = videoId,
-                hintTitle = hintTitle,
-                hintArtist = hintArtist,
-                bypassCache = false
-            )
-            val candidateUrls = buildList {
-                if (streamResponse.bestAudioUrl.isNotBlank()) add(streamResponse.bestAudioUrl)
-                streamResponse.streams.forEach { if (it.url.isNotBlank()) add(it.url) }
-            }.distinct()
-            if (candidateUrls.isEmpty()) {
-                return@withContext TrackUrlVerificationResult.INVALID
-            }
+            suspend fun checkResponse(streamResponse: MusicStreamResponse): TrackUrlVerificationResult {
+                val candidateUrls = buildList {
+                    if (streamResponse.bestAudioUrl.isNotBlank()) add(streamResponse.bestAudioUrl)
+                    streamResponse.streams.forEach { if (it.url.isNotBlank()) add(it.url) }
+                }.distinct()
+                if (candidateUrls.isEmpty()) {
+                    return TrackUrlVerificationResult.INVALID
+                }
 
-            var sawTransientFailure = false
-            for (url in candidateUrls.take(3)) {
-                if (!isSafeMediaUrl(url)) continue
-                when (probeStreamStatus(url)) {
-                    StreamProbeResult.REACHABLE -> return@withContext TrackUrlVerificationResult.VALID
-                    StreamProbeResult.BLOCKED -> Unit
-                    StreamProbeResult.FAILED -> sawTransientFailure = true
+                var sawTransientFailure = false
+                for (url in candidateUrls.take(3)) {
+                    val isDirectSafe = isSafeMediaUrl(url)
+                    val isWorkerSafe = !isDirectSafe && isSafeWorkerMediaUrl(url)
+                    if (!isDirectSafe && !isWorkerSafe) continue
+                    val isManifest = url.lowercase().let { it.contains(".m3u8") || it.contains(".mpd") || it.contains(".ism") }
+                    when (probeStreamStatus(url, allowWorkerHost = isWorkerSafe, sendRange = !isManifest)) {
+                        StreamProbeResult.REACHABLE -> return TrackUrlVerificationResult.VALID
+                        StreamProbeResult.BLOCKED -> Unit
+                        StreamProbeResult.FAILED -> sawTransientFailure = true
+                    }
+                }
+                return if (sawTransientFailure) {
+                    TrackUrlVerificationResult.NETWORK_ERROR
+                } else {
+                    TrackUrlVerificationResult.INVALID
                 }
             }
-            if (sawTransientFailure) {
-                TrackUrlVerificationResult.NETWORK_ERROR
-            } else {
-                TrackUrlVerificationResult.INVALID
+
+            val firstResult = checkResponse(
+                getAudioStreamsForVideo(
+                    videoId = videoId,
+                    hintTitle = hintTitle,
+                    hintArtist = hintArtist,
+                    bypassCache = false
+                )
+            )
+            if (firstResult != TrackUrlVerificationResult.INVALID) {
+                return@withContext firstResult
             }
+
+            // Re-resolve once bypassing streamCache so expired cached links don't falsely mark tracks unplayable
+            checkResponse(
+                getAudioStreamsForVideo(
+                    videoId = videoId,
+                    hintTitle = hintTitle,
+                    hintArtist = hintArtist,
+                    bypassCache = true
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: AppException.UnavailableContentException) {

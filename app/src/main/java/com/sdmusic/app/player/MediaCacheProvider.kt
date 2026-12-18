@@ -112,7 +112,7 @@ object MediaCacheProvider {
                             reqBuilder.header("Referer", "https://music.youtube.com/")
                             DEFAULT_USER_AGENT
                         }
-                        "WEB" -> {
+                        "WEB", "WEB_EMBEDDED_PLAYER" -> {
                             reqBuilder.header("Origin", "https://www.youtube.com")
                             reqBuilder.header("Referer", "https://www.youtube.com/")
                             DEFAULT_USER_AGENT

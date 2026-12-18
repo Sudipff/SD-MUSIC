@@ -572,6 +572,33 @@ class FailedTracksFilteringTest {
         assertEquals(TrackUrlVerificationResult.INVALID, api.verifyTrackPlayableUrl("badUrlTrack1"))
         assertEquals(TrackUrlVerificationResult.INVALID, api.verifyTrackPlayableUrl("blockedUrl01"))
         assertEquals(TrackUrlVerificationResult.NETWORK_ERROR, api.verifyTrackPlayableUrl("netErrTrack1"))
+
+        val workerProxyApi = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("/api/stream") -> textResponse(
+                        req,
+                        200,
+                        """
+                        {
+                          "title": "Worker Proxied Song",
+                          "artist": "Worker Artist",
+                          "duration": 180,
+                          "streams": [
+                            {"url": "/api/proxy?url=https%3A%2F%2Fcdn-mirror.audiocdn.example%2Fgood.m4a", "mimeType": "audio/mp4", "bitrate": 128000}
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    url.contains("/api/proxy") -> textResponse(req, 200, "audio-bytes")
+                    else -> textResponse(req, 200, "{}")
+                }
+            }.build(),
+            apiBaseUrl = "https://worker.sdmusic.example"
+        )
+        assertEquals(TrackUrlVerificationResult.VALID, workerProxyApi.verifyTrackPlayableUrl("workProxy001"))
     }
 
     @Test
@@ -681,6 +708,103 @@ class FailedTracksFilteringTest {
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
             )
             assertTrue(controller.shouldHideTrackForPlaybackError(forbiddenError, isOnline = true))
+
+            val http503Cause = HttpDataSource.InvalidResponseCodeException(
+                503,
+                "Service Unavailable",
+                null,
+                emptyMap(),
+                dataSpec,
+                ByteArray(0)
+            )
+            val transient503Error = PlaybackException(
+                "HTTP 503",
+                http503Cause,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+            assertFalse(controller.shouldHideTrackForPlaybackError(transient503Error, isOnline = true))
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun playerController_backgroundNeighborPrefetchErrorNeverAutoHidesQueuedTrack() = runBlocking {
+        val context = setupAndroidTestContext(isOnline = true)
+        val prefetchRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val reqLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val bodyJson = runCatching { JSONObject(requestBodyString(req)) }.getOrNull()
+            val playerVideoId = bodyJson?.optString("videoId", "").orEmpty()
+            reqLog.add("${url.substringAfter("//").take(45)}:$playerVideoId")
+
+            when {
+                url.contains("googlevideo.com/good1") -> Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(206)
+                    .message("Partial Content")
+                    .body(byteArrayOf(0x01, 0x02, 0x03).toResponseBody("audio/mp4".toMediaType()))
+                    .build()
+                url.contains("youtubei/v1/player") && playerVideoId == "goodQueue001" -> {
+                    textResponse(
+                        req,
+                        200,
+                        """
+                        {
+                          "playabilityStatus": {"status": "OK"},
+                          "videoDetails": {"title": "Good Queue Song", "author": "Artist", "lengthSeconds": "180"},
+                          "streamingData": {
+                            "adaptiveFormats": [
+                              {"itag": 140, "url": "https://rr2---test.googlevideo.com/good1.m4a", "mimeType": "audio/mp4", "bitrate": 128000}
+                            ]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                }
+                url.contains("youtubei/v1/player") && playerVideoId == "nextPrefetch" -> {
+                    prefetchRequested.set(true)
+                    textResponse(req, 500, """{"error":{"code":500,"message":"Temporary upstream error"}}""")
+                }
+                else -> textResponse(req, 200, "{}")
+            }
+        }
+
+        val httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val api = MusicApiClient(httpClient = httpClient, apiBaseUrl = "")
+        val repository = MusicRepository(api = api, appContext = context, streamHttpClient = httpClient)
+        val libraryRepo = UserLibraryRepository(context, httpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, httpClient, repository, libraryRepo)
+        val controller = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+        val failedIds = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.onTrackFailed = { track, _, _ -> failedIds.add(track.videoId) }
+
+        try {
+            val queue = listOf(
+                QueueTrack("goodQueue001", "Good Queue Song", "Artist", durationSeconds = 180),
+                QueueTrack("nextPrefetch", "Next Queued Song", "Artist", durationSeconds = 200)
+            )
+            controller.loadAndPlayTrack(queue[0], nextQueue = queue)
+
+            waitUntil(
+                label = "active track stream resolved and neighbor prefetch attempted",
+                timeoutMs = 6_000L,
+                debugInfo = {
+                    "streamData=${controller.state.value.streamData != null}, err=${controller.state.value.playbackError}, prefetch=${prefetchRequested.get()}, reqs=${reqLog.takeLast(12)}"
+                }
+            ) {
+                controller.state.value.streamData != null && prefetchRequested.get()
+            }
+            delay(250L)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            assertTrue(prefetchRequested.get())
+            assertFalse("nextPrefetch" in failedIds)
+            assertTrue(controller.state.value.queue.any { it.videoId == "nextPrefetch" })
         } finally {
             controller.release()
         }

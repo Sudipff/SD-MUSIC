@@ -172,9 +172,10 @@ class MusicRepository(
         videoId: String,
         hintTitle: String = "",
         hintArtist: String = "",
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        hintDurationSec: Int? = null
     ): MusicStreamResponse = withContext(Dispatchers.IO) {
-        api.getAudioStreamsForVideo(videoId, hintTitle, hintArtist, bypassCache)
+        api.getAudioStreamsForVideo(videoId, hintTitle, hintArtist, bypassCache, hintDurationSec)
     }
 
     suspend fun verifyTrackUrl(
