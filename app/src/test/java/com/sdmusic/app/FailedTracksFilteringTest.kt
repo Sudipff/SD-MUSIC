@@ -43,6 +43,9 @@ import com.sdmusic.app.ui.screens.LibraryScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import java.io.IOException
 import java.net.UnknownHostException
 import kotlinx.coroutines.delay
@@ -634,6 +637,53 @@ class FailedTracksFilteringTest {
         assertTrue(viewModel.uiState.value.searchResults.any { it.videoId == "bgValid00001" })
         assertTrue(viewModel.uiState.value.searchResults.any { it.videoId == "bgNetErr0001" })
         assertFalse(viewModel.uiState.value.searchResults.any { it.videoId == "bgInvalid001" })
+    }
+
+    @Test
+    fun playerController_http416SeekRangeErrorNeverAutoHidesTrackWhileInitial403Does() {
+        val context = setupAndroidTestContext(isOnline = true)
+        val mockHttpClient = OkHttpClient.Builder().build()
+        val api = MusicApiClient(httpClient = mockHttpClient, apiBaseUrl = "")
+        val repository = MusicRepository(api)
+        val libraryRepo = UserLibraryRepository(context, mockHttpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, mockHttpClient, repository, libraryRepo)
+        val controller = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+
+        try {
+            val dataSpec = DataSpec.Builder().setUri("https://rr1.googlevideo.com/audio.m4a").build()
+            val http416Cause = HttpDataSource.InvalidResponseCodeException(
+                416,
+                "Range Not Satisfiable",
+                null,
+                emptyMap(),
+                dataSpec,
+                ByteArray(0)
+            )
+            val seek416Error = PlaybackException(
+                "HTTP 416",
+                http416Cause,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+            assertFalse(controller.shouldHideTrackForPlaybackError(seek416Error, isOnline = true))
+
+            val http403Cause = HttpDataSource.InvalidResponseCodeException(
+                403,
+                "Forbidden",
+                null,
+                emptyMap(),
+                dataSpec,
+                ByteArray(0)
+            )
+            val forbiddenError = PlaybackException(
+                "HTTP 403",
+                http403Cause,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+            assertTrue(controller.shouldHideTrackForPlaybackError(forbiddenError, isOnline = true))
+        } finally {
+            controller.release()
+        }
     }
 
     private fun setupAndroidTestContext(isOnline: Boolean): Context {

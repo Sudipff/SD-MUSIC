@@ -27,7 +27,15 @@ class MainActivity : ComponentActivity() {
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Media playback works regardless; notification shows if granted */ }
+    ) { granted ->
+        if (granted) {
+            val st = musicViewModel.playerState.value
+            val track = st.activeTrack
+            if (track != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
+                SdMusicPlaybackService.ensureNotificationIfPlaying(this, track.title, track.artist)
+            }
+        }
+    }
 
     private val musicViewModel: MusicViewModel by viewModels {
         val app = application as SdMusicApplication
@@ -67,6 +75,11 @@ class MainActivity : ComponentActivity() {
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         musicViewModel.playerController.syncDeviceVolume(force = true)
         musicViewModel.syncPlaybackFromMedia3()
+        val st = musicViewModel.playerState.value
+        val activeTrack = st.activeTrack
+        if (activeTrack != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
+            SdMusicPlaybackService.ensureNotificationIfPlaying(this, activeTrack.title, activeTrack.artist)
+        }
         if (musicViewModel.updateState.value.status is AppUpdateStatus.ReadyToRestart) {
             musicViewModel.showPendingUpdatePrompt()
         }

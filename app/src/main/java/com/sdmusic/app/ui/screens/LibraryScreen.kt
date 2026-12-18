@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,12 +72,12 @@ fun LibraryScreen(
 ) {
     val isDark = isSdDarkTheme()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
 
-    var selectedFilter by remember { mutableStateOf(LibraryFilter.ALL) }
-    var openPlaylistId by remember { mutableStateOf<String?>(null) }
+    var selectedFilterName by rememberSaveable { mutableStateOf(LibraryFilter.ALL.name) }
+    val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.ALL
+    var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
 
@@ -106,42 +107,48 @@ fun LibraryScreen(
         openPlaylistId = null
     }
 
-    if (openedPlaylist != null) {
-        UserPlaylistDetailView(
-            playlist = openedPlaylist,
-            activeVideoId = activeVideoId,
-            bottomClearance = bottomClearance,
-            onBack = { openPlaylistId = null },
-            onPlayTracks = onPlayTracks,
-            onRename = { renamingPlaylist = openedPlaylist },
-            onDelete = {
-                openPlaylistId = null
-                onDeletePlaylist(openedPlaylist.id)
-            },
-            onRemoveTrack = { vid -> onRemoveFromPlaylist(openedPlaylist.id, vid) },
-            onOpenTrackMenu = onOpenTrackMenu
-        )
-    } else {
-        val density = LocalDensity.current
-        val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        var headerHeightPx by remember { mutableIntStateOf(0) }
-        val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-        val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+    ) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val bottomClearance = navBottom + if (hasActiveTrack) {
+            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
+        } else {
+            94.dp
+        }
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(bgColor)
-        ) {
-            val responsive = remember(maxWidth, maxHeight) {
-                calculateResponsiveSpec(maxWidth, maxHeight)
-            }
+        if (openedPlaylist != null) {
+            UserPlaylistDetailView(
+                playlist = openedPlaylist,
+                activeVideoId = activeVideoId,
+                bottomClearance = bottomClearance,
+                onBack = { openPlaylistId = null },
+                onPlayTracks = onPlayTracks,
+                onRename = { renamingPlaylist = openedPlaylist },
+                onDelete = {
+                    openPlaylistId = null
+                    onDeletePlaylist(openedPlaylist.id)
+                },
+                onRemoveTrack = { vid -> onRemoveFromPlaylist(openedPlaylist.id, vid) },
+                onOpenTrackMenu = onOpenTrackMenu
+            )
+        } else {
+            val density = LocalDensity.current
+            val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            var headerHeightPx by remember { mutableIntStateOf(0) }
+            val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
+            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 12.dp else 16.dp
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .backdropBlurSource(headerBlurState, bgColor),
                 contentAlignment = Alignment.TopCenter
             ) {
@@ -171,7 +178,7 @@ fun LibraryScreen(
                                         if (selected) Color(0xFF8FD3FE)
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
-                                    .clickable { selectedFilter = filter }
+                                    .clickable { selectedFilterName = filter.name }
                                     .padding(horizontal = if (responsive.isNarrow) 13.dp else 16.dp, vertical = 8.dp)
                                     .testTag("library_filter_${filter.name.lowercase()}")
                             ) {
@@ -529,6 +536,7 @@ fun LibraryScreen(
                 Row(
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                         .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxWidth()
                         .padding(horizontal = hPad, vertical = 9.dp),
@@ -620,6 +628,7 @@ private fun UserPlaylistDetailView(
         LazyColumn(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(detailBlurState, detailBg),
@@ -637,7 +646,7 @@ private fun UserPlaylistDetailView(
                 ArtworkImage(
                     url = playlist.tracks.firstOrNull()?.thumbnail,
                     contentDescription = playlist.name,
-                    modifier = Modifier.size(164.dp),
+                    modifier = Modifier.size(if (responsive.isLandscape && responsive.isShortScreen) 116.dp else 164.dp),
                     shape = ArtworkShape.LARGE,
                     decodeSizePx = 440
                 )
@@ -712,6 +721,7 @@ private fun UserPlaylistDetailView(
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = responsive.screenPadding, vertical = 6.dp),

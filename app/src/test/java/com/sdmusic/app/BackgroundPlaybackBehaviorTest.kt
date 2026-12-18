@@ -14,6 +14,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.firestore.UserPreferencesDoc
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -230,6 +231,45 @@ class BackgroundPlaybackBehaviorTest {
         assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
     }
 
+    @Test
+    fun startForegroundPlayback_whenMediaItemLoaded_delegatesToMediaNotificationWithoutPlainOverwrite() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true)
+        val service = createTestService(delegate)
+
+        // 1. Cold start (mediaItemCount == 0): posts cold-start foreground placeholder without forcing MediaNotification
+        service.onStartCommand(
+            Intent(context, TestablePlaybackService::class.java).apply {
+                action = SdMusicPlaybackService.ACTION_START_FOREGROUND_PLAYBACK
+            },
+            0,
+            1
+        )
+        assertEquals(0, service.updateNotificationCalls)
+        val coldFg = Shadows.shadowOf(service).lastForegroundNotification
+        assertTrue(coldFg != null)
+        assertEquals(
+            "Playing in background",
+            coldFg.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
+
+        // 2. Track skip when MediaItem is already loaded (mediaItemCount > 0):
+        // must delegate directly to onUpdateNotification(session, true) and NOT overwrite with plain fallback
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        assertEquals(1, player.mediaItemCount)
+
+        service.onStartCommand(
+            Intent(context, TestablePlaybackService::class.java).apply {
+                action = SdMusicPlaybackService.ACTION_START_FOREGROUND_PLAYBACK
+            },
+            0,
+            2
+        )
+
+        assertEquals(1, service.updateNotificationCalls)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -241,7 +281,14 @@ class BackgroundPlaybackBehaviorTest {
 
     class TestablePlaybackService : SdMusicPlaybackService() {
         var testDelegate: PlaybackActionDelegate? = null
+        var updateNotificationCalls = 0
+        var lastStartInForegroundRequired: Boolean? = null
         override fun playbackDelegate(): PlaybackActionDelegate? = testDelegate
+        override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+            updateNotificationCalls += 1
+            lastStartInForegroundRequired = startInForegroundRequired
+            super.onUpdateNotification(session, startInForegroundRequired)
+        }
     }
 
     private class RecordingPlaybackDelegate(

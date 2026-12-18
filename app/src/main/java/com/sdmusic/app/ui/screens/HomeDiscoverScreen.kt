@@ -111,7 +111,6 @@ fun HomeDiscoverScreen(
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val feedBottomPad = navBottomPad + if (hasActiveTrack) 166.dp else 98.dp
     val headerBackdropBlurState = rememberBackdropBlurState()
     val screenBackgroundColor = MaterialTheme.colorScheme.background
     val listState = rememberLazyListState(
@@ -192,7 +191,15 @@ fun HomeDiscoverScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
-        val sectionGap = if (responsive.isNarrow) 14.dp else 18.dp
+        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 14.dp else 18.dp
+        val feedBottomPad = navBottomPad + if (hasActiveTrack) {
+            if (responsive.isLandscapeCompactPhone) 94.dp else 166.dp
+        } else {
+            98.dp
+        }
+        val artistCircleSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistCircleSize else 92.dp
+        val artistColWidth = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistColumnWidth else 96.dp
+        val shelfCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 144.dp
 
         PullToRefreshBox(
             isRefreshing = uiState.isPullRefreshing,
@@ -209,6 +216,7 @@ fun HomeDiscoverScreen(
             },
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .backdropBlurSource(
                     state = headerBackdropBlurState,
                     backgroundColor = screenBackgroundColor
@@ -451,7 +459,7 @@ fun HomeDiscoverScreen(
                                 ) { _, artist ->
                                     Column(
                                         modifier = Modifier
-                                            .width(96.dp)
+                                            .width(artistColWidth)
                                             .clickable {
                                                 artist.browseId?.let { onOpenArtist(it, artist.title) }
                                             },
@@ -461,7 +469,7 @@ fun HomeDiscoverScreen(
                                         ArtworkImage(
                                             url = artist.thumbnail,
                                             contentDescription = artist.title,
-                                            modifier = Modifier.size(92.dp),
+                                            modifier = Modifier.size(artistCircleSize),
                                             shape = ArtworkShape.CIRCLE,
                                             decodeSizePx = 240
                                         )
@@ -511,7 +519,7 @@ fun HomeDiscoverScreen(
                             ) { _, item ->
                                 SquareHomeCard(
                                     item = item,
-                                    cardSize = 144.dp,
+                                    cardSize = shelfCardSize,
                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
                                     onClick = { onItemClick(item, shelf.items) },
                                     onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -579,7 +587,7 @@ fun HomeDiscoverScreen(
                                 ) { _, item ->
                                     SquareHomeCard(
                                         item = item,
-                                        cardSize = 144.dp,
+                                        cardSize = shelfCardSize,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
                                         onClick = { onItemClick(item, batchItems) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -794,6 +802,7 @@ fun HomeDiscoverScreen(
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = hPad, vertical = 9.dp)

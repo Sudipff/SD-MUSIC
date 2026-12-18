@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,14 +146,13 @@ fun SettingsScreen(
     val colors = remember(isDark) { settingsColors(isDark) }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = navBottom + if (hasMiniPlayer) 156.dp else 94.dp
 
     val currentUser = authState.user
     val isSignedIn = currentUser != null
     val displayName = currentUser?.displayName ?: "Not signed in"
     val appVersion = BuildConfig.VERSION_NAME.ifBlank { "2.5.0" }
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val q = searchQuery.trim().lowercase()
 
     fun matches(vararg keywords: String): Boolean {
@@ -250,6 +250,11 @@ fun SettingsScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val bottomClearance = navBottom + if (hasMiniPlayer) {
+            if (responsive.isLandscapeCompactPhone) 94.dp else 156.dp
+        } else {
+            94.dp
+        }
         val outerHPad = responsive.screenPadding
         val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
         val rowHPad = if (responsive.isNarrow) 12.dp else 14.dp
@@ -277,6 +282,7 @@ fun SettingsScreen(
         ) {
             LazyColumn(
                 modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = 720.dp)
                     .fillMaxSize()
                     .testTag("settings_lazy_list"),
@@ -945,6 +951,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = 720.dp)
                     .fillMaxWidth()
                     .padding(horizontal = outerHPad, vertical = 4.dp),

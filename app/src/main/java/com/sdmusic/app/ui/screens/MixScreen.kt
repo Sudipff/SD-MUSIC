@@ -62,7 +62,6 @@ fun MixScreen(
 ) {
     val isDark = isSdDarkTheme()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
 
@@ -99,11 +98,18 @@ fun MixScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
-        val sectionGap = if (responsive.isNarrow) 16.dp else 20.dp
+        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 16.dp else 20.dp
+        val bottomClearance = navBottom + if (hasActiveTrack) {
+            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
+        } else {
+            94.dp
+        }
+        val seedCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 148.dp
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .backdropBlurSource(headerBlurState, bgColor),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -228,7 +234,7 @@ fun MixScreen(
                             itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
                                 Column(
                                     modifier = Modifier
-                                        .width(148.dp)
+                                        .width(seedCardSize)
                                         .clickable { onStartRadio(track) },
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -236,7 +242,7 @@ fun MixScreen(
                                         ArtworkImage(
                                             url = track.thumbnail,
                                             contentDescription = track.title,
-                                            modifier = Modifier.size(148.dp),
+                                            modifier = Modifier.size(seedCardSize),
                                             shape = ArtworkShape.ROUNDED,
                                             decodeSizePx = 360
                                         )
@@ -378,6 +384,7 @@ fun MixScreen(
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = hPad, vertical = 9.dp),

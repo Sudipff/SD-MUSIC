@@ -83,6 +83,7 @@ import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicScreen
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
@@ -280,7 +281,11 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         modifier = Modifier.fillMaxSize(),
         color = appBackgroundColor
     ) {
-        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val isLandscapeCompact = responsive.isLandscapeCompactPhone
             val backTranslationPx = with(density) { 32.dp.toPx() }
             val backCornerPx = with(density) { 24.dp.toPx() }
 
@@ -375,6 +380,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 hasActiveTrack = hasActiveTrack,
                 showBottomChrome = showBottomChrome,
                 isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
+                isLandscapeCompact = isLandscapeCompact,
                 appBackdropBlurState = appBackdropBlurState,
                 triggerRestartApp = triggerRestartApp,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -907,6 +913,7 @@ private fun BottomOverlayHost(
     hasActiveTrack: Boolean,
     showBottomChrome: Boolean,
     isBottomNavHiddenByScroll: Boolean,
+    isLandscapeCompact: Boolean,
     appBackdropBlurState: BackdropBlurState,
     triggerRestartApp: () -> Unit,
     modifier: Modifier = Modifier
@@ -930,8 +937,9 @@ private fun BottomOverlayHost(
 
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
     val restingBottomAlignOffsetPx = with(density) { 7.dp.toPx() }
+    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll && showBottomNav && !(isLandscapeCompact && showMiniPlayer)
     val navHideProgress by animateFloatAsState(
-        targetValue = if (isBottomNavHiddenByScroll && showBottomNav) 1f else 0f,
+        targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.86f,
             stiffness = 380f
@@ -940,6 +948,8 @@ private fun BottomOverlayHost(
     )
     val navReservedBottomDp = with(density) { navBarHeightPx.toDp() }
     val dockedEndPaddingDp = (76.dp * navHideProgress.coerceAtLeast(0f))
+    val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
+    val showUpdateBanner = pendingRestart != null && !updateState.showRestartDialog && !hideForKeyboard
 
     Box(
         modifier = modifier
@@ -951,89 +961,150 @@ private fun BottomOverlayHost(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Bottom Layer: Liquid Bottom Nav Bar (only 3-tab pill hides on scroll; Search circle stays in place)
-        AnimatedVisibility(
-            visible = showBottomNav,
-            enter = slideInVertically(
-                animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
-            ) { it / 2 } +
-                fadeIn(tween(durationMillis = 220, delayMillis = 40, easing = SdMotion.StandardEasing)),
-            exit = slideOutVertically(
-                animationSpec = tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate)
-            ) { it / 2 } +
-                fadeOut(tween(durationMillis = 160, easing = SdMotion.EmphasizedAccelerate)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            LiquidBottomNavBar(
-                activeTab = activeBottomTab,
-                onSelectHome = viewModel::openHomeTab,
-                onSelectMix = viewModel::openMixTab,
-                onSelectLibrary = viewModel::openLibraryTab,
-                onSelectSearch = viewModel::openSearchScreen,
-                backdropBlurState = appBackdropBlurState,
-                navPillHideProgress = navHideProgress,
-                modifier = Modifier.onSizeChanged {
-                    if (it.height > 0) navBarHeightPx = it.height.toFloat()
-                }
-            )
-        }
-
-        // Upper Layer: Banners + MiniPlayer (glides & narrows smoothly into the 3-tab pill slot beside Search)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (showBottomNav) navReservedBottomDp else 0.dp)
-                .graphicsLayer {
-                    if (showBottomNav && navHideProgress > 0.001f) {
-                        translationY = navHideProgress * (navBarHeightPx - restingBottomAlignOffsetPx).coerceAtLeast(0f)
-                    }
-                }
-                .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
-            AnimatedVisibility(
-                visible = pendingRestart != null && !updateState.showRestartDialog && !hideForKeyboard,
-                enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                    fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
-                exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
-                    fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+        if (isLandscapeCompact && showMiniPlayer && showBottomNav) {
+            // Compact landscape phone dock: place MiniPlayer and LiquidBottomNavBar side-by-side in one row
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (pendingRestart != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        UpdateRestartBanner(
-                            versionName = pendingRestart.manifest.versionName,
-                            onRestartApp = triggerRestartApp,
-                            modifier = Modifier.widthIn(max = 720.dp)
-                        )
+                AnimatedVisibility(
+                    visible = showUpdateBanner,
+                    enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
+                    exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+                ) {
+                    if (pendingRestart != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UpdateRestartBanner(
+                                versionName = pendingRestart.manifest.versionName,
+                                onRestartApp = triggerRestartApp,
+                                modifier = Modifier.widthIn(max = 720.dp)
+                            )
+                        }
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MiniPlayerOverlaySlot(
+                        viewModel = viewModel,
+                        appBackdropBlurState = appBackdropBlurState,
+                        dockedEndPadding = 0.dp,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                    LiquidBottomNavBar(
+                        activeTab = activeBottomTab,
+                        onSelectHome = viewModel::openHomeTab,
+                        onSelectMix = viewModel::openMixTab,
+                        onSelectLibrary = viewModel::openLibraryTab,
+                        onSelectSearch = viewModel::openSearchScreen,
+                        backdropBlurState = appBackdropBlurState,
+                        navPillHideProgress = 0f,
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .onSizeChanged {
+                                if (it.height > 0) navBarHeightPx = it.height.toFloat()
+                            }
+                    )
                 }
             }
-
+        } else {
+            // Bottom Layer: Liquid Bottom Nav Bar (only 3-tab pill hides on scroll; Search circle stays in place)
             AnimatedVisibility(
-                visible = showMiniPlayer,
+                visible = showBottomNav,
                 enter = slideInVertically(
-                    animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate)
+                    animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
                 ) { it / 2 } +
-                    fadeIn(tween(durationMillis = 240, delayMillis = 60, easing = SdMotion.StandardEasing)) +
-                    scaleIn(tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.93f),
+                    fadeIn(tween(durationMillis = 220, delayMillis = 40, easing = SdMotion.StandardEasing)),
                 exit = slideOutVertically(
-                    animationSpec = tween(durationMillis = 230, easing = SdMotion.EmphasizedAccelerate)
+                    animationSpec = tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate)
                 ) { it / 2 } +
-                    fadeOut(tween(durationMillis = 170, easing = SdMotion.EmphasizedAccelerate)) +
-                    scaleOut(tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.94f)
+                    fadeOut(tween(durationMillis = 160, easing = SdMotion.EmphasizedAccelerate)),
+                modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                MiniPlayerOverlaySlot(
-                    viewModel = viewModel,
-                    appBackdropBlurState = appBackdropBlurState,
-                    dockedEndPadding = if (showBottomNav) dockedEndPaddingDp else 0.dp
+                LiquidBottomNavBar(
+                    activeTab = activeBottomTab,
+                    onSelectHome = viewModel::openHomeTab,
+                    onSelectMix = viewModel::openMixTab,
+                    onSelectLibrary = viewModel::openLibraryTab,
+                    onSelectSearch = viewModel::openSearchScreen,
+                    backdropBlurState = appBackdropBlurState,
+                    navPillHideProgress = navHideProgress,
+                    modifier = Modifier.onSizeChanged {
+                        if (it.height > 0) navBarHeightPx = it.height.toFloat()
+                    }
                 )
+            }
+
+            // Upper Layer: Banners + MiniPlayer (glides & narrows smoothly into the 3-tab pill slot beside Search)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showBottomNav) navReservedBottomDp else 0.dp)
+                    .graphicsLayer {
+                        if (showBottomNav && navHideProgress > 0.001f) {
+                            translationY = navHideProgress * (navBarHeightPx - restingBottomAlignOffsetPx).coerceAtLeast(0f)
+                        }
+                    }
+                    .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedVisibility(
+                    visible = showUpdateBanner,
+                    enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
+                    exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+                ) {
+                    if (pendingRestart != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UpdateRestartBanner(
+                                versionName = pendingRestart.manifest.versionName,
+                                onRestartApp = triggerRestartApp,
+                                modifier = Modifier.widthIn(max = 720.dp)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = slideInVertically(
+                        animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate)
+                    ) { it / 2 } +
+                        fadeIn(tween(durationMillis = 240, delayMillis = 60, easing = SdMotion.StandardEasing)) +
+                        scaleIn(tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.93f),
+                    exit = slideOutVertically(
+                        animationSpec = tween(durationMillis = 230, easing = SdMotion.EmphasizedAccelerate)
+                    ) { it / 2 } +
+                        fadeOut(tween(durationMillis = 170, easing = SdMotion.EmphasizedAccelerate)) +
+                        scaleOut(tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.94f)
+                ) {
+                    MiniPlayerOverlaySlot(
+                        viewModel = viewModel,
+                        appBackdropBlurState = appBackdropBlurState,
+                        dockedEndPadding = if (showBottomNav) dockedEndPaddingDp else 0.dp
+                    )
+                }
             }
         }
     }
@@ -1043,7 +1114,8 @@ private fun BottomOverlayHost(
 private fun MiniPlayerOverlaySlot(
     viewModel: MusicViewModel,
     appBackdropBlurState: BackdropBlurState,
-    dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp
+    dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    modifier: Modifier = Modifier
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val likedIdsFlow = remember(viewModel) {
@@ -1060,7 +1132,7 @@ private fun MiniPlayerOverlaySlot(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp),
         contentAlignment = Alignment.Center

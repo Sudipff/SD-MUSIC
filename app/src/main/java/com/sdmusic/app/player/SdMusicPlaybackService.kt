@@ -90,7 +90,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
         setListener(object : Listener {
             override fun onForegroundServiceStartNotAllowedException() {
-                // Gracefully avoid crashing if OS restricts background FGS launch
+                // Record that OS blocked background FGS launch so we can re-promote on resume
+                pendingForegroundRecovery = true
             }
         })
 
@@ -160,7 +161,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val forwardingPlayer = SdMusicForwardingPlayer(
             player = exoPlayer,
             delegateProvider = { (applicationContext as? SdMusicApplication)?.playerController },
-            onPlaybackResumed = { stoppedForTaskRemoval = false }
+            onPlaybackResumed = {
+                stoppedForTaskRemoval = false
+                pendingForegroundRecovery = false
+                triggerNotificationRefresh(forceForeground = true)
+            }
         )
 
         val sessionActivityIntent = PendingIntent.getActivity(
@@ -221,6 +226,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         stoppedForTaskRemoval = false
+        pendingForegroundRecovery = false
         if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
             intent.getStringExtra(EXTRA_LOADING_TITLE)?.takeIf { it.isNotBlank() }?.let { lastLoadingTitle = it }
             intent.getStringExtra(EXTRA_LOADING_ARTIST)?.let { lastLoadingArtist = it }
@@ -231,6 +237,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onRebind(intent: Intent?) {
         stoppedForTaskRemoval = false
+        pendingForegroundRecovery = false
         super.onRebind(intent)
     }
 
@@ -238,6 +245,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private fun ensureForegroundNotificationNow() {
         val session = mediaSession ?: return
         val player = session.player
+
+        // When a MediaItem is already loaded (e.g., skipping Next/Previous from lock screen),
+        // delegate directly to Media3's MediaStyle notification so we never overwrite it with
+        // a plain placeholder notification and cause lock-screen media controls to flicker.
+        if (player.mediaItemCount > 0) {
+            val updated = runCatching { onUpdateNotification(session, true) }.isSuccess
+            if (updated) return
+        }
+
         val title = lastLoadingTitle.ifBlank {
             player.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
                 ?: getString(R.string.app_name)
@@ -270,9 +286,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
         runCatching {
             ServiceCompat.startForeground(this, PLAYBACK_NOTIFICATION_ID, notification, fgsType)
-        }
-        if (player.mediaItemCount > 0 || playbackDelegate()?.isTransitioningTrack() == true) {
-            runCatching { onUpdateNotification(session, true) }
+        }.onFailure {
+            pendingForegroundRecovery = true
         }
     }
 
@@ -295,7 +310,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
      * track metadata, artwork, or playback state changes.
      */
     @OptIn(UnstableApi::class)
-    fun triggerNotificationRefresh() {
+    fun triggerNotificationRefresh(forceForeground: Boolean = false) {
         if (stoppedForTaskRemoval) return
         mainHandler.post {
             if (stoppedForTaskRemoval) return@post
@@ -306,7 +321,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 return@post
             }
             runCatching {
-                onUpdateNotification(session, player.playWhenReady || isTransitioning)
+                onUpdateNotification(session, forceForeground || player.playWhenReady || isTransitioning)
             }
         }
     }
@@ -525,11 +540,22 @@ open class SdMusicPlaybackService : MediaSessionService() {
         @Volatile
         private var activeService: SdMusicPlaybackService? = null
 
+        @Volatile
+        private var pendingForegroundRecovery: Boolean = false
+
         private val _activePlayerFlow = MutableStateFlow<Player?>(null)
         val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
 
         private val _audioSessionIdFlow = MutableStateFlow(0)
         val audioSessionIdFlow: StateFlow<Int> = _audioSessionIdFlow.asStateFlow()
+
+        private fun hasActivePlaybackNotification(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+            return runCatching {
+                nm.activeNotifications.any { it.id == PLAYBACK_NOTIFICATION_ID }
+            }.getOrDefault(false)
+        }
 
         fun startForegroundPlaybackIfPossible(
             context: Context,
@@ -545,7 +571,25 @@ open class SdMusicPlaybackService : MediaSessionService() {
             runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)
             }.onFailure {
+                pendingForegroundRecovery = true
                 runCatching { appCtx.startService(intent) }
+            }
+        }
+
+        fun ensureNotificationIfPlaying(
+            context: Context,
+            title: String = "",
+            artist: String = ""
+        ) {
+            val appCtx = context.applicationContext
+            val service = activeService
+            val notificationActive = hasActivePlaybackNotification(appCtx)
+            if (pendingForegroundRecovery || service == null || !notificationActive) {
+                pendingForegroundRecovery = false
+                startForegroundPlaybackIfPossible(appCtx, title, artist)
+                service?.triggerNotificationRefresh(forceForeground = true)
+            } else {
+                service.triggerNotificationRefresh(forceForeground = false)
             }
         }
 

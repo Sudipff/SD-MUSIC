@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -194,9 +195,12 @@ fun NowPlayingScreen(
     val displayTitle = playerState.songDetails?.title ?: track.title
     val displayArtist = playerState.songDetails?.artists?.displayNames(track.artist) ?: track.artist
 
-    var activeMode by remember { mutableStateOf(NowPlayingMode.PLAYER) }
-    var isFullscreenLyrics by remember { mutableStateOf(false) }
-    var showLyricsOffsetBar by remember { mutableStateOf(false) }
+    var activeModeName by rememberSaveable { mutableStateOf(NowPlayingMode.PLAYER.name) }
+    val activeMode = remember(activeModeName) {
+        NowPlayingMode.entries.firstOrNull { it.name == activeModeName } ?: NowPlayingMode.PLAYER
+    }
+    var isFullscreenLyrics by rememberSaveable { mutableStateOf(false) }
+    var showLyricsOffsetBar by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(activeMode) {
         if (activeMode != NowPlayingMode.LYRICS) {
@@ -405,6 +409,7 @@ fun NowPlayingScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
                 .navigationBarsPadding(),
             contentAlignment = Alignment.TopCenter
@@ -412,197 +417,172 @@ fun NowPlayingScreen(
             val responsive = remember(maxWidth, maxHeight) {
                 calculateResponsiveSpec(maxWidth, maxHeight)
             }
+            val isLandscapeSplit = responsive.isLandscape && responsive.isShortScreen
             val compactDeck = responsive.isShortScreen || responsive.isNarrow
-            val deckHPad = if (responsive.isNarrow) 14.dp else if (compactDeck) 18.dp else 22.dp
-            val deckGap = if (compactDeck) 8.dp else 12.dp
+            val deckHPad = when {
+                isLandscapeSplit -> 6.dp
+                responsive.isNarrow -> 14.dp
+                compactDeck -> 18.dp
+                else -> 22.dp
+            }
+            val deckGap = if (isLandscapeSplit) 6.dp else if (compactDeck) 8.dp else 12.dp
             val transportSideBtn = if (compactDeck) 48.dp else 56.dp
-            val transportSideIcon = if (compactDeck) 34.dp else 40.dp
-            val playBtnSize = if (compactDeck) 60.dp else 68.dp
-            val playIconSize = if (compactDeck) 46.dp else 54.dp
+            val transportSideIcon = if (isLandscapeSplit) 32.dp else if (compactDeck) 34.dp else 40.dp
+            val playBtnSize = if (isLandscapeSplit) 56.dp else if (compactDeck) 60.dp else 68.dp
+            val playIconSize = if (isLandscapeSplit) 42.dp else if (compactDeck) 46.dp else 54.dp
 
-        Column(
-            modifier = Modifier
-                .widthIn(max = 580.dp)
-                .fillMaxSize()
-        ) {
-            // Non-player modes pad below drag handle and show compact track header
-            if (activeMode != NowPlayingMode.PLAYER) {
-                Spacer(modifier = Modifier.height(if (compactDeck) 18.dp else 26.dp))
-                Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
-                    NowPlayingCompactHeader(
-                        artworkUrl = heroArtworkUrl,
-                        title = displayTitle,
-                        artist = displayArtist,
-                        isLiked = isLiked,
-                        onClickArtwork = { activeMode = NowPlayingMode.PLAYER },
-                        onAddToPlaylist = { onOpenAddToPlaylist(track) },
-                        onToggleLike = { onToggleLike(track) },
-                        onMoreClick = { onOpenTrackMenu(track) }
-                    )
+            val centerStageContent: @Composable (Modifier) -> Unit = { stageModifier ->
+                Box(modifier = stageModifier) {
+                    AnimatedContent(
+                        targetState = activeMode,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "now_playing_center_mode",
+                        modifier = Modifier.fillMaxSize()
+                    ) { mode ->
+                        when (mode) {
+                            NowPlayingMode.PLAYER -> {
+                                ApplePlayerCoverStage(
+                                    trackId = track.videoId,
+                                    transitionDirection = playerState.trackTransitionDirection,
+                                    artworkUrl = heroArtworkUrl,
+                                    title = displayTitle,
+                                    artist = displayArtist,
+                                    isLiked = isLiked,
+                                    beatScale = beatPulse,
+                                    isMediaTypeVideo = playerState.isMediaTypeVideo,
+                                    videoPlaybackError = playerState.videoPlaybackError,
+                                    onNext = onNext,
+                                    onPrevious = onPrevious,
+                                    onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onMoreClick = { onOpenTrackMenu(track) },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(swipeDownModifier)
+                                )
+                            }
+
+                            NowPlayingMode.LYRICS -> {
+                                AppleSyncedLyricsStage(
+                                    playerState = playerState,
+                                    progressStateFlow = progressStateFlow,
+                                    lyricsStyle = prefs.lyricsStyle,
+                                    isFullscreen = isFullscreenLyrics,
+                                    showOffsetBar = showLyricsOffsetBar,
+                                    onSeekToSec = onSeek,
+                                    onRetryLyrics = onRetryLyrics,
+                                    onToggleOffsetBar = { showLyricsOffsetBar = !showLyricsOffsetBar },
+                                    onAdjustOffsetMs = onAdjustLyricsOffset,
+                                    onResetOffset = onResetLyricsOffset,
+                                    onShareLyrics = shareLyrics,
+                                    onToggleFullscreen = { isFullscreenLyrics = !isFullscreenLyrics }
+                                )
+                            }
+
+                            NowPlayingMode.QUEUE -> {
+                                AppleUpNextQueueStage(
+                                    playerState = playerState,
+                                    displayTitle = displayTitle,
+                                    onOpenInfo = { activeModeName = NowPlayingMode.INFO.name },
+                                    onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                    onToggleShuffle = onToggleShuffle,
+                                    onCycleRepeat = onCycleRepeat,
+                                    onToggleEndlessQueue = onToggleEndlessQueue,
+                                    onPlayQueueIndex = onPlayQueueIndex,
+                                    onOpenTrackMenu = onOpenTrackMenu
+                                )
+                            }
+
+                            NowPlayingMode.ARTISTS -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (playerState.trackMetadata == null && !playerState.metadataLoading && playerState.metadataError != null) {
+                                        TextButton(onClick = onRetryMetadata) {
+                                            Text("Retry artist info", color = Color.White)
+                                        }
+                                    }
+                                    ArtistMetadataCard(
+                                        metadata = playerState.trackMetadata,
+                                        loading = playerState.metadataLoading,
+                                        activeVideoId = track.videoId,
+                                        excludedVideoIds = excludedVideoIds,
+                                        onPlayTrack = onPlayMetadataTrack,
+                                        onOpenArtist = onOpenArtist,
+                                        onOpenAlbum = onOpenAlbum,
+                                        glassStyle = true
+                                    )
+                                }
+                            }
+
+                            NowPlayingMode.INFO -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (playerState.trackMetadata == null && !playerState.metadataLoading && playerState.metadataError != null) {
+                                        TextButton(onClick = onRetryMetadata) {
+                                            Text("Retry track info", color = Color.White)
+                                        }
+                                    }
+                                    TrackMetadataCard(
+                                        metadata = playerState.trackMetadata,
+                                        loading = playerState.metadataLoading,
+                                        activeVideoId = track.videoId,
+                                        isPlaying = playerState.isPlaying,
+                                        excludedVideoIds = excludedVideoIds,
+                                        streamQualityLabel = "$activeBitrateKbps kbps · $sampleKhz kHz",
+                                        onPlayTrack = onPlayMetadataTrack,
+                                        onQueueTrack = onQueueMetadataTrack,
+                                        onOpenArtist = onOpenArtist,
+                                        onOpenAlbum = onOpenAlbum,
+                                        onOpenLyrics = { activeModeName = NowPlayingMode.LYRICS.name },
+                                        glassStyle = true
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // Playback error inline banner (if any)
-            if (playerState.playbackError != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            top = if (activeMode == NowPlayingMode.PLAYER) 28.dp else 4.dp,
-                            start = 20.dp,
-                            end = 20.dp,
-                            bottom = 4.dp
+            val errorBannerContent: @Composable (Modifier) -> Unit = { bannerModifier ->
+                if (playerState.playbackError != null) {
+                    Row(
+                        modifier = bannerModifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xCC7F1D1D))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = playerState.playbackError.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xCC7F1D1D))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = playerState.playbackError.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onRetry) {
-                        Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    IconButton(onClick = onDismissError) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            // CENTER CONTENT AREA (switches smoothly between Edge-to-Edge Player Cover, Lyrics, Queue, Artists, Info)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                AnimatedContent(
-                    targetState = activeMode,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                    label = "now_playing_center_mode",
-                    modifier = Modifier.fillMaxSize()
-                ) { mode ->
-                    when (mode) {
-                        NowPlayingMode.PLAYER -> {
-                            ApplePlayerCoverStage(
-                                trackId = track.videoId,
-                                transitionDirection = playerState.trackTransitionDirection,
-                                artworkUrl = heroArtworkUrl,
-                                title = displayTitle,
-                                artist = displayArtist,
-                                isLiked = isLiked,
-                                beatScale = beatPulse,
-                                isMediaTypeVideo = playerState.isMediaTypeVideo,
-                                videoPlaybackError = playerState.videoPlaybackError,
-                                onNext = onNext,
-                                onPrevious = onPrevious,
-                                onAddToPlaylist = { onOpenAddToPlaylist(track) },
-                                onToggleLike = { onToggleLike(track) },
-                                onMoreClick = { onOpenTrackMenu(track) },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(swipeDownModifier)
-                            )
+                        TextButton(onClick = onRetry) {
+                            Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
                         }
-
-                        NowPlayingMode.LYRICS -> {
-                            AppleSyncedLyricsStage(
-                                playerState = playerState,
-                                progressStateFlow = progressStateFlow,
-                                lyricsStyle = prefs.lyricsStyle,
-                                isFullscreen = isFullscreenLyrics,
-                                showOffsetBar = showLyricsOffsetBar,
-                                onSeekToSec = onSeek,
-                                onRetryLyrics = onRetryLyrics,
-                                onToggleOffsetBar = { showLyricsOffsetBar = !showLyricsOffsetBar },
-                                onAdjustOffsetMs = onAdjustLyricsOffset,
-                                onResetOffset = onResetLyricsOffset,
-                                onShareLyrics = shareLyrics,
-                                onToggleFullscreen = { isFullscreenLyrics = !isFullscreenLyrics }
-                            )
-                        }
-
-                        NowPlayingMode.QUEUE -> {
-                            AppleUpNextQueueStage(
-                                playerState = playerState,
-                                displayTitle = displayTitle,
-                                onOpenInfo = { activeMode = NowPlayingMode.INFO },
-                                onAddToPlaylist = { onOpenAddToPlaylist(track) },
-                                onToggleShuffle = onToggleShuffle,
-                                onCycleRepeat = onCycleRepeat,
-                                onToggleEndlessQueue = onToggleEndlessQueue,
-                                onPlayQueueIndex = onPlayQueueIndex,
-                                onOpenTrackMenu = onOpenTrackMenu
-                            )
-                        }
-
-                        NowPlayingMode.ARTISTS -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (playerState.trackMetadata == null && !playerState.metadataLoading && playerState.metadataError != null) {
-                                    TextButton(onClick = onRetryMetadata) {
-                                        Text("Retry artist info", color = Color.White)
-                                    }
-                                }
-                                ArtistMetadataCard(
-                                    metadata = playerState.trackMetadata,
-                                    loading = playerState.metadataLoading,
-                                    activeVideoId = track.videoId,
-                                    excludedVideoIds = excludedVideoIds,
-                                    onPlayTrack = onPlayMetadataTrack,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    glassStyle = true
-                                )
-                            }
-                        }
-
-                        NowPlayingMode.INFO -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (playerState.trackMetadata == null && !playerState.metadataLoading && playerState.metadataError != null) {
-                                    TextButton(onClick = onRetryMetadata) {
-                                        Text("Retry track info", color = Color.White)
-                                    }
-                                }
-                                TrackMetadataCard(
-                                    metadata = playerState.trackMetadata,
-                                    loading = playerState.metadataLoading,
-                                    activeVideoId = track.videoId,
-                                    isPlaying = playerState.isPlaying,
-                                    excludedVideoIds = excludedVideoIds,
-                                    streamQualityLabel = "$activeBitrateKbps kbps · $sampleKhz kHz",
-                                    onPlayTrack = onPlayMetadataTrack,
-                                    onQueueTrack = onQueueMetadataTrack,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    onOpenLyrics = { activeMode = NowPlayingMode.LYRICS },
-                                    glassStyle = true
-                                )
-                            }
+                        IconButton(onClick = onDismissError) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
 
-            // PERSISTENT BOTTOM PLAYER DECK (hidden only during Fullscreen Lyrics mode!)
-            AnimatedVisibility(visible = !isFullscreenLyrics) {
+            val playerDeckContent: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -611,7 +591,6 @@ fun NowPlayingScreen(
                         .padding(top = if (compactDeck) 2.dp else 6.dp, bottom = if (compactDeck) 4.dp else 8.dp),
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
-                    // 1. Thick capsule progress scrubber + 00:24 | 🎧 88 kbps · 48 kHz | -04:02
                     AppleProgressDeck(
                         trackId = track.videoId,
                         progressStateFlow = progressStateFlow,
@@ -619,10 +598,9 @@ fun NowPlayingScreen(
                         sampleKhz = sampleKhz,
                         isOffline = playerState.isPlayingOffline,
                         onSeek = onSeek,
-                        onClickQualityBadge = { activeMode = NowPlayingMode.INFO }
+                        onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
                     )
 
-                    // 2. Large crisp Transport Controls (⏪  ▶/⏸  ⏩)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -683,7 +661,6 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    // 3. Capsule Volume Bar
                     AppleVolumeSliderRow(
                         volume = if (playerState.isMuted) 0f else playerState.volume,
                         isMuted = playerState.isMuted,
@@ -692,15 +669,13 @@ fun NowPlayingScreen(
                         onToggleMute = onToggleMute
                     )
 
-                    // 4. Bottom Mode Switcher Bar (Lyrics | [🎧 | 👥 | 💬] | Queue — exact Screenshots 5 & 7!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
+                            .padding(top = if (isLandscapeSplit) 2.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Left: Lyrics toggle
                         val lyricsSelected = activeMode == NowPlayingMode.LYRICS
                         Box(
                             modifier = Modifier
@@ -711,7 +686,7 @@ fun NowPlayingScreen(
                                     else Color.Transparent
                                 )
                                 .clickable {
-                                    activeMode = if (lyricsSelected) NowPlayingMode.PLAYER else NowPlayingMode.LYRICS
+                                    activeModeName = if (lyricsSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.LYRICS.name
                                 }
                                 .testTag("np_mode_lyrics"),
                             contentAlignment = Alignment.Center
@@ -724,7 +699,6 @@ fun NowPlayingScreen(
                             )
                         }
 
-                        // Center 3-segment frosted glass pill (🎧 Player | 👥 Artists | 💬 Info)
                         Row(
                             modifier = Modifier
                                 .height(48.dp)
@@ -738,7 +712,7 @@ fun NowPlayingScreen(
                                 contentDescription = "Player",
                                 selected = activeMode == NowPlayingMode.PLAYER,
                                 tag = "np_mode_player",
-                                onClick = { activeMode = NowPlayingMode.PLAYER }
+                                onClick = { activeModeName = NowPlayingMode.PLAYER.name }
                             )
                             Box(
                                 modifier = Modifier
@@ -752,7 +726,7 @@ fun NowPlayingScreen(
                                 selected = activeMode == NowPlayingMode.ARTISTS,
                                 tag = "np_mode_artists",
                                 onClick = {
-                                    activeMode = if (activeMode == NowPlayingMode.ARTISTS) NowPlayingMode.PLAYER else NowPlayingMode.ARTISTS
+                                    activeModeName = if (activeMode == NowPlayingMode.ARTISTS) NowPlayingMode.PLAYER.name else NowPlayingMode.ARTISTS.name
                                 }
                             )
                             Box(
@@ -767,12 +741,11 @@ fun NowPlayingScreen(
                                 selected = activeMode == NowPlayingMode.INFO,
                                 tag = "np_mode_info",
                                 onClick = {
-                                    activeMode = if (activeMode == NowPlayingMode.INFO) NowPlayingMode.PLAYER else NowPlayingMode.INFO
+                                    activeModeName = if (activeMode == NowPlayingMode.INFO) NowPlayingMode.PLAYER.name else NowPlayingMode.INFO.name
                                 }
                             )
                         }
 
-                        // Right: Queue / Up Next toggle
                         val queueSelected = activeMode == NowPlayingMode.QUEUE
                         Box(
                             modifier = Modifier
@@ -783,7 +756,7 @@ fun NowPlayingScreen(
                                     else Color.Transparent
                                 )
                                 .clickable {
-                                    activeMode = if (queueSelected) NowPlayingMode.PLAYER else NowPlayingMode.QUEUE
+                                    activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
                                 }
                                 .testTag("np_mode_queue"),
                             contentAlignment = Alignment.Center
@@ -797,7 +770,6 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    // 5. Active output device label (e.g. "REDMI Turbo 5")
                     Text(
                         text = outputDeviceName,
                         style = MaterialTheme.typography.labelMedium,
@@ -811,7 +783,97 @@ fun NowPlayingScreen(
                     )
                 }
             }
-        }
+
+            if (isLandscapeSplit && !(isFullscreenLyrics && activeMode == NowPlayingMode.LYRICS)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 18.dp, bottom = 4.dp, start = 12.dp, end = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .fillMaxHeight()
+                    ) {
+                        if (activeMode != NowPlayingMode.PLAYER) {
+                            Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
+                                NowPlayingCompactHeader(
+                                    artworkUrl = heroArtworkUrl,
+                                    title = displayTitle,
+                                    artist = displayArtist,
+                                    isLiked = isLiked,
+                                    onClickArtwork = { activeModeName = NowPlayingMode.PLAYER.name },
+                                    onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onMoreClick = { onOpenTrackMenu(track) }
+                                )
+                            }
+                        }
+                        centerStageContent(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        errorBannerContent(Modifier.padding(bottom = 6.dp))
+                        playerDeckContent()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 580.dp)
+                        .fillMaxSize()
+                ) {
+                    // Non-player modes pad below drag handle and show compact track header
+                    if (activeMode != NowPlayingMode.PLAYER) {
+                        Spacer(modifier = Modifier.height(if (compactDeck) 18.dp else 26.dp))
+                        Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
+                            NowPlayingCompactHeader(
+                                artworkUrl = heroArtworkUrl,
+                                title = displayTitle,
+                                artist = displayArtist,
+                                isLiked = isLiked,
+                                onClickArtwork = { activeModeName = NowPlayingMode.PLAYER.name },
+                                onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                onToggleLike = { onToggleLike(track) },
+                                onMoreClick = { onOpenTrackMenu(track) }
+                            )
+                        }
+                    }
+
+                    errorBannerContent(
+                        Modifier.padding(
+                            top = if (activeMode == NowPlayingMode.PLAYER) 28.dp else 4.dp,
+                            start = 20.dp,
+                            end = 20.dp,
+                            bottom = 4.dp
+                        )
+                    )
+
+                    centerStageContent(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+
+                    // PERSISTENT BOTTOM PLAYER DECK (hidden only during Fullscreen Lyrics mode!)
+                    AnimatedVisibility(visible = !isFullscreenLyrics) {
+                        playerDeckContent()
+                    }
+                }
+            }
         }
 
         // Floating Top Drag Handle Pill overlay (matches screenshot & supports swipe-down across all modes!)
@@ -819,6 +881,7 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
                 .then(swipeDownModifier)
                 .clickable(onClick = onBack)

@@ -39,6 +39,7 @@ data class SdResponsiveSpec(
     val isCompactOrNarrow: Boolean get() = widthClass == SdWidthClass.NARROW || widthClass == SdWidthClass.COMPACT
     val isMediumOrExpanded: Boolean get() = widthClass == SdWidthClass.MEDIUM || widthClass == SdWidthClass.EXPANDED
     val isExpanded: Boolean get() = widthClass == SdWidthClass.EXPANDED
+    val isLandscapeCompactPhone: Boolean get() = isLandscape && maxWidth >= 560.dp && maxHeight < 520.dp
 }
 
 fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
@@ -70,12 +71,13 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         SdWidthClass.MEDIUM -> 12.dp
         SdWidthClass.EXPANDED -> 16.dp
     }
-    val sectionSpacing = when (widthClass) {
+    val baseSectionSpacing = when (widthClass) {
         SdWidthClass.NARROW -> 12.dp
         SdWidthClass.COMPACT -> 14.dp
         SdWidthClass.MEDIUM -> 16.dp
         SdWidthClass.EXPANDED -> 18.dp
     }
+    val sectionSpacing = if (isLandscape && isShortScreen) 12.dp else baseSectionSpacing
     val itemSpacing = when (widthClass) {
         SdWidthClass.NARROW -> 8.dp
         SdWidthClass.COMPACT -> 10.dp
@@ -97,24 +99,36 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         SdWidthClass.NARROW, SdWidthClass.COMPACT -> 1
         SdWidthClass.MEDIUM, SdWidthClass.EXPANDED -> 2
     }
-    val shelfCardSize = when (widthClass) {
-        SdWidthClass.NARROW -> (maxWidth * 0.36f).coerceIn(108.dp, 126.dp)
-        SdWidthClass.COMPACT -> (maxWidth * 0.36f).coerceIn(126.dp, 152.dp)
-        SdWidthClass.MEDIUM -> 156.dp
-        SdWidthClass.EXPANDED -> 168.dp
+    val shelfCardSize = if (isLandscape && isShortScreen) {
+        (maxHeight * 0.34f).coerceIn(112.dp, 132.dp)
+    } else {
+        when (widthClass) {
+            SdWidthClass.NARROW -> (maxWidth * 0.36f).coerceIn(108.dp, 126.dp)
+            SdWidthClass.COMPACT -> (maxWidth * 0.36f).coerceIn(126.dp, 152.dp)
+            SdWidthClass.MEDIUM -> 156.dp
+            SdWidthClass.EXPANDED -> 168.dp
+        }
     }
-    val artistCircleSize = when (widthClass) {
-        SdWidthClass.NARROW -> 68.dp
-        SdWidthClass.COMPACT -> 80.dp
-        SdWidthClass.MEDIUM -> 92.dp
-        SdWidthClass.EXPANDED -> 100.dp
+    val artistCircleSize = if (isLandscape && isShortScreen) {
+        72.dp
+    } else {
+        when (widthClass) {
+            SdWidthClass.NARROW -> 68.dp
+            SdWidthClass.COMPACT -> 80.dp
+            SdWidthClass.MEDIUM -> 92.dp
+            SdWidthClass.EXPANDED -> 100.dp
+        }
     }
     val artistColumnWidth = artistCircleSize + 12.dp
-    val heroArtSize = when (widthClass) {
-        SdWidthClass.NARROW -> 76.dp
-        SdWidthClass.COMPACT -> 94.dp
-        SdWidthClass.MEDIUM -> 112.dp
-        SdWidthClass.EXPANDED -> 128.dp
+    val heroArtSize = if (isLandscape && isShortScreen) {
+        80.dp
+    } else {
+        when (widthClass) {
+            SdWidthClass.NARROW -> 76.dp
+            SdWidthClass.COMPACT -> 94.dp
+            SdWidthClass.MEDIUM -> 112.dp
+            SdWidthClass.EXPANDED -> 128.dp
+        }
     }
 
     return SdResponsiveSpec(

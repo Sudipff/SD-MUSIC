@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -246,6 +247,7 @@ class MusicViewModel(
         playerController.isLyricsDeleted = { videoId ->
             videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
         }
+        playerController.markLifecycleCallbackOwner(this)
 
         initialLibraryLoadJob = viewModelScope.launch(vmErrorHandler) {
             userLibraryRepository.loadFromDisk()
@@ -677,6 +679,7 @@ class MusicViewModel(
 
     override fun onCleared() {
         playerController.persistPlaybackSession(commitImmediately = true)
+        playerController.clearLifecycleCallbacksIfOwner(this)
         cancelBackgroundTrackVerification()
         super.onCleared()
         authStateUnsubscribe?.invoke()
@@ -874,31 +877,33 @@ class MusicViewModel(
                     return@launch
                 }
                 val semaphore = Semaphore(3)
-                candidates.forEach { track ->
-                    launch {
-                        semaphore.withPermit {
-                            val result = repository.verifyTrackUrl(
-                                videoId = track.videoId,
-                                hintTitle = track.title,
-                                hintArtist = track.artist
-                            )
-                            when (result) {
-                                TrackUrlVerificationResult.VALID -> {
-                                    verifiedPlayableVideoIds.add(track.videoId)
-                                }
-                                TrackUrlVerificationResult.INVALID -> {
-                                    if (networkMonitor.checkCurrentConnectivity()) {
-                                        markAndHideFailedTrack(
-                                            track = track,
-                                            error = PlaybackError(
-                                                code = PlaybackErrorCode.UNAVAILABLE,
-                                                message = "Background stream check returned unplayable."
-                                            ),
-                                            showNotice = false
-                                        )
+                coroutineScope {
+                    candidates.forEach { track ->
+                        launch {
+                            semaphore.withPermit {
+                                val result = repository.verifyTrackUrl(
+                                    videoId = track.videoId,
+                                    hintTitle = track.title,
+                                    hintArtist = track.artist
+                                )
+                                when (result) {
+                                    TrackUrlVerificationResult.VALID -> {
+                                        verifiedPlayableVideoIds.add(track.videoId)
                                     }
+                                    TrackUrlVerificationResult.INVALID -> {
+                                        if (networkMonitor.checkCurrentConnectivity()) {
+                                            markAndHideFailedTrack(
+                                                track = track,
+                                                error = PlaybackError(
+                                                    code = PlaybackErrorCode.UNAVAILABLE,
+                                                    message = "Background stream check returned unplayable."
+                                                ),
+                                                showNotice = false
+                                            )
+                                        }
+                                    }
+                                    TrackUrlVerificationResult.NETWORK_ERROR -> Unit
                                 }
-                                TrackUrlVerificationResult.NETWORK_ERROR -> Unit
                             }
                         }
                     }

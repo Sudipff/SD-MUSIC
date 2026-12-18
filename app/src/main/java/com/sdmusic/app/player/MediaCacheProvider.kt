@@ -174,7 +174,8 @@ object MediaCacheProvider {
         if (cache.getCachedBytes(cacheKey, 0L, bytesToPreload) >= bytesToPreload) {
             return true
         }
-        val httpFactory = OkHttpDataSource.Factory(streamHttpClient)
+        val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
+        val httpFactory = OkHttpDataSource.Factory(effectiveClient)
             .setUserAgent(DEFAULT_USER_AGENT)
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->

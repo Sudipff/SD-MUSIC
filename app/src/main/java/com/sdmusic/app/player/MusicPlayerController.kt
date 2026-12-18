@@ -121,6 +121,22 @@ class MusicPlayerController(
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
     var checkDatabaseTrackPlayable: (suspend (String) -> Boolean)? = null
+    private var callbackOwnerToken: Any? = null
+
+    fun markLifecycleCallbackOwner(owner: Any) {
+        callbackOwnerToken = owner
+    }
+
+    fun clearLifecycleCallbacksIfOwner(owner: Any) {
+        if (callbackOwnerToken !== owner) return
+        callbackOwnerToken = null
+        onTrackStarted = null
+        onTrackFailed = null
+        isLyricsDeleted = null
+        isTrackHidden = null
+        checkDatabaseTrackPlayable = null
+    }
+
     private var sleepTimerJob: Job? = null
     private var endlessQueueJob: Job? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -186,6 +202,10 @@ class MusicPlayerController(
     private var pendingRestoredPositionMs: Long = 0L
     @Volatile
     private var isResolvingEndlessQueue: Boolean = false
+    @Volatile
+    private var hasCurrentTrackReachedPlayable: Boolean = false
+    @Volatile
+    private var isPreparingResolvedStream: Boolean = false
     private var lastSessionPersistElapsedMs: Long = 0L
     private var trackChangeSequenceCounter: Long = 0L
     private var volumeReceiverRegistered = false
@@ -310,9 +330,16 @@ class MusicPlayerController(
                 return
             }
 
-            // If no untried streams remain and link expired/restricted (403/410/timeout), refresh once bypassing cache
+            // If no untried streams remain and link expired/restricted (403/410/timeout) OR
+            // a seek/mid-stream HTTP/container error occurred on an already-playable track, refresh once bypassing cache
+            val isSeekOrMidStreamRecovery = (hasCurrentTrackReachedPlayable || _state.value.isPlayableReady) && (
+                httpCode != null ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                )
             if (activeTrack != null &&
-                (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error)) &&
+                (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error) || isSeekOrMidStreamRecovery) &&
                 !hasAttemptedExpiredUrlRefresh &&
                 isOnline
             ) {
@@ -396,12 +423,14 @@ class MusicPlayerController(
             httpCode != null
     }
 
-    private fun shouldHideTrackForPlaybackError(error: PlaybackException, isOnline: Boolean): Boolean {
+    internal fun shouldHideTrackForPlaybackError(error: PlaybackException, isOnline: Boolean): Boolean {
         if (!isOnline || _state.value.isPlayingOffline) return false
+        // Never auto-hide a track that already played cleanly (e.g. failure triggered after user seeks)
+        if (_state.value.isPlayableReady || hasCurrentTrackReachedPlayable) return false
         if (ErrorMapper.isNetworkCause(error)) return false
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) return false
         val httpCode = ErrorMapper.findHttpStatusCode(error)
-        if (httpCode == 429) return false
+        if (httpCode == 429 || httpCode == 416) return false
         if (httpCode != null) return true
         return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
@@ -686,7 +715,7 @@ class MusicPlayerController(
 
     override fun isTransitioningTrack(): Boolean {
         val st = _state.value
-        return (st.activeTrack != null && st.streamLoading) ||
+        return (st.activeTrack != null && (st.streamLoading || isPreparingResolvedStream)) ||
             isResolvingEndlessQueue ||
             pendingPlaybackAction != null
     }
@@ -728,6 +757,7 @@ class MusicPlayerController(
         val playWhenReady = player.playWhenReady
 
         if (actualPlaying || playbackState == Player.STATE_READY) {
+            hasCurrentTrackReachedPlayable = true
             bufferingWatchdogJob?.cancel()
         }
 
@@ -873,6 +903,8 @@ class MusicPlayerController(
             lastSeekTargetSec = null
         }
         pendingRestoredPositionMs = 0L
+        hasCurrentTrackReachedPlayable = false
+        isPreparingResolvedStream = false
 
         stopPositionTicker()
 
@@ -1142,6 +1174,7 @@ class MusicPlayerController(
                     _progressState.update {
                         it.copy(durationSec = max(it.durationSec, (streamRes.durationSeconds ?: 0).toDouble()))
                     }
+                    isPreparingResolvedStream = true
                     _state.update {
                         it.copy(
                             isPlayingOffline = isOfflineSource,
@@ -1404,6 +1437,7 @@ class MusicPlayerController(
         val sessionId = playbackSessionCounter.get()
         val player = currentPlayer()
         if (player == null) {
+            isPreparingResolvedStream = false
             pendingPlaybackAction = {
                 if (_state.value.activeTrack?.videoId == track.videoId && sessionId == playbackSessionCounter.get()) {
                     playResolvedStreamOption(track, streamData, streamIdx, startPositionMs)
@@ -1460,11 +1494,16 @@ class MusicPlayerController(
             lastSeekTargetSec = startPositionMs / 1000.0
             lastSeekElapsedMs = SystemClock.elapsedRealtime()
         }
-        player.volume = 1f
-        player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed, _state.value.playbackPitch))
-        player.setMediaItem(mediaItem, startPositionMs)
-        player.playWhenReady = true
-        player.prepare()
+        try {
+            SdMusicPlaybackService.startForegroundPlaybackIfPossible(context, track.title, track.artist)
+            player.volume = 1f
+            player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed, _state.value.playbackPitch))
+            player.setMediaItem(mediaItem, startPositionMs)
+            player.playWhenReady = true
+            player.prepare()
+        } finally {
+            isPreparingResolvedStream = false
+        }
         SdMusicPlaybackService.refreshNotification()
         startPositionTicker()
         startBufferingWatchdog(track, streamData, streamIdx, startPositionMs, sessionId)
@@ -1594,6 +1633,88 @@ class MusicPlayerController(
                         code = PlaybackErrorCode.TIMEOUT,
                         message = if (isOnline) {
                             "Audio stream stalled while buffering. Tap Retry or skip to the next track."
+                        } else {
+                            "No internet connection. Reconnect and tap Retry."
+                        },
+                        recoverable = true
+                    )
+                )
+            }
+        }
+    }
+
+    private fun startSeekBufferingWatchdog(
+        track: QueueTrack,
+        targetPositionMs: Long,
+        sessionId: Int
+    ) {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = scope.launch {
+            delay(10_000L)
+            if (sessionId != playbackSessionCounter.get()) return@launch
+            val st = _state.value
+            if (st.activeTrack?.videoId != track.videoId) return@launch
+            val livePlayer = currentPlayer() ?: return@launch
+            if (livePlayer.isPlaying || livePlayer.playbackState == Player.STATE_READY || !livePlayer.playWhenReady) {
+                syncPlaybackStateFromController()
+                return@launch
+            }
+            val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            val streamData = st.streamData
+            if (isOnline && streamData != null) {
+                val failedOption = streamData.streams.getOrNull(st.selectedStreamIdx)
+                if (failedOption != null) {
+                    failedStreamSources.add(failedOption.source)
+                }
+                val nextIdx = pickNextFallbackStreamIndex(streamData.streams)
+                if (nextIdx != null) {
+                    attemptedFallbackStreamIndices.add(nextIdx)
+                    playResolvedStreamOption(track, streamData, nextIdx, targetPositionMs)
+                    return@launch
+                }
+                if (!hasAttemptedExpiredUrlRefresh) {
+                    hasAttemptedExpiredUrlRefresh = true
+                    _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
+                    val fresh = runCatching {
+                        withTimeoutOrNull(15_000L) {
+                            repository.getAudioStreams(
+                                videoId = track.videoId,
+                                hintTitle = track.title,
+                                hintArtist = track.artist,
+                                bypassCache = true
+                            )
+                        }
+                    }.getOrNull()
+                    if (sessionId != playbackSessionCounter.get()) return@launch
+                    if (fresh != null && fresh.streams.isNotEmpty()) {
+                        attemptedFallbackStreamIndices.clear()
+                        val chosenIdx = fresh.streams.indices
+                            .firstOrNull { fresh.streams[it].source !in failedStreamSources }
+                            ?: 0
+                        attemptedFallbackStreamIndices.add(chosenIdx)
+                        _state.update {
+                            it.copy(
+                                streamData = fresh,
+                                selectedStreamIdx = chosenIdx,
+                                streamLoading = false
+                            )
+                        }
+                        playResolvedStreamOption(track, fresh, chosenIdx, targetPositionMs)
+                        return@launch
+                    }
+                }
+            }
+            livePlayer.playWhenReady = false
+            livePlayer.pause()
+            _state.update {
+                it.copy(
+                    streamLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    playbackError = PlaybackError(
+                        code = PlaybackErrorCode.TIMEOUT,
+                        message = if (isOnline) {
+                            "Seeking stalled on this stream. Tap Retry or skip to continue."
                         } else {
                             "No internet connection. Reconnect and tap Retry."
                         },
@@ -1783,6 +1904,10 @@ class MusicPlayerController(
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
         if (playerMatchesActive) {
             player!!.seekTo(clampedMs)
+            val activeTrack = st.activeTrack
+            if (activeTrack != null && player.playWhenReady) {
+                startSeekBufferingWatchdog(activeTrack, clampedMs, playbackSessionCounter.get())
+            }
         } else if (activeId != null) {
             pendingRestoredPositionMs = clampedMs
         }
@@ -2080,6 +2205,10 @@ class MusicPlayerController(
                         }
                     } finally {
                         isResolvingEndlessQueue = false
+                        if (!_state.value.streamLoading) {
+                            syncPlaybackStateFromController()
+                            SdMusicPlaybackService.refreshNotification()
+                        }
                     }
                 }
                 return
@@ -2225,6 +2354,8 @@ class MusicPlayerController(
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
         pendingRestoredPositionMs = 0L
+        hasCurrentTrackReachedPlayable = false
+        isPreparingResolvedStream = false
         stopPositionTicker()
         if (clearPersistedSession) {
             sessionStore?.clear(commitImmediately = false)

@@ -71,7 +71,6 @@ fun SearchScreen(
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomClearance = if (isImeVisible) 16.dp else navBottom + if (hasActiveTrack) 162.dp else 94.dp
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -102,6 +101,11 @@ fun SearchScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
+        val bottomClearance = if (isImeVisible) 16.dp else navBottom + if (hasActiveTrack) {
+            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
+        } else {
+            94.dp
+        }
         val visibleSearchResults = remember(uiState.searchResults, uiState.failedVideoIds) {
             if (uiState.failedVideoIds.isEmpty()) uiState.searchResults
             else uiState.searchResults.filter { it.videoId == null || it.videoId !in uiState.failedVideoIds }
@@ -110,6 +114,7 @@ fun SearchScreen(
         LazyColumn(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .widthIn(max = responsive.contentMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor)
@@ -316,6 +321,7 @@ fun SearchScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
             ) {
