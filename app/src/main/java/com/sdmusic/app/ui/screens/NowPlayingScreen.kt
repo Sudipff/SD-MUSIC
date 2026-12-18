@@ -229,26 +229,35 @@ fun NowPlayingScreen(
         runCatching { context.startActivity(Intent.createChooser(intent, "Share lyrics")) }
     }
 
-    // Animated warm album-art backdrop + optional beat pulse
-    val infiniteTransition = rememberInfiniteTransition(label = "np_ambient")
-    val ambientScale by infiniteTransition.animateFloat(
-        initialValue = 1.06f,
-        targetValue = if (prefs.animatedLyricsBackground) 1.18f else 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9_000, easing = FastOutSlowInEasing),
-            repeatMode = AnimRepeatMode.Reverse
-        ),
-        label = "ambient_scale"
-    )
-    val beatPulse by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (prefs.pulseToTheBeat && playerState.isPlaying) 1.035f else 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(520, easing = FastOutSlowInEasing),
-            repeatMode = AnimRepeatMode.Reverse
-        ),
-        label = "beat_pulse"
-    )
+    // Animated warm album-art backdrop + optional beat pulse (only active when enabled/playing)
+    val ambientScale = if (prefs.animatedLyricsBackground) {
+        val ambientTransition = rememberInfiniteTransition(label = "np_ambient")
+        ambientTransition.animateFloat(
+            initialValue = 1.06f,
+            targetValue = 1.18f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(9_000, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "ambient_scale"
+        ).value
+    } else {
+        1.06f
+    }
+    val beatPulse = if (prefs.pulseToTheBeat && playerState.isPlaying) {
+        val beatTransition = rememberInfiniteTransition(label = "np_beat")
+        beatTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.035f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(520, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "beat_pulse"
+        ).value
+    } else {
+        1.0f
+    }
 
     val activeBitrateKbps = remember(playerState.streamData, playerState.selectedStreamIdx) {
         val bps = playerState.streamData?.streams?.getOrNull(playerState.selectedStreamIdx)?.bitrate ?: 0
@@ -461,7 +470,7 @@ fun NowPlayingScreen(
                     TextButton(onClick = onRetry) {
                         Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = onDismissError, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onDismissError) {
                         Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -718,7 +727,7 @@ fun NowPlayingScreen(
                         // Center 3-segment frosted glass pill (🎧 Player | 👥 Artists | 💬 Info)
                         Row(
                             modifier = Modifier
-                                .height(46.dp)
+                                .height(48.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.14f))
                                 .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
@@ -882,10 +891,10 @@ private fun NowPlayingCompactHeader(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(38.dp).testTag("np_header_add_playlist")) {
+            IconButton(onClick = onAddToPlaylist, modifier = Modifier.testTag("np_header_add_playlist")) {
                 Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
             }
-            IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp).testTag("np_header_star_like")) {
+            IconButton(onClick = onToggleLike, modifier = Modifier.testTag("np_header_star_like")) {
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                     contentDescription = if (isLiked) "Liked" else "Like",
@@ -893,7 +902,7 @@ private fun NowPlayingCompactHeader(
                     modifier = Modifier.size(23.dp)
                 )
             }
-            IconButton(onClick = onMoreClick, modifier = Modifier.size(38.dp).testTag("np_header_more")) {
+            IconButton(onClick = onMoreClick, modifier = Modifier.testTag("np_header_more")) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, modifier = Modifier.size(23.dp))
             }
         }
@@ -1020,17 +1029,20 @@ private fun ApplePlayerCoverStage(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 if (slotIsVideo && !slotVideoError) {
+                    val activePlayer by SdMusicPlaybackService.activePlayerFlow.collectAsStateWithLifecycle()
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
-                                player = SdMusicPlaybackService.activePlayerFlow.value
+                                player = activePlayer
                                 useController = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                             }
                         },
                         update = { view ->
-                            view.player = SdMusicPlaybackService.activePlayerFlow.value
+                            if (view.player !== activePlayer) {
+                                view.player = activePlayer
+                            }
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -1113,9 +1125,7 @@ private fun ApplePlayerCoverStage(
             }
             IconButton(
                 onClick = onAddToPlaylist,
-                modifier = Modifier
-                    .size(42.dp)
-                    .testTag("np_cover_add_playlist")
+                modifier = Modifier.testTag("np_cover_add_playlist")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AddCircleOutline,
@@ -1126,9 +1136,7 @@ private fun ApplePlayerCoverStage(
             }
             IconButton(
                 onClick = onToggleLike,
-                modifier = Modifier
-                    .size(42.dp)
-                    .testTag("np_cover_star_like")
+                modifier = Modifier.testTag("np_cover_star_like")
             ) {
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -1139,9 +1147,7 @@ private fun ApplePlayerCoverStage(
             }
             IconButton(
                 onClick = onMoreClick,
-                modifier = Modifier
-                    .size(42.dp)
-                    .testTag("np_cover_more_button")
+                modifier = Modifier.testTag("np_cover_more_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
@@ -1344,6 +1350,7 @@ private fun QueueActionPill(
 ) {
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(44.dp)
             .clip(CircleShape)
             .background(
@@ -1377,42 +1384,8 @@ private fun AppleSyncedLyricsStage(
     onShareLyrics: () -> Unit,
     onToggleFullscreen: () -> Unit
 ) {
-    val progress by progressStateFlow.collectAsStateWithLifecycle()
     val lyricsData = playerState.lyricsData
-    val listState = rememberLazyListState()
-    val effectiveTimeMs = ((progress.currentTimeSec * 1000.0).toLong() + playerState.lyricsOffsetMs).coerceAtLeast(0L)
-
     val syncedLines = lyricsData?.lines.orEmpty()
-    val activeLineIdx = remember(syncedLines, effectiveTimeMs) {
-        if (syncedLines.isEmpty()) -1
-        else {
-            var idx = -1
-            for (i in syncedLines.indices) {
-                if (syncedLines[i].timeMs <= effectiveTimeMs) idx = i else break
-            }
-            idx
-        }
-    }
-
-    LaunchedEffect(activeLineIdx) {
-        if (activeLineIdx >= 0) {
-            runCatching {
-                listState.animateScrollToItem(
-                    index = activeLineIdx,
-                    scrollOffset = -180
-                )
-            }
-        }
-    }
-
-    val lyricsFadeBrush = remember {
-        Brush.verticalGradient(
-            0.00f to Color.Transparent,
-            0.12f to Color.White,
-            0.84f to Color.White,
-            1.00f to Color.Transparent
-        )
-    }
 
     val textAlign = if (lyricsStyle == LyricsStyle.CENTERED) TextAlign.Center else TextAlign.Start
     val activeSize = if (lyricsStyle == LyricsStyle.COMPACT) 22.sp else 27.sp
@@ -1426,55 +1399,16 @@ private fun AppleSyncedLyricsStage(
             }
 
             syncedLines.isNotEmpty() -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(brush = lyricsFadeBrush, blendMode = BlendMode.DstIn)
-                        },
-                    contentPadding = PaddingValues(
-                        start = 24.dp,
-                        end = 74.dp,
-                        top = 48.dp,
-                        bottom = 120.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(lineSpacing)
-                ) {
-                    itemsIndexed(
-                        items = syncedLines,
-                        key = { idx, line -> "${idx}_${line.timeMs}" }
-                    ) { idx, line ->
-                        val isActive = idx == activeLineIdx
-                        val distance = if (activeLineIdx >= 0) kotlin.math.abs(idx - activeLineIdx) else 1
-                        val lineAlpha = when {
-                            isActive -> 1f
-                            distance == 1 -> 0.44f
-                            else -> 0.28f
-                        }
-                        val blurDp = if (!isActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            if (distance == 1) 1.6.dp else 2.6.dp
-                        } else 0.dp
-
-                        Text(
-                            text = line.text,
-                            fontSize = activeSize,
-                            lineHeight = activeLineHeight,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White.copy(alpha = lineAlpha),
-                            textAlign = textAlign,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (blurDp > 0.dp) Modifier.blur(blurDp, BlurredEdgeTreatment.Unbounded)
-                                    else Modifier
-                                )
-                                .clickable { onSeekToSec(line.timeSec) }
-                        )
-                    }
-                }
+                SyncedLyricsList(
+                    syncedLines = syncedLines,
+                    lyricsOffsetMs = playerState.lyricsOffsetMs,
+                    progressStateFlow = progressStateFlow,
+                    textAlign = textAlign,
+                    activeSize = activeSize,
+                    activeLineHeight = activeLineHeight,
+                    lineSpacing = lineSpacing,
+                    onSeekToSec = onSeekToSec
+                )
             }
 
             lyricsData != null && lyricsData.plainLyrics.isNotBlank() -> {
@@ -1579,6 +1513,7 @@ private fun AppleSyncedLyricsStage(
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable { onAdjustOffsetMs(-500L) }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1588,7 +1523,9 @@ private fun AppleSyncedLyricsStage(
                     color = Color(0xFF8FD3FE),
                     fontWeight = FontWeight.ExtraBold,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.clickable(onClick = onResetOffset)
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onResetOffset)
                 )
                 Text(
                     text = "+0.5s",
@@ -1596,11 +1533,102 @@ private fun AppleSyncedLyricsStage(
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable { onAdjustOffsetMs(500L) }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SyncedLyricsList(
+    syncedLines: List<SyncedLyricLine>,
+    lyricsOffsetMs: Long,
+    progressStateFlow: StateFlow<PlaybackProgressState>,
+    textAlign: TextAlign,
+    activeSize: androidx.compose.ui.unit.TextUnit,
+    activeLineHeight: androidx.compose.ui.unit.TextUnit,
+    lineSpacing: androidx.compose.ui.unit.Dp,
+    onSeekToSec: (Double) -> Unit
+) {
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val effectiveTimeMs = ((progress.currentTimeSec * 1000.0).toLong() + lyricsOffsetMs).coerceAtLeast(0L)
+
+    val activeLineIdx = remember(syncedLines, effectiveTimeMs) {
+        if (syncedLines.isEmpty()) -1
+        else {
+            var idx = -1
+            for (i in syncedLines.indices) {
+                if (syncedLines[i].timeMs <= effectiveTimeMs) idx = i else break
+            }
+            idx
+        }
+    }
+
+    LaunchedEffect(activeLineIdx) {
+        if (activeLineIdx >= 0) {
+            runCatching {
+                listState.animateScrollToItem(
+                    index = activeLineIdx,
+                    scrollOffset = -180
+                )
+            }
+        }
+    }
+
+    val lyricsFadeBrush = remember {
+        Brush.verticalGradient(
+            0.00f to Color.Transparent,
+            0.12f to Color.White,
+            0.84f to Color.White,
+            1.00f to Color.Transparent
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(brush = lyricsFadeBrush, blendMode = BlendMode.DstIn)
+            },
+        contentPadding = PaddingValues(
+            start = 24.dp,
+            end = 74.dp,
+            top = 48.dp,
+            bottom = 120.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(lineSpacing)
+    ) {
+        itemsIndexed(
+            items = syncedLines,
+            key = { idx, line -> "${idx}_${line.timeMs}" }
+        ) { idx, line ->
+            val isActive = idx == activeLineIdx
+            val distance = if (activeLineIdx >= 0) kotlin.math.abs(idx - activeLineIdx) else 1
+            val lineAlpha = when {
+                isActive -> 1f
+                distance == 1 -> 0.44f
+                else -> 0.28f
+            }
+
+            Text(
+                text = line.text,
+                fontSize = activeSize,
+                lineHeight = activeLineHeight,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White.copy(alpha = lineAlpha),
+                textAlign = textAlign,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSeekToSec(line.timeSec) }
+            )
         }
     }
 }
@@ -1615,6 +1643,7 @@ private fun LyricsFloatingButton(
 ) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(44.dp)
             .clip(CircleShape)
             .background(
@@ -1765,6 +1794,7 @@ private fun AppleVolumeSliderRow(
             contentDescription = "Mute",
             tint = Color.White.copy(alpha = 0.78f),
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(20.dp)
                 .clickable(onClick = onToggleMute)
         )
@@ -1816,6 +1846,7 @@ private fun AppleVolumeSliderRow(
             contentDescription = "Volume up",
             tint = Color.White.copy(alpha = 0.78f),
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(20.dp)
                 .clickable {
                     onVolumeChange((clamped + 0.1f).coerceAtMost(1f))

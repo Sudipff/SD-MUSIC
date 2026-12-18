@@ -184,6 +184,8 @@ class MusicPlayerController(
     private var lastSeekElapsedMs: Long = 0L
     @Volatile
     private var pendingRestoredPositionMs: Long = 0L
+    @Volatile
+    private var isResolvingEndlessQueue: Boolean = false
     private var lastSessionPersistElapsedMs: Long = 0L
     private var trackChangeSequenceCounter: Long = 0L
     private var volumeReceiverRegistered = false
@@ -567,16 +569,17 @@ class MusicPlayerController(
                     context,
                     volumeBroadcastReceiver,
                     filter,
-                    ContextCompat.RECEIVER_EXPORTED
+                    ContextCompat.RECEIVER_NOT_EXPORTED
                 )
                 volumeReceiverRegistered = true
             }
         }
         if (!volumeObserverRegistered) {
             runCatching {
+                val volumeUri = Settings.System.getUriFor("volume_music_speaker") ?: Settings.System.CONTENT_URI
                 context.contentResolver.registerContentObserver(
-                    Settings.System.CONTENT_URI,
-                    true,
+                    volumeUri,
+                    false,
                     volumeSettingsObserver
                 )
                 volumeObserverRegistered = true
@@ -683,7 +686,9 @@ class MusicPlayerController(
 
     override fun isTransitioningTrack(): Boolean {
         val st = _state.value
-        return st.activeTrack != null && st.streamLoading
+        return (st.activeTrack != null && st.streamLoading) ||
+            isResolvingEndlessQueue ||
+            pendingPlaybackAction != null
     }
 
     override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean {
@@ -917,6 +922,7 @@ class MusicPlayerController(
 
         // Silence and pause previous audio WITHOUT calling stop() or clearMediaItems(), so ExoPlayer
         // never drops to STATE_IDLE / 0 items and the MediaSession + notification never flicker or stop.
+        SdMusicPlaybackService.startForegroundPlaybackIfPossible(context, track.title, track.artist)
         val activePlayer = currentPlayer()
         if (activePlayer != null) {
             activePlayer.volume = 0f
@@ -1190,15 +1196,14 @@ class MusicPlayerController(
                 _progressState.update {
                     it.copy(durationSec = max(it.durationSec, (details?.durationSeconds ?: 0).toDouble()))
                 }
-                val currentQueue = _state.value.queue
-                val expandedQueue = if (currentQueue.size <= 1 && !details?.related.isNullOrEmpty()) {
+                val currentQueueSize = _state.value.queue.size
+                val relatedTracks = if (currentQueueSize <= 1 && !details?.related.isNullOrEmpty()) {
                     withContext(Dispatchers.Default) {
-                        val relatedTracks = details!!.related.mapNotNull { it.toQueueTrack() }
+                        details!!.related.mapNotNull { it.toQueueTrack() }
                             .filter { isTrackHidden?.invoke(it.videoId) != true }
-                        (currentQueue + relatedTracks).distinctBy { it.videoId }
                     }
                 } else {
-                    null
+                    emptyList()
                 }
                 val readyMetaRes = if (metadataDeferred.isCompleted) metadataDeferred.await() else null
                 val readyLyricsRes = if (lyricsDeferred.isCompleted) lyricsDeferred.await() else null
@@ -1208,10 +1213,18 @@ class MusicPlayerController(
                     true
                 }
                 _state.update { state ->
+                    val mergedQueue = if (relatedTracks.isNotEmpty() && state.queue.size <= 1) {
+                        (state.queue + relatedTracks).distinctBy { it.videoId }
+                    } else {
+                        state.queue
+                    }
+                    val resolvedIdx = mergedQueue.indexOfFirst { it.videoId == track.videoId }
+                        .takeIf { it >= 0 } ?: state.currentTrackIndex
                     state.copy(
                         songDetails = details,
                         songLoading = false,
-                        queue = if (expandedQueue != null && state.queue.size <= 1) expandedQueue else state.queue,
+                        queue = mergedQueue,
+                        currentTrackIndex = resolvedIdx,
                         trackMetadata = if (readyMetaRes != null) readyMetaRes.getOrNull() else state.trackMetadata,
                         metadataLoading = if (readyMetaRes != null) false else state.metadataLoading,
                         metadataError = if (readyMetaRes != null) {
@@ -1568,7 +1581,7 @@ class MusicPlayerController(
                 return@launch
             }
 
-            mediaController?.takeIf { it.isConnected }?.let {
+            currentPlayer()?.let {
                 it.playWhenReady = false
                 it.stop()
             }
@@ -1682,6 +1695,11 @@ class MusicPlayerController(
 
         when {
             playbackState == Player.STATE_READY -> {
+                SdMusicPlaybackService.startForegroundPlaybackIfPossible(
+                    context,
+                    st.activeTrack?.title.orEmpty(),
+                    st.activeTrack?.artist.orEmpty()
+                )
                 player.volume = 1f
                 player.playWhenReady = true
                 player.play()
@@ -1698,6 +1716,11 @@ class MusicPlayerController(
                 SdMusicPlaybackService.refreshNotification()
             }
             playbackState == Player.STATE_BUFFERING -> {
+                SdMusicPlaybackService.startForegroundPlaybackIfPossible(
+                    context,
+                    st.activeTrack?.title.orEmpty(),
+                    st.activeTrack?.artist.orEmpty()
+                )
                 player.playWhenReady = true
                 player.play()
                 _state.update {
@@ -1712,6 +1735,11 @@ class MusicPlayerController(
                 SdMusicPlaybackService.refreshNotification()
             }
             playbackState == Player.STATE_ENDED -> {
+                SdMusicPlaybackService.startForegroundPlaybackIfPossible(
+                    context,
+                    st.activeTrack?.title.orEmpty(),
+                    st.activeTrack?.artist.orEmpty()
+                )
                 lastSeekTargetSec = 0.0
                 lastSeekElapsedMs = SystemClock.elapsedRealtime()
                 _progressState.update { it.copy(currentTimeSec = 0.0) }
@@ -2013,22 +2041,45 @@ class MusicPlayerController(
             st.endlessQueue -> {
                 val active = st.activeTrack ?: q.last()
                 endlessQueueJob?.cancel()
+                isResolvingEndlessQueue = true
+                SdMusicPlaybackService.refreshNotification()
                 endlessQueueJob = scope.launch {
-                    val related = runCatching {
-                        withContext(Dispatchers.Default) {
-                            val details = repository.getSongDetails(active.videoId)
-                            val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
-                            details.related.mapNotNull { it.toQueueTrack() }
-                                .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
-                                .take(12)
+                    try {
+                        val related = runCatching {
+                            withContext(Dispatchers.Default) {
+                                val details = repository.getSongDetails(active.videoId)
+                                val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
+                                details.related.mapNotNull { it.toQueueTrack() }
+                                    .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
+                                    .take(12)
+                            }
+                        }.getOrDefault(emptyList())
+                        if (related.isNotEmpty()) {
+                            var updatedQueue: List<QueueTrack> = emptyList()
+                            var playIdx = 0
+                            _state.update { cur ->
+                                val existing = cur.queue
+                                val existingSet = existing.mapTo(HashSet()) { it.videoId }
+                                val uniqueNew = related.filter { it.videoId !in existingSet }
+                                if (uniqueNew.isEmpty()) {
+                                    updatedQueue = existing
+                                    cur
+                                } else {
+                                    playIdx = existing.size
+                                    updatedQueue = existing + uniqueNew
+                                    cur.copy(queue = updatedQueue)
+                                }
+                            }
+                            if (playIdx in updatedQueue.indices && updatedQueue.size > q.size) {
+                                loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1)
+                            } else if (!fromAutoEnd && updatedQueue.isNotEmpty()) {
+                                loadAndPlayTrack(updatedQueue[0], updatedQueue, 0, transitionDirection = 1)
+                            }
+                        } else if (!fromAutoEnd) {
+                            loadAndPlayTrack(q[0], q, 0, transitionDirection = 1)
                         }
-                    }.getOrDefault(emptyList())
-                    if (related.isNotEmpty()) {
-                        val updatedQueue = _state.value.queue + related
-                        val playIdx = _state.value.queue.size
-                        loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1)
-                    } else if (!fromAutoEnd) {
-                        loadAndPlayTrack(q[0], q, 0, transitionDirection = 1)
+                    } finally {
+                        isResolvingEndlessQueue = false
                     }
                 }
                 return

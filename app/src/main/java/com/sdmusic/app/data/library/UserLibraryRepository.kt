@@ -3,7 +3,6 @@ package com.sdmusic.app.data.library
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
-import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.data.auth.AuthSession
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.MusicAlbumRef
@@ -20,14 +19,10 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URLEncoder
 import java.util.UUID
 
 @Immutable
@@ -75,18 +70,18 @@ data class PlaylistTrackAddition(
  * Local-first JSON repository for Likes, Dislikes, Custom Playlists, Listening History,
  * Deleted Lyrics markers, and Offline Downloads, paired with per-account Firebase Firestore sync.
  */
+@Suppress("UNUSED_PARAMETER")
 class UserLibraryRepository(
     private val context: Context,
-    private val httpClient: OkHttpClient
+    httpClient: OkHttpClient = OkHttpClient()
 ) {
-    private val supabaseUrl: String = BuildConfig.SUPABASE_URL.trimEnd('/')
-    private val publishableKey: String = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val storageMutex = Mutex()
     private val libraryDir: File by lazy { File(context.filesDir, "sd_library").apply { mkdirs() } }
     private val libraryFile: File by lazy { File(libraryDir, "library_v1.json") }
     @Volatile
     private var cloudOwnerUid: String = ""
+    @Volatile
+    private var lastPersistedJson: String? = null
 
     private val _state = MutableStateFlow(UserLibraryState())
     val state: StateFlow<UserLibraryState> = _state.asStateFlow()
@@ -95,7 +90,9 @@ class UserLibraryRepository(
         storageMutex.withLock {
             if (!libraryFile.exists()) return@withLock
             runCatching {
-                val root = JSONObject(libraryFile.readText())
+                val rawText = libraryFile.readText()
+                lastPersistedJson = rawText
+                val root = JSONObject(rawText)
                 val liked = parseTrackList(root.optJSONArray("likedTracks"))
                 val disliked = parseTrackList(root.optJSONArray("dislikedTracks"))
                 val playlists = parsePlaylists(root.optJSONArray("playlists"))
@@ -158,12 +155,15 @@ class UserLibraryRepository(
                     put("cloudOwnerUid", cloudOwnerUid)
                     put("likedOwnerUid", cloudOwnerUid)
                 }
+                val payload = root.toString()
+                if (payload == lastPersistedJson && libraryFile.exists()) return@withLock
                 val temp = File(libraryDir, "library_v1.tmp")
-                temp.writeText(root.toString())
+                temp.writeText(payload)
                 if (!temp.renameTo(libraryFile)) {
-                    libraryFile.writeText(root.toString())
+                    libraryFile.writeText(payload)
                     temp.delete()
                 }
+                lastPersistedJson = payload
             }.onFailure { err ->
                 Log.w("SdLibrary", "Failed to save local library cache", err)
             }
@@ -191,19 +191,6 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    if (added) {
-                        upsertRow(activeSession, "sd_liked_tracks", trackRowJson(activeSession.user.id, track))
-                        deleteByVideoId(activeSession, "sd_disliked_tracks", track.videoId)
-                    } else {
-                        deleteByVideoId(activeSession, "sd_liked_tracks", track.videoId)
-                    }
-                }
-            }
-        }
         return added
     }
 
@@ -433,19 +420,6 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    if (added) {
-                        upsertRow(activeSession, "sd_disliked_tracks", trackRowJson(activeSession.user.id, track))
-                        deleteByVideoId(activeSession, "sd_liked_tracks", track.videoId)
-                    } else {
-                        deleteByVideoId(activeSession, "sd_disliked_tracks", track.videoId)
-                    }
-                }
-            }
-        }
         return added
     }
 
@@ -463,30 +437,6 @@ class UserLibraryRepository(
             cur.copy(playlists = listOf(playlist) + cur.playlists)
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    upsertRow(
-                        activeSession,
-                        "sd_playlists",
-                        JSONObject()
-                            .put("id", playlist.id)
-                            .put("user_id", activeSession.user.id)
-                            .put("name", playlist.name)
-                            .put("created_at_ms", playlist.createdAtMs)
-                            .put("updated_at_ms", playlist.updatedAtMs)
-                    )
-                    if (initialTrack != null) {
-                        upsertRow(
-                            activeSession,
-                            "sd_playlist_tracks",
-                            playlistTrackRowJson(activeSession.user.id, playlist.id, initialTrack, 0)
-                        )
-                    }
-                }
-            }
-        }
         return playlist
     }
 
@@ -502,24 +452,6 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val pl = updated.playlists.firstOrNull { it.id == playlistId } ?: return@runCatching
-                    upsertRow(
-                        activeSession,
-                        "sd_playlists",
-                        JSONObject()
-                            .put("id", pl.id)
-                            .put("user_id", activeSession.user.id)
-                            .put("name", pl.name)
-                            .put("created_at_ms", pl.createdAtMs)
-                            .put("updated_at_ms", pl.updatedAtMs)
-                    )
-                }
-            }
-        }
     }
 
     suspend fun deletePlaylist(playlistId: String, session: AuthSession?) {
@@ -527,18 +459,6 @@ class UserLibraryRepository(
             cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId })
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    executeRest(
-                        session = activeSession,
-                        path = "/rest/v1/sd_playlists?id=eq.${encode(playlistId)}&user_id=eq.${encode(activeSession.user.id)}",
-                        method = "DELETE"
-                    )
-                }
-            }
-        }
     }
 
     suspend fun addTrackToPlaylistWithMeta(playlistId: String, track: QueueTrack): PlaylistTrackAddition {
@@ -570,20 +490,7 @@ class UserLibraryRepository(
     }
 
     suspend fun addTrackToPlaylist(playlistId: String, track: QueueTrack, session: AuthSession?): Boolean {
-        val result = addTrackToPlaylistWithMeta(playlistId, track)
-        if (result.added && session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    upsertRow(
-                        activeSession,
-                        "sd_playlist_tracks",
-                        playlistTrackRowJson(activeSession.user.id, playlistId, track, result.position)
-                    )
-                }
-            }
-        }
-        return result.added
+        return addTrackToPlaylistWithMeta(playlistId, track).added
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: String, videoId: String, session: AuthSession?) {
@@ -598,18 +505,6 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    executeRest(
-                        session = activeSession,
-                        path = "/rest/v1/sd_playlist_tracks?playlist_id=eq.${encode(playlistId)}&video_id=eq.${encode(videoId)}&user_id=eq.${encode(activeSession.user.id)}",
-                        method = "DELETE"
-                    )
-                }
-            }
-        }
     }
 
     suspend fun recordHistory(track: QueueTrack, session: AuthSession?): HistoryEntry {
@@ -624,38 +519,12 @@ class UserLibraryRepository(
             cur.copy(history = nextList)
         }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    upsertRow(
-                        activeSession,
-                        "sd_listening_history",
-                        trackRowJson(activeSession.user.id, track)
-                            .put("played_at_ms", createdEntry.playedAtMs)
-                            .put("play_count", createdEntry.playCount)
-                    )
-                }
-            }
-        }
         return createdEntry
     }
 
     suspend fun clearHistory(session: AuthSession?) {
         val updated = _state.updateAndGet { it.copy(history = emptyList()) }
         persistToDisk(updated)
-        if (session.canSyncWithSupabase()) {
-            val activeSession = session!!
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    executeRest(
-                        session = activeSession,
-                        path = "/rest/v1/sd_listening_history?user_id=eq.${encode(activeSession.user.id)}",
-                        method = "DELETE"
-                    )
-                }
-            }
-        }
     }
 
     suspend fun markLyricsDeleted(videoId: String) {
@@ -686,8 +555,15 @@ class UserLibraryRepository(
 
     suspend fun removeOfflineTrack(videoId: String) {
         val existing = _state.value.offlineTracks.firstOrNull { it.track.videoId == videoId }
-        if (existing != null) {
-            withContext(Dispatchers.IO) { runCatching { File(existing.localPath).delete() } }
+        withContext(Dispatchers.IO) {
+            existing?.let { offline ->
+                runCatching { File(offline.localPath).delete() }
+            }
+            val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val offlineDir = existing?.let { File(it.localPath).parentFile }
+                ?: File(context.filesDir, "sd_offline_audio")
+            runCatching { File(offlineDir, "$safeId.jpg").delete() }
+            runCatching { File(offlineDir, "$safeId.part").delete() }
         }
         val updated = _state.updateAndGet { cur ->
             val next = cur.offlineTracks.filterNot { it.track.videoId == videoId }
@@ -697,327 +573,6 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
-    }
-
-    /**
-     * Two-way merge sync between local device library and Supabase PostgreSQL tables.
-     */
-    private fun AuthSession?.canSyncWithSupabase(): Boolean =
-        this != null && accessToken.isNotBlank()
-
-    suspend fun syncWithSupabase(session: AuthSession?): Result<String> = withContext(Dispatchers.IO) {
-        if (session == null) {
-            _state.update {
-                it.copy(
-                    isSyncing = false,
-                    syncStatusText = "Not signed in · Sign in to sync with cloud",
-                    syncError = null
-                )
-            }
-            return@withContext Result.failure(IllegalStateException("Sign in to sync your library."))
-        }
-        if (session.accessToken.isBlank()) {
-            val local = _state.value
-            val summary = "Signed in with Google · Saved on device (${local.likedTracks.size} likes, ${local.playlists.size} playlists)"
-            _state.update {
-                it.copy(
-                    isSyncing = false,
-                    syncStatusText = "Saved on device",
-                    syncError = null
-                )
-            }
-            return@withContext Result.success(summary)
-        }
-        if (supabaseUrl.isBlank() || publishableKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Supabase is not configured."))
-        }
-
-        _state.update { it.copy(isSyncing = true, syncError = null, syncStatusText = "Syncing with cloud...") }
-        try {
-            val uid = session.user.id
-            val local = _state.value
-
-            // 1. Push local likes, dislikes, playlists, history
-            if (local.likedTracks.isNotEmpty()) {
-                val arr = JSONArray()
-                local.likedTracks.forEach { arr.put(trackRowJson(uid, it)) }
-                upsertBatch(session, "sd_liked_tracks", arr)
-            }
-            if (local.dislikedTracks.isNotEmpty()) {
-                val arr = JSONArray()
-                local.dislikedTracks.forEach { arr.put(trackRowJson(uid, it)) }
-                upsertBatch(session, "sd_disliked_tracks", arr)
-            }
-            if (local.playlists.isNotEmpty()) {
-                val plArr = JSONArray()
-                val ptArr = JSONArray()
-                local.playlists.forEach { pl ->
-                    plArr.put(
-                        JSONObject()
-                            .put("id", pl.id)
-                            .put("user_id", uid)
-                            .put("name", pl.name)
-                            .put("created_at_ms", pl.createdAtMs)
-                            .put("updated_at_ms", pl.updatedAtMs)
-                    )
-                    pl.tracks.forEachIndexed { idx, track ->
-                        ptArr.put(playlistTrackRowJson(uid, pl.id, track, idx))
-                    }
-                }
-                upsertBatch(session, "sd_playlists", plArr)
-                if (ptArr.length() > 0) upsertBatch(session, "sd_playlist_tracks", ptArr)
-            }
-            if (local.history.isNotEmpty()) {
-                val hArr = JSONArray()
-                local.history.take(80).forEach { entry ->
-                    hArr.put(
-                        trackRowJson(uid, entry.track)
-                            .put("played_at_ms", entry.playedAtMs)
-                            .put("play_count", entry.playCount)
-                    )
-                }
-                upsertBatch(session, "sd_listening_history", hArr)
-            }
-
-            // 2. Pull cloud records and merge
-            val remoteLiked = fetchJsonArray(session, "/rest/v1/sd_liked_tracks?user_id=eq.${encode(uid)}&order=updated_at.desc")
-                .let(::parseCloudTracks)
-            val remoteDisliked = fetchJsonArray(session, "/rest/v1/sd_disliked_tracks?user_id=eq.${encode(uid)}&order=updated_at.desc")
-                .let(::parseCloudTracks)
-            val remotePlaylistsJson = fetchJsonArray(session, "/rest/v1/sd_playlists?user_id=eq.${encode(uid)}&order=updated_at_ms.desc")
-            val remotePlaylistTracksJson = fetchJsonArray(session, "/rest/v1/sd_playlist_tracks?user_id=eq.${encode(uid)}&order=position.asc")
-            val remoteHistoryJson = fetchJsonArray(session, "/rest/v1/sd_listening_history?user_id=eq.${encode(uid)}&order=played_at_ms.desc&limit=120")
-
-            val mergedLiked = mergeTracks(local.likedTracks, remoteLiked)
-            val mergedDisliked = mergeTracks(local.dislikedTracks, remoteDisliked)
-                .filterNot { d -> mergedLiked.any { it.videoId == d.videoId } }
-
-            val remoteTracksByPl = HashMap<String, MutableList<QueueTrack>>()
-            for (i in 0 until remotePlaylistTracksJson.length()) {
-                val obj = remotePlaylistTracksJson.optJSONObject(i) ?: continue
-                val pid = obj.optString("playlist_id")
-                val track = parseCloudTrack(obj) ?: continue
-                if (pid.isNotBlank()) {
-                    remoteTracksByPl.getOrPut(pid) { mutableListOf() }.add(track)
-                }
-            }
-            val remotePlaylists = mutableListOf<UserPlaylist>()
-            for (i in 0 until remotePlaylistsJson.length()) {
-                val obj = remotePlaylistsJson.optJSONObject(i) ?: continue
-                val pid = obj.optString("id")
-                if (pid.isBlank()) continue
-                remotePlaylists.add(
-                    UserPlaylist(
-                        id = pid,
-                        name = obj.optString("name", "Playlist"),
-                        createdAtMs = obj.optLong("created_at_ms", System.currentTimeMillis()),
-                        updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
-                        tracks = remoteTracksByPl[pid].orEmpty()
-                    )
-                )
-            }
-            val mergedPlaylists = mergePlaylists(local.playlists, remotePlaylists)
-
-            val remoteHistory = mutableListOf<HistoryEntry>()
-            for (i in 0 until remoteHistoryJson.length()) {
-                val obj = remoteHistoryJson.optJSONObject(i) ?: continue
-                val track = parseCloudTrack(obj) ?: continue
-                remoteHistory.add(
-                    HistoryEntry(
-                        track = track,
-                        playedAtMs = obj.optLong("played_at_ms", System.currentTimeMillis()),
-                        playCount = obj.optInt("play_count", 1).coerceAtLeast(1)
-                    )
-                )
-            }
-            val mergedHistory = mergeHistory(local.history, remoteHistory)
-
-            val now = System.currentTimeMillis()
-            val summary = "Synced · ${mergedLiked.size} likes, ${mergedPlaylists.size} playlists"
-            val updated = _state.updateAndGet { cur ->
-                cur.copy(
-                    likedTracks = mergedLiked,
-                    likedIds = mergedLiked.mapTo(HashSet()) { it.videoId },
-                    dislikedTracks = mergedDisliked,
-                    dislikedIds = mergedDisliked.mapTo(HashSet()) { it.videoId },
-                    playlists = mergedPlaylists,
-                    history = mergedHistory,
-                    isSyncing = false,
-                    lastSyncedAtMs = now,
-                    syncStatusText = summary,
-                    syncError = null
-                )
-            }
-            persistToDisk(updated)
-            Result.success(summary)
-        } catch (e: Exception) {
-            val msg = e.message?.take(120) ?: "Cloud sync unavailable (run Supabase SQL tables first)"
-            _state.update {
-                it.copy(
-                    isSyncing = false,
-                    syncStatusText = "Saved locally · Cloud sync pending",
-                    syncError = msg
-                )
-            }
-            Result.failure(e)
-        }
-    }
-
-    private fun mergeTracks(local: List<QueueTrack>, remote: List<QueueTrack>): List<QueueTrack> {
-        val seen = LinkedHashMap<String, QueueTrack>()
-        local.forEach { seen[it.videoId] = it }
-        remote.forEach { seen.putIfAbsent(it.videoId, it) }
-        return seen.values.toList()
-    }
-
-    private fun mergePlaylists(local: List<UserPlaylist>, remote: List<UserPlaylist>): List<UserPlaylist> {
-        val map = LinkedHashMap<String, UserPlaylist>()
-        local.forEach { map[it.id] = it }
-        remote.forEach { r ->
-            val existing = map[r.id]
-            if (existing == null) {
-                map[r.id] = r
-            } else {
-                val mergedTracks = mergeTracks(existing.tracks, r.tracks)
-                map[r.id] = if (r.updatedAtMs > existing.updatedAtMs) {
-                    r.copy(tracks = mergedTracks)
-                } else {
-                    existing.copy(tracks = mergedTracks)
-                }
-            }
-        }
-        return map.values.sortedByDescending { it.updatedAtMs }
-    }
-
-    private fun mergeHistory(local: List<HistoryEntry>, remote: List<HistoryEntry>): List<HistoryEntry> {
-        val map = LinkedHashMap<String, HistoryEntry>()
-        (local + remote).forEach { entry ->
-            val existing = map[entry.track.videoId]
-            if (existing == null || entry.playedAtMs > existing.playedAtMs) {
-                map[entry.track.videoId] = entry.copy(
-                    playCount = maxOf(entry.playCount, existing?.playCount ?: 1)
-                )
-            }
-        }
-        return map.values.sortedByDescending { it.playedAtMs }.take(120)
-    }
-
-    private fun trackRowJson(userId: String, track: QueueTrack): JSONObject = JSONObject().apply {
-        put("user_id", userId)
-        put("video_id", track.videoId)
-        put("title", track.title)
-        put("artist", track.artist)
-        put("thumbnail", track.thumbnail)
-        put("duration", track.duration ?: "")
-        put("duration_seconds", track.durationSeconds ?: 0)
-        put("album_name", track.album?.name ?: "")
-        put("album_browse_id", track.album?.browseId ?: "")
-        put("artist_browse_id", track.artists.firstOrNull()?.browseId ?: "")
-    }
-
-    private fun playlistTrackRowJson(userId: String, playlistId: String, track: QueueTrack, position: Int): JSONObject =
-        trackRowJson(userId, track)
-            .put("playlist_id", playlistId)
-            .put("position", position)
-
-    private fun upsertRow(session: AuthSession, table: String, row: JSONObject) {
-        val conflict = when (table) {
-            "sd_playlists" -> "id"
-            "sd_playlist_tracks" -> "playlist_id,video_id"
-            else -> "user_id,video_id"
-        }
-        executeRest(
-            session = session,
-            path = "/rest/v1/$table?on_conflict=$conflict",
-            method = "POST",
-            body = row.toString(),
-            prefer = "resolution=merge-duplicates,return=minimal"
-        )
-    }
-
-    private fun upsertBatch(session: AuthSession, table: String, rows: JSONArray) {
-        val conflict = when (table) {
-            "sd_playlists" -> "id"
-            "sd_playlist_tracks" -> "playlist_id,video_id"
-            else -> "user_id,video_id"
-        }
-        executeRest(
-            session = session,
-            path = "/rest/v1/$table?on_conflict=$conflict",
-            method = "POST",
-            body = rows.toString(),
-            prefer = "resolution=merge-duplicates,return=minimal"
-        )
-    }
-
-    private fun deleteByVideoId(session: AuthSession, table: String, videoId: String) {
-        executeRest(
-            session = session,
-            path = "/rest/v1/$table?user_id=eq.${encode(session.user.id)}&video_id=eq.${encode(videoId)}",
-            method = "DELETE"
-        )
-    }
-
-    private fun fetchJsonArray(session: AuthSession, path: String): JSONArray {
-        val raw = executeRest(session = session, path = path, method = "GET")
-        return if (raw.trim().startsWith("[")) JSONArray(raw) else JSONArray()
-    }
-
-    private fun executeRest(
-        session: AuthSession,
-        path: String,
-        method: String,
-        body: String? = null,
-        prefer: String? = null
-    ): String {
-        val builder = Request.Builder()
-            .url("$supabaseUrl$path")
-            .header("apikey", publishableKey)
-            .header("Authorization", "Bearer ${session.accessToken}")
-            .header("Accept", "application/json")
-        if (!prefer.isNullOrBlank()) {
-            builder.header("Prefer", prefer)
-        }
-        when (method.uppercase()) {
-            "GET" -> builder.get()
-            "DELETE" -> builder.delete()
-            else -> builder.method(method.uppercase(), (body ?: "{}").toRequestBody(jsonMediaType))
-        }
-        httpClient.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Supabase HTTP ${resp.code}: ${text.take(140)}")
-            }
-            return text
-        }
-    }
-
-    private fun parseCloudTracks(arr: JSONArray): List<QueueTrack> {
-        val out = mutableListOf<QueueTrack>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            parseCloudTrack(obj)?.let(out::add)
-        }
-        return out
-    }
-
-    private fun parseCloudTrack(obj: JSONObject): QueueTrack? {
-        val vid = obj.optString("video_id").trim()
-        if (vid.isEmpty()) return null
-        val artistName = obj.optString("artist", "Unknown Artist").ifBlank { "Unknown Artist" }
-        val artistId = obj.optString("artist_browse_id").trim().ifBlank { null }
-        val albumName = obj.optString("album_name").trim()
-        val albumId = obj.optString("album_browse_id").trim().ifBlank { null }
-        return QueueTrack(
-            videoId = vid,
-            title = obj.optString("title", "Untitled").ifBlank { "Untitled" },
-            artist = artistName,
-            artists = listOf(MusicArtistRef(name = artistName, browseId = artistId)),
-            album = if (albumName.isNotEmpty()) MusicAlbumRef(name = albumName, browseId = albumId) else null,
-            thumbnail = obj.optString("thumbnail", ""),
-            duration = obj.optString("duration").trim().ifBlank { null },
-            durationSeconds = obj.optInt("duration_seconds", 0).takeIf { it > 0 }
-        )
     }
 
     private fun encodeTrack(t: QueueTrack): JSONObject = JSONObject().apply {
@@ -1169,6 +724,4 @@ class UserLibraryRepository(
             }
         }
     }
-
-    private fun encode(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 }

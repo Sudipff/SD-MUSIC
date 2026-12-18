@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,8 @@ import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 
 private val HOME_SKY_PILL = Color(0xFF8FD3FE)
 private val HOME_SKY_TEXT = Color(0xFF0A1622)
@@ -116,7 +119,15 @@ fun HomeDiscoverScreen(
         initialFirstVisibleItemScrollOffset = uiState.homeScrollOffset
     )
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+        snapshotFlow {
+            if (listState.isScrollInProgress) {
+                null
+            } else {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+        }
+            .filterNotNull()
+            .distinctUntilChanged()
             .collect { (index, offset) ->
                 onUpdateHomeScroll(index, offset)
             }
@@ -317,9 +328,7 @@ fun HomeDiscoverScreen(
                             IconButton(
                                 onClick = onRefreshPrepend,
                                 enabled = !uiState.isPullRefreshing,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("home_song_mixes_refresh")
+                                modifier = Modifier.testTag("home_song_mixes_refresh")
                             ) {
                                 if (uiState.isPullRefreshing) {
                                     CircularProgressIndicator(
@@ -341,6 +350,7 @@ fun HomeDiscoverScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .height(40.dp)
                                     .testTag("home_song_mixes_play_all")
                             ) {
@@ -435,10 +445,10 @@ fun HomeDiscoverScreen(
                                 contentPadding = PaddingValues(horizontal = hPad),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = uiState.featuredArtists,
-                                    key = { "art_${it.browseId ?: it.title}" }
-                                ) { artist ->
+                                    key = { idx, artist -> "art_${artist.browseId ?: artist.title}_$idx" }
+                                ) { _, artist ->
                                     Column(
                                         modifier = Modifier
                                             .width(96.dp)
@@ -482,7 +492,7 @@ fun HomeDiscoverScreen(
                 }
 
                 // 4. Horizontal Square Shelves (Speed dial, Listen together, Covers and remixes, From the community, etc.)
-                items(filteredSections, key = { "shelf_${it.id.id}" }) { shelf ->
+                itemsIndexed(filteredSections, key = { idx, shelf -> "shelf_${shelf.id.id}_$idx" }) { _, shelf ->
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = shelf.title,
@@ -495,10 +505,10 @@ fun HomeDiscoverScreen(
                             contentPadding = PaddingValues(horizontal = hPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = shelf.items.take(12),
-                                key = { "sh_${shelf.id.id}_${it.videoId ?: it.browseId ?: it.title}" }
-                            ) { item ->
+                                key = { idx, item -> "sh_${shelf.id.id}_${item.videoId ?: item.browseId ?: item.title}_$idx" }
+                            ) { _, item ->
                                 SquareHomeCard(
                                     item = item,
                                     cardSize = 144.dp,
@@ -546,7 +556,7 @@ fun HomeDiscoverScreen(
                 }
 
                 // Additional loaded recommendation batches
-                items(uiState.recBatches, key = { "batch_${it.page}" }) { batch ->
+                itemsIndexed(uiState.recBatches, key = { idx, batch -> "batch_${batch.page}_$idx" }) { _, batch ->
                     val batchItems = remember(batch.items, excludedIds) {
                         batch.items.filter { it.videoId == null || it.videoId !in excludedIds }
                     }
@@ -563,10 +573,10 @@ fun HomeDiscoverScreen(
                                 contentPadding = PaddingValues(horizontal = hPad),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = batchItems,
-                                    key = { "b_${batch.page}_${it.videoId ?: it.title}" }
-                                ) { item ->
+                                    key = { idx, item -> "b_${batch.page}_${item.videoId ?: item.title}_$idx" }
+                                ) { _, item ->
                                     SquareHomeCard(
                                         item = item,
                                         cardSize = 144.dp,
@@ -847,6 +857,7 @@ private fun HomeFloatingLiquidHeader(
         // Left circular User Avatar
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(44.dp)
                 .clip(CircleShape)
                 .border(1.dp, Color.White.copy(alpha = if (isDark) 0.25f else 0.6f), CircleShape)
@@ -876,7 +887,7 @@ private fun HomeFloatingLiquidHeader(
         // Smoothly animated "All" pill
         GlossyGlassSurface(
             modifier = Modifier
-                .height(42.dp)
+                .height(44.dp)
                 .graphicsLayer {
                     scaleX = allPillScale
                     scaleY = allPillScale
@@ -890,6 +901,7 @@ private fun HomeFloatingLiquidHeader(
         ) {
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .fillMaxHeight()
                     .background(allPillBg)
                     .clickable(onClick = onSelectAll)
@@ -931,7 +943,7 @@ private fun HomeFloatingLiquidHeader(
                 ) {
                     GlossyGlassSurface(
                         modifier = Modifier
-                            .height(42.dp)
+                            .height(44.dp)
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
                         shadowElevation = 4.dp,
@@ -941,6 +953,7 @@ private fun HomeFloatingLiquidHeader(
                     ) {
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .fillMaxHeight()
                                 .clickable(onClick = onToggleMoodRail)
                                 .padding(horizontal = 18.dp),
@@ -960,7 +973,7 @@ private fun HomeFloatingLiquidHeader(
                     // Right unified Liquid Glass Capsule (+ and Settings gear)
                     GlossyGlassSurface(
                         modifier = Modifier
-                            .height(44.dp)
+                            .height(48.dp)
                             .testTag("home_right_actions_pill"),
                         shape = CircleShape,
                         shadowElevation = 5.dp,
@@ -976,9 +989,7 @@ private fun HomeFloatingLiquidHeader(
                         ) {
                             IconButton(
                                 onClick = onCreatePlaylist,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("home_header_add_button")
+                                modifier = Modifier.testTag("home_header_add_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -989,9 +1000,7 @@ private fun HomeFloatingLiquidHeader(
                             }
                             IconButton(
                                 onClick = onOpenSettings,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("home_header_settings_button")
+                                modifier = Modifier.testTag("home_header_settings_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Settings,
@@ -1026,6 +1035,7 @@ private fun HomeFloatingLiquidHeader(
                         item(key = "mood_toggle_chip") {
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .height(38.dp)
                                     .clip(CircleShape)
                                     .background(HOME_SKY_PILL)
@@ -1074,6 +1084,7 @@ private fun HomeFloatingLiquidHeader(
                             )
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .height(38.dp)
                                     .graphicsLayer {
                                         scaleX = chipScale
@@ -1155,8 +1166,7 @@ private fun HomeSongMixRow(
             }
         }
         IconButton(
-            onClick = onMoreClick,
-            modifier = Modifier.size(44.dp)
+            onClick = onMoreClick
         ) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
@@ -1344,7 +1354,7 @@ private fun FeaturedSpotlightCard(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("home_play_spotlight_button")
                 ) {
                     Icon(
@@ -1371,7 +1381,7 @@ private fun FeaturedSpotlightCard(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("home_spotlight_play_next_button")
                 ) {
                     Icon(

@@ -226,9 +226,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             }
         }
     }
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-    val hideBottomForKeyboard = isImeVisible && currentScreen is MusicScreen.Search
-    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying && !hideBottomForKeyboard
+    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying
     val showMiniPlayer = hasActiveTrack && showBottomChrome
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
@@ -374,9 +372,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             BottomOverlayHost(
                 viewModel = viewModel,
                 currentScreen = currentScreen,
-                showMiniPlayer = showMiniPlayer,
-                showBottomNav = showBottomChrome,
-                hideForKeyboard = hideBottomForKeyboard,
+                hasActiveTrack = hasActiveTrack,
+                showBottomChrome = showBottomChrome,
                 isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
                 appBackdropBlurState = appBackdropBlurState,
                 triggerRestartApp = triggerRestartApp,
@@ -907,14 +904,21 @@ private fun LoginScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel)
 private fun BottomOverlayHost(
     viewModel: MusicViewModel,
     currentScreen: MusicScreen,
-    showMiniPlayer: Boolean,
-    showBottomNav: Boolean,
-    hideForKeyboard: Boolean,
+    hasActiveTrack: Boolean,
+    showBottomChrome: Boolean,
     isBottomNavHiddenByScroll: Boolean,
     appBackdropBlurState: BackdropBlurState,
     triggerRestartApp: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val hideForKeyboard = if (currentScreen is MusicScreen.Search) {
+        WindowInsets.ime.getBottom(density) > 0
+    } else {
+        false
+    }
+    val showBottomNav = showBottomChrome && !hideForKeyboard
+    val showMiniPlayer = hasActiveTrack && showBottomNav
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val activeBottomTab = when (currentScreen) {
@@ -924,7 +928,6 @@ private fun BottomOverlayHost(
         else -> BottomNavTab.HOME
     }
 
-    val density = LocalDensity.current
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
     val restingBottomAlignOffsetPx = with(density) { 7.dp.toPx() }
     val navHideProgress by animateFloatAsState(

@@ -2734,7 +2734,7 @@ class MusicApiClient(
             for (q in queries.take(3)) {
                 val searchUrl =
                     "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=10&p=1&q=${encodeUrl(q)}"
-                val json = runCatching { executeGetJson(searchUrl) }.getOrNull() ?: continue
+                val json = runCatching { executeGetJson(searchUrl, bypassHttpCache = true) }.getOrNull() ?: continue
                 val results = jsonArrayToObjectList(json.optJSONArray("results"))
 
                 for (item in results) {
@@ -2829,33 +2829,49 @@ class MusicApiClient(
                     try {
                         val authUrl =
                             "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeUrl(encryptedUrl)}&bitrate=$kbps&api_version=4&_format=json&ctx=web6dot0&_marker=0"
-                        val tokenJson = executeGetJson(authUrl)
+                        val tokenJson = executeGetJson(authUrl, bypassHttpCache = true)
                         val rawAuthUrl = tokenJson.optString("auth_url", "")
-                        if (rawAuthUrl.isEmpty()) return@async null
+                        if (rawAuthUrl.isEmpty()) return@async emptyList()
                         val parsedUri = URI(rawAuthUrl)
                         val directAacUrl = "https://aac.saavncdn.com${parsedUri.rawPath}"
-                        val chosenUrl = if (isSafeMediaUrl(directAacUrl)) directAacUrl else rawAuthUrl
-                        if (!isSafeMediaUrl(chosenUrl)) return@async null
-
-                        MusicAudioStreamOption(
-                            url = chosenUrl,
-                            mimeType = "audio/mp4",
-                            bitrate = kbps * 1000,
-                            audioQuality = when {
-                                kbps >= 320 -> "High (320k)"
-                                kbps >= 250 -> "High (256k)"
-                                kbps >= 150 -> "Standard (160k)"
-                                kbps >= 90 -> "Economy (96k)"
-                                else -> "Saver (64k)"
-                            },
-                            source = StreamSourceType.SAAVN,
-                            isFullTrack = true
-                        )
+                        val qualityLabel = when {
+                            kbps >= 320 -> "High (320k)"
+                            kbps >= 250 -> "High (256k)"
+                            kbps >= 150 -> "Standard (160k)"
+                            kbps >= 90 -> "Economy (96k)"
+                            else -> "Saver (64k)"
+                        }
+                        buildList {
+                            if (isSafeMediaUrl(directAacUrl)) {
+                                add(
+                                    MusicAudioStreamOption(
+                                        url = directAacUrl,
+                                        mimeType = "audio/mp4",
+                                        bitrate = kbps * 1000,
+                                        audioQuality = qualityLabel,
+                                        source = StreamSourceType.SAAVN,
+                                        isFullTrack = true
+                                    )
+                                )
+                            }
+                            if (rawAuthUrl != directAacUrl && isSafeMediaUrl(rawAuthUrl)) {
+                                add(
+                                    MusicAudioStreamOption(
+                                        url = rawAuthUrl,
+                                        mimeType = "audio/mp4",
+                                        bitrate = kbps * 1000,
+                                        audioQuality = qualityLabel,
+                                        source = StreamSourceType.SAAVN,
+                                        isFullTrack = true
+                                    )
+                                )
+                            }
+                        }
                     } catch (_: Exception) {
-                        null
+                        emptyList()
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll().flatten()
 
             resolved.distinctBy { it.url }.sortedByDescending { it.bitrate }
         } catch (_: Exception) {
@@ -2942,7 +2958,7 @@ class MusicApiClient(
             withTimeoutOrNull(4_500L) {
                 val url =
                     "https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeUrl(q)}&app_name=SDMusic"
-                val json = executeGetJson(url, mapOf("User-Agent" to LRCLIB_USER_AGENT))
+                val json = executeGetJson(url, mapOf("User-Agent" to LRCLIB_USER_AGENT), bypassHttpCache = true)
                 val list = jsonArrayToObjectList(json.optJSONArray("data"))
                 val artistWords = normArtist.split(" ").filter { it.length > 1 }
 
@@ -3303,7 +3319,7 @@ class MusicApiClient(
 
         val allStreams = mutableListOf<MusicAudioStreamOption>()
         if (title != "Unknown Track") {
-            val saavnDeferred = if (hintTitle.isBlank() || title != hintTitle) {
+            val saavnDeferred = if (hintTitle.isBlank() || title != hintTitle || durationSeconds != null) {
                 async { resolveSaavnFullStreams(title, artist, durationSeconds) }
             } else null
             val altDef = async {

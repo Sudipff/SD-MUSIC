@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -224,7 +225,7 @@ fun MixScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(mixSeeds, key = { "seed_${it.videoId}" }) { track ->
+                            itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
                                 Column(
                                     modifier = Modifier
                                         .width(148.dp)
@@ -314,7 +315,10 @@ fun MixScreen(
                         }
                     }
                 }
-                items(visibleMixes.take(20), key = { "mix_row_${it.videoId ?: it.title}" }) { item ->
+                itemsIndexed(
+                    items = visibleMixes.take(20),
+                    key = { idx, item -> "mix_row_${item.videoId ?: item.title}_$idx" }
+                ) { _, item ->
                     val isCurrent = item.videoId != null && item.videoId == activeVideoId
                     Row(
                         modifier = Modifier
@@ -396,10 +400,10 @@ fun MixScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(42.dp)) {
+                        IconButton(onClick = onCreatePlaylist) {
                             Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
                         }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                        IconButton(onClick = onOpenSettings) {
                             Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                         }
                     }

@@ -6,7 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -138,7 +138,7 @@ fun TrackMetadataCard(
                     TextButton(
                         onClick = onOpenLyrics,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Rounded.Lyrics, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
@@ -331,7 +331,7 @@ fun TrackMetadataCard(
                     onClick = { onPlayTrack(trackItem, listOf(trackItem) + visibleRelated) },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(
                         imageVector = if (isCurrent && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -352,7 +352,7 @@ fun TrackMetadataCard(
                     onClick = { onQueueTrack(trackItem) },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -368,7 +368,7 @@ fun TrackMetadataCard(
                 if (!albumBrowse.isNullOrBlank()) {
                     TextButton(
                         onClick = { onOpenAlbum(albumBrowse, data.album?.title ?: track.album?.name) },
-                        modifier = Modifier.heightIn(min = 44.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(
                             text = "Album",
@@ -465,7 +465,7 @@ fun ArtistMetadataCard(
                 TextButton(
                     onClick = { onOpenArtist(artist.browseId, artist.name) },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(
                         text = "Full profile",
@@ -531,6 +531,7 @@ fun ArtistMetadataCard(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable { bioExpanded = !bioExpanded }
                         )
                     }
@@ -612,11 +613,11 @@ fun ArtistMetadataCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(
+                    itemsIndexed(
                         items = releases,
-                        key = { it.browseId ?: it.title },
-                        contentType = { "release_thumb" }
-                    ) { rel ->
+                        key = { idx, it -> "meta_rel_${it.browseId ?: it.title}_$idx" },
+                        contentType = { _, _ -> "release_thumb" }
+                    ) { _, rel ->
                         Column(
                             modifier = Modifier
                                 .width(releaseWidth)
@@ -661,7 +662,7 @@ fun ArtistMetadataCard(
                         onClick = { onPlayTrack(visibleTopSongs.first(), visibleTopSongs) },
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 44.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -678,7 +679,7 @@ fun ArtistMetadataCard(
                     onClick = { onOpenArtist(artist.browseId, artist.name) },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Rounded.Person, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))

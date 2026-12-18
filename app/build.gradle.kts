@@ -5,20 +5,6 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
-val supabaseUrlProp: String = (project.findProperty("SD_MUSIC_SUPABASE_URL") as String?)
-    ?: System.getenv("SD_MUSIC_SUPABASE_URL")
-    ?: System.getenv("NEXT_PUBLIC_SUPABASE_URL")
-    ?: "https://kyqgydjhjldutuvtdhyk.supabase.co"
-
-val supabasePublishableKeyProp: String = (project.findProperty("SD_MUSIC_SUPABASE_PUBLISHABLE_KEY") as String?)
-    ?: System.getenv("SD_MUSIC_SUPABASE_PUBLISHABLE_KEY")
-    ?: System.getenv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")
-    ?: "sb_publishable_q_5yVd0yGNTIMdcrWfU1IA_ZHn8SqH1"
-
-val googleOAuthClientIdProp: String = (project.findProperty("SD_MUSIC_GOOGLE_CLIENT_ID") as String?)
-    ?: System.getenv("SD_MUSIC_GOOGLE_CLIENT_ID")
-    ?: "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com"
-
 val musicApiBaseUrlProp: String = ((project.findProperty("SD_MUSIC_API_BASE_URL") as String?)
     ?: System.getenv("SD_MUSIC_API_BASE_URL")
     ?: "https://sd-music.sudipdebnathgff1.workers.dev").trimEnd('/')
@@ -63,9 +49,6 @@ android {
         versionCode = ciVersionCode
         versionName = ciVersionName
 
-        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrlProp\"")
-        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKeyProp\"")
-        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientIdProp\"")
         buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrlProp\"")
         buildConfigField("String", "UPDATE_VERSION_URL", "\"$updateVersionUrlProp\"")
 
@@ -162,7 +145,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.coroutines.guava)
+    // implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.kotlinx.coroutines.play.services)
 
     implementation(platform(libs.firebase.bom))

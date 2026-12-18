@@ -1,5 +1,6 @@
 package com.sdmusic.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -100,6 +102,10 @@ fun LibraryScreen(
         visiblePlaylists.firstOrNull { it.id == openPlaylistId }
     }
 
+    BackHandler(enabled = openedPlaylist != null) {
+        openPlaylistId = null
+    }
+
     if (openedPlaylist != null) {
         UserPlaylistDetailView(
             playlist = openedPlaylist,
@@ -159,6 +165,7 @@ fun LibraryScreen(
                             val selected = selectedFilter == filter
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
                                     .background(
                                         if (selected) Color(0xFF8FD3FE)
@@ -463,7 +470,7 @@ fun LibraryScreen(
                             visibleHistory.take(8)
                         } else visibleHistory
                         val historyQueue = visibleHistory.map { it.track }
-                        items(visibleHistorySlice, key = { "hist_${it.track.videoId}" }) { entry ->
+                        itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
                             val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
                             LibraryTrackRow(
                                 track = entry.track,
@@ -494,7 +501,7 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(libraryState.dislikedTracks, key = { "dis_${it.videoId}" }) { track ->
+                        itemsIndexed(libraryState.dislikedTracks, key = { idx, tr -> "dis_${tr.videoId}_$idx" }) { _, track ->
                             LibraryTrackRow(
                                 track = track,
                                 isActive = false,
@@ -544,10 +551,10 @@ fun LibraryScreen(
                             modifier = Modifier.padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(42.dp)) {
+                            IconButton(onClick = { showCreateDialog = true }) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
                             }
-                            IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                            IconButton(onClick = onOpenSettings) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                             }
                         }
@@ -674,8 +681,7 @@ private fun UserPlaylistDetailView(
                 )
             }
         } else {
-            items(playlist.tracks, key = { "plt_${it.videoId}" }) { track ->
-                val idx = playlist.tracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+            itemsIndexed(playlist.tracks, key = { idx, tr -> "plt_${tr.videoId}_$idx" }) { idx, track ->
                 LibraryTrackRow(
                     track = track,
                     isActive = track.videoId == activeVideoId,

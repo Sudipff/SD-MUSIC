@@ -48,16 +48,11 @@ import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
-import com.sdmusic.app.ui.components.ArtworkImage
-import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
-
-private const val DEVELOPER_LOGO_URL =
-    "https://ouzymmnemjkzogggkqul.supabase.co/storage/v1/object/sign/Love%20dates/1792895968215.png?token=eyJraWQiOiJjOGJmZTE2ZS0yZWIyLTRiMTMtOWU4OC05NDZlYjFlNmIzYzIiLCJhbGciOiJIUzUxMiJ9.eyJ1cmwiOiJMb3ZlIGRhdGVzLzE3OTI4OTU5NjgyMTUucG5nIiwic2NvcGUiOiJkb3dubG9hZCIsImlhdCI6MTc5NzI1ODE0OSwiZXhwIjo0OTUwODU4MTQ5fQ.Ani8kccon-9X_C92X0aftf5ra7N5Sq1gGNRYyXPzww8lJYUAZFLBFwL1dl4o7BTkJ4Z-6ZhcjVirQ7e1LURM0w"
 
 private val AUDIO_QUALITY_CHOICES = listOf(64, 128, 192, 256, 320)
 
@@ -330,7 +325,7 @@ fun SettingsScreen(
                                     value = searchQuery,
                                     onValueChange = { searchQuery = it },
                                     singleLine = true,
-                                    textStyle = TextStyle(
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.textPrimary,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium
@@ -347,6 +342,7 @@ fun SettingsScreen(
                                     contentDescription = "Clear search",
                                     tint = colors.textSecondary,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(18.dp)
                                         .clickable { searchQuery = "" }
                                 )
@@ -686,14 +682,13 @@ fun SettingsScreen(
                                                 .border(2.dp, colors.skyAccent.copy(alpha = 0.65f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            ArtworkImage(
-                                                url = DEVELOPER_LOGO_URL,
+                                            Image(
+                                                painter = painterResource(id = R.drawable.sd_music_logo),
                                                 contentDescription = "Sudip Debnath",
+                                                contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .size(devAvatarInner)
-                                                    .clip(CircleShape),
-                                                shape = ArtworkShape.CIRCLE,
-                                                decodeSizePx = 320
+                                                    .clip(CircleShape)
                                             )
                                         }
 
@@ -1191,14 +1186,13 @@ fun SettingsScreen(
                                 .border(2.dp, colors.skyAccent.copy(alpha = 0.65f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            ArtworkImage(
-                                url = DEVELOPER_LOGO_URL,
+                            Image(
+                                painter = painterResource(id = R.drawable.sd_music_logo),
                                 contentDescription = "Sudip Debnath",
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(88.dp)
-                                    .clip(CircleShape),
-                                shape = ArtworkShape.CIRCLE,
-                                decodeSizePx = 300
+                                    .clip(CircleShape)
                             )
                         }
                         Spacer(Modifier.height(4.dp))

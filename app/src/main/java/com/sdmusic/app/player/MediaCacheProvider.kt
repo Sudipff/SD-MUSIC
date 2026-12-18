@@ -17,6 +17,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.WeakHashMap
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -57,6 +59,27 @@ object MediaCacheProvider {
             val evictor = LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES)
             return SimpleCache(cacheDir, evictor, dbProvider).also {
                 simpleCache = it
+            }
+        }
+    }
+
+    @Volatile
+    private var defaultStreamHttpClient: OkHttpClient? = null
+    private val derivedStreamClients = WeakHashMap<OkHttpClient, OkHttpClient>()
+
+    fun getOrCreateStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
+        if (baseClient == null) {
+            defaultStreamHttpClient?.let { return it }
+            synchronized(lock) {
+                return defaultStreamHttpClient ?: buildStreamOkHttpClient(null).also {
+                    defaultStreamHttpClient = it
+                }
+            }
+        }
+        synchronized(lock) {
+            derivedStreamClients[baseClient]?.let { return it }
+            return buildStreamOkHttpClient(baseClient).also {
+                derivedStreamClients[baseClient] = it
             }
         }
     }
@@ -137,9 +160,10 @@ object MediaCacheProvider {
         context: Context,
         streamHttpClient: OkHttpClient,
         streamUrl: String,
-        bytesToPreload: Long
+        bytesToPreload: Long,
+        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted }
     ): Boolean {
-        if (streamUrl.isBlank() || bytesToPreload <= 0L) return false
+        if (streamUrl.isBlank() || bytesToPreload <= 0L || !shouldContinue()) return false
         val cache = getCache(context)
         val dataSpec = DataSpec.Builder()
             .setUri(Uri.parse(streamUrl))
@@ -153,12 +177,21 @@ object MediaCacheProvider {
         val httpFactory = OkHttpDataSource.Factory(streamHttpClient)
             .setUserAgent(DEFAULT_USER_AGENT)
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
-        return runCatching {
-            CacheWriter(cacheDataSource, dataSpec, null, null).cache()
+        val progressListener = CacheWriter.ProgressListener { _, _, _ ->
+            if (!shouldContinue()) {
+                throw CancellationException("Prebuffer cancelled")
+            }
+        }
+        return try {
+            CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
             true
-        }.onFailure { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (!shouldContinue()) throw CancellationException("Prebuffer cancelled").apply { initCause(err) }
             Log.d(TAG, "Stream pre-buffer skipped: ${err.message}")
-        }.getOrDefault(false)
+            false
+        }
     }
 
     fun getCachedBytes(context: Context, streamUrl: String, length: Long = Long.MAX_VALUE): Long {

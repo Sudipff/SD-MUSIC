@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import androidx.compose.runtime.Immutable
 import com.sdmusic.app.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -132,6 +133,8 @@ class AppUpdateManager(
                 }
                 status
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val message = e.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
             val status = AppUpdateStatus.Error(message)
@@ -320,11 +323,12 @@ class AppUpdateManager(
         fun restartApp(activity: Activity) {
             val launchIntent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
             if (launchIntent?.component != null) {
-                val restartIntent = Intent.makeRestartActivityTask(launchIntent.component)
+                val restartIntent = Intent.makeRestartActivityTask(launchIntent.component).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
                 activity.startActivity(restartIntent)
             }
             activity.finishAffinity()
-            Runtime.getRuntime().exit(0)
         }
     }
 }

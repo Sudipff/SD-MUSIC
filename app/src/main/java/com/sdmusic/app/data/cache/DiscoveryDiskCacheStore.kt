@@ -52,7 +52,11 @@ data class CachedHomeFeedSnapshot(
 class DiscoveryDiskCacheStore(
     private val cacheRootDir: File
 ) {
-    private val mutex = Mutex()
+    private val homeMutex = Mutex()
+    private val metadataMutex = Mutex()
+    private val albumMutex = Mutex()
+    private val artistMutex = Mutex()
+    private val playlistMutex = Mutex()
 
     private val homeDir: File by lazy { File(cacheRootDir, "home_feeds").apply { mkdirs() } }
     private val metadataDir: File by lazy { File(cacheRootDir, "track_meta").apply { mkdirs() } }
@@ -61,7 +65,7 @@ class DiscoveryDiskCacheStore(
     private val playlistDir: File by lazy { File(cacheRootDir, "playlists").apply { mkdirs() } }
 
     suspend fun loadHomeFeed(feedKey: String): CachedHomeFeedSnapshot? = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        homeMutex.withLock {
             val file = File(homeDir, "home_${hashKey(feedKey)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
@@ -73,9 +77,10 @@ class DiscoveryDiskCacheStore(
     }
 
     suspend fun saveHomeFeed(snapshot: CachedHomeFeedSnapshot) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        homeMutex.withLock {
             val file = File(homeDir, "home_${hashKey(snapshot.feedKey)}.json")
             writeJsonAtomic(file, encodeHomeSnapshot(snapshot))
+            pruneCacheDirIfNeeded(homeDir, maxFiles = MAX_HOME_CACHE_FILES, maxAgeMs = MAX_CACHE_AGE_MS)
         }
     }
 
@@ -83,7 +88,7 @@ class DiscoveryDiskCacheStore(
         feedKey: String,
         transform: (CachedHomeFeedSnapshot) -> CachedHomeFeedSnapshot
     ) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        homeMutex.withLock {
             val file = File(homeDir, "home_${hashKey(feedKey)}.json")
             if (!file.exists()) return@withLock
             val current = runCatching { decodeHomeSnapshot(JSONObject(file.readText())) }.getOrNull()
@@ -96,7 +101,7 @@ class DiscoveryDiskCacheStore(
     suspend fun loadTrackMetadata(videoId: String): MusicTrackMetadataResponse? = withContext(Dispatchers.IO) {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return@withContext null
-        mutex.withLock {
+        metadataMutex.withLock {
             val file = File(metadataDir, "meta_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
@@ -110,16 +115,17 @@ class DiscoveryDiskCacheStore(
     suspend fun saveTrackMetadata(response: MusicTrackMetadataResponse) = withContext(Dispatchers.IO) {
         val cleanId = response.videoId.trim()
         if (cleanId.isEmpty()) return@withContext
-        mutex.withLock {
+        metadataMutex.withLock {
             val file = File(metadataDir, "meta_${hashKey(cleanId)}.json")
             writeJsonAtomic(file, encodeTrackMetadataResponse(response))
+            pruneCacheDirIfNeeded(metadataDir, maxFiles = MAX_DETAIL_CACHE_FILES, maxAgeMs = MAX_CACHE_AGE_MS)
         }
     }
 
     suspend fun loadAlbum(browseId: String): MusicAlbumDetails? = withContext(Dispatchers.IO) {
         val cleanId = browseId.trim()
         if (cleanId.isEmpty()) return@withContext null
-        mutex.withLock {
+        albumMutex.withLock {
             val file = File(albumDir, "album_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
@@ -131,16 +137,17 @@ class DiscoveryDiskCacheStore(
     suspend fun saveAlbum(details: MusicAlbumDetails) = withContext(Dispatchers.IO) {
         val cleanId = details.browseId.trim()
         if (cleanId.isEmpty()) return@withContext
-        mutex.withLock {
+        albumMutex.withLock {
             val file = File(albumDir, "album_${hashKey(cleanId)}.json")
             writeJsonAtomic(file, encodeAlbumDetails(details))
+            pruneCacheDirIfNeeded(albumDir, maxFiles = MAX_DETAIL_CACHE_FILES, maxAgeMs = MAX_CACHE_AGE_MS)
         }
     }
 
     suspend fun loadArtist(browseId: String): MusicArtistDetails? = withContext(Dispatchers.IO) {
         val cleanId = browseId.trim()
         if (cleanId.isEmpty()) return@withContext null
-        mutex.withLock {
+        artistMutex.withLock {
             val file = File(artistDir, "artist_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
@@ -152,16 +159,17 @@ class DiscoveryDiskCacheStore(
     suspend fun saveArtist(details: MusicArtistDetails) = withContext(Dispatchers.IO) {
         val cleanId = details.browseId.trim()
         if (cleanId.isEmpty()) return@withContext
-        mutex.withLock {
+        artistMutex.withLock {
             val file = File(artistDir, "artist_${hashKey(cleanId)}.json")
             writeJsonAtomic(file, encodeArtistDetails(details))
+            pruneCacheDirIfNeeded(artistDir, maxFiles = MAX_DETAIL_CACHE_FILES, maxAgeMs = MAX_CACHE_AGE_MS)
         }
     }
 
     suspend fun loadPlaylist(playlistId: String): MusicPlaylistDetails? = withContext(Dispatchers.IO) {
         val cleanId = playlistId.removePrefix("VL").trim()
         if (cleanId.isEmpty()) return@withContext null
-        mutex.withLock {
+        playlistMutex.withLock {
             val file = File(playlistDir, "playlist_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
@@ -173,9 +181,32 @@ class DiscoveryDiskCacheStore(
     suspend fun savePlaylist(details: MusicPlaylistDetails) = withContext(Dispatchers.IO) {
         val cleanId = details.playlistId.removePrefix("VL").trim()
         if (cleanId.isEmpty()) return@withContext
-        mutex.withLock {
+        playlistMutex.withLock {
             val file = File(playlistDir, "playlist_${hashKey(cleanId)}.json")
             writeJsonAtomic(file, encodePlaylistDetails(details))
+            pruneCacheDirIfNeeded(playlistDir, maxFiles = MAX_DETAIL_CACHE_FILES, maxAgeMs = MAX_CACHE_AGE_MS)
+        }
+    }
+
+    private fun pruneCacheDirIfNeeded(dir: File, maxFiles: Int, maxAgeMs: Long) {
+        runCatching {
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            val fresh = mutableListOf<File>()
+            for (f in files) {
+                if (f.lastModified() in 1L until cutoff) {
+                    f.delete()
+                } else {
+                    fresh.add(f)
+                }
+            }
+            if (fresh.size > maxFiles) {
+                fresh.sortBy { it.lastModified() }
+                val excess = fresh.size - maxFiles
+                for (i in 0 until excess) {
+                    fresh[i].delete()
+                }
+            }
         }
     }
 
@@ -630,5 +661,8 @@ class DiscoveryDiskCacheStore(
 
     private companion object {
         private const val TAG = "DiscoveryDiskCache"
+        private const val MAX_HOME_CACHE_FILES = 24
+        private const val MAX_DETAIL_CACHE_FILES = 150
+        private const val MAX_CACHE_AGE_MS = 14L * 24L * 60L * 60L * 1000L
     }
 }

@@ -31,41 +31,75 @@ class PlaybackSessionStore(private val context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val diskWriteLock = Any()
+
+    @Volatile
+    private var inMemoryCache: PersistedPlaybackSession? = null
+
+    @Volatile
+    private var cacheInitialized: Boolean = false
+
     fun save(session: PersistedPlaybackSession, commitImmediately: Boolean = false) {
         if (!MusicApiClient.isValidVideoId(session.activeTrack.videoId)) return
-        runCatching {
-            val (boundedQueue, boundedIndex) = boundQueueWindow(
-                queue = session.queue,
-                currentTrackIndex = session.currentTrackIndex,
-                activeTrack = session.activeTrack
-            )
-            val root = JSONObject().apply {
-                put("version", SCHEMA_VERSION)
-                put("savedAtMs", session.savedAtMs)
-                put("currentTrackIndex", boundedIndex)
-                put("positionMs", session.positionMs.coerceAtLeast(0L))
-                put("durationMs", session.durationMs.coerceAtLeast(0L))
-                put("shuffleEnabled", session.shuffleEnabled)
-                put("repeatMode", session.repeatMode.name)
-                put("activeTrack", encodeTrack(session.activeTrack))
-                put("queue", JSONArray().apply {
-                    boundedQueue.forEach { put(encodeTrack(it)) }
-                })
+        val (boundedQueue, boundedIndex) = boundQueueWindow(
+            queue = session.queue,
+            currentTrackIndex = session.currentTrackIndex,
+            activeTrack = session.activeTrack
+        )
+        val normalized = session.copy(
+            queue = boundedQueue,
+            currentTrackIndex = boundedIndex,
+            positionMs = session.positionMs.coerceAtLeast(0L),
+            durationMs = session.durationMs.coerceAtLeast(0L)
+        )
+        inMemoryCache = normalized
+        cacheInitialized = true
+        if (commitImmediately) {
+            writeSessionToPrefs(normalized, commit = true)
+        } else {
+            ioExecutor.execute {
+                writeSessionToPrefs(normalized, commit = false)
             }
-            val editor = prefs.edit().putString(KEY_SESSION_JSON, root.toString())
-            if (commitImmediately) {
-                editor.commit()
-            } else {
-                editor.apply()
+        }
+    }
+
+    private fun writeSessionToPrefs(session: PersistedPlaybackSession, commit: Boolean) {
+        synchronized(diskWriteLock) {
+            runCatching {
+                val root = JSONObject().apply {
+                    put("version", SCHEMA_VERSION)
+                    put("savedAtMs", session.savedAtMs)
+                    put("currentTrackIndex", session.currentTrackIndex)
+                    put("positionMs", session.positionMs)
+                    put("durationMs", session.durationMs)
+                    put("shuffleEnabled", session.shuffleEnabled)
+                    put("repeatMode", session.repeatMode.name)
+                    put("activeTrack", encodeTrack(session.activeTrack))
+                    put("queue", JSONArray().apply {
+                        session.queue.forEach { put(encodeTrack(it)) }
+                    })
+                }
+                val editor = prefs.edit().putString(KEY_SESSION_JSON, root.toString())
+                if (commit) {
+                    editor.commit()
+                } else {
+                    editor.apply()
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to persist playback session", err)
             }
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to persist playback session", err)
         }
     }
 
     fun load(): PersistedPlaybackSession? {
-        val raw = prefs.getString(KEY_SESSION_JSON, null)?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching {
+        if (cacheInitialized) return inMemoryCache
+        val raw = prefs.getString(KEY_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
+        if (raw == null) {
+            cacheInitialized = true
+            return null
+        }
+        val parsed = runCatching {
             val root = JSONObject(raw)
             val activeObj = root.optJSONObject("activeTrack") ?: return null
             val activeTrack = parseTrack(activeObj) ?: return null
@@ -96,14 +130,24 @@ class PlaybackSessionStore(private val context: Context) {
         }.onFailure { err ->
             Log.w(TAG, "Failed to restore playback session", err)
         }.getOrNull()
+        inMemoryCache = parsed
+        cacheInitialized = true
+        return parsed
     }
 
     fun clear(commitImmediately: Boolean = false) {
-        val editor = prefs.edit().remove(KEY_SESSION_JSON)
+        inMemoryCache = null
+        cacheInitialized = true
         if (commitImmediately) {
-            editor.commit()
+            synchronized(diskWriteLock) {
+                prefs.edit().remove(KEY_SESSION_JSON).commit()
+            }
         } else {
-            editor.apply()
+            ioExecutor.execute {
+                synchronized(diskWriteLock) {
+                    prefs.edit().remove(KEY_SESSION_JSON).apply()
+                }
+            }
         }
     }
 

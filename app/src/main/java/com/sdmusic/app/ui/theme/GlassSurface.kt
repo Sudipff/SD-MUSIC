@@ -180,7 +180,7 @@ class BackdropBlurState internal constructor(
 
     internal fun notifySourceDrawn() {
         if (targetInvalidators.isEmpty()) return
-        for (invalidate in targetInvalidators) {
+        for (invalidate in targetInvalidators.toList()) {
             invalidate()
         }
     }
@@ -995,21 +995,22 @@ fun GlassFilterChip(
                 )
                 .background(ambientGlowBrush)
         )
+        val glossBrush = remember(selected, isDark) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = if (selected) 0.32f else if (isDark) 0.20f else 0.58f),
+                    0.45f to Color.White.copy(alpha = 0.04f),
+                    1.0f to Color.Transparent
+                )
+            )
+        }
         // Frosted glass sheen + catchlight + crisp border
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(glassFillBrush)
                 .drawBehind {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.White.copy(alpha = if (selected) 0.32f else if (isDark) 0.20f else 0.58f),
-                                0.45f to Color.White.copy(alpha = 0.04f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                    )
+                    drawRect(brush = glossBrush)
                 }
                 .border(1.dp, rimBrush, shape)
         )

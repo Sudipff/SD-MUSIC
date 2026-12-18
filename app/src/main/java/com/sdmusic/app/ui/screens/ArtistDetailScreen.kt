@@ -348,11 +348,11 @@ fun ArtistDetailScreen(
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    items(
+                                    itemsIndexed(
                                         items = artistDetails.relatedArtists,
-                                        key = { it.browseId ?: it.title },
-                                        contentType = { "related_artist" }
-                                    ) { rel ->
+                                        key = { idx, it -> "rel_${it.browseId ?: it.title}_$idx" },
+                                        contentType = { _, _ -> "related_artist" }
+                                    ) { _, rel ->
                                         Column(
                                             modifier = Modifier
                                                 .width(104.dp)
@@ -440,11 +440,11 @@ private fun ArtistReleaseStrip(
             fontWeight = FontWeight.Bold
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(
+            itemsIndexed(
                 items = items,
-                key = { it.browseId ?: it.title },
-                contentType = { "release_card" }
-            ) { release ->
+                key = { idx, it -> "relcard_${it.browseId ?: it.title}_$idx" },
+                contentType = { _, _ -> "release_card" }
+            ) { _, release ->
                 Surface(
                     onClick = { release.browseId?.let { onOpenAlbum(it, release.title) } },
                     shape = RoundedCornerShape(16.dp),

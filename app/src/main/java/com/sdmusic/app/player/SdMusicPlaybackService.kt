@@ -4,11 +4,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -64,6 +70,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var stoppedForTaskRemoval = false
+    @Volatile
+    private var lastLoadingTitle = ""
+    @Volatile
+    private var lastLoadingArtist = ""
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -86,7 +96,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val baseClient = (applicationContext as? SdMusicApplication)?.sharedHttpClient
         val defaultUserAgent = MediaCacheProvider.DEFAULT_USER_AGENT
-        val streamHttpClient = MediaCacheProvider.buildStreamOkHttpClient(baseClient)
+        val streamHttpClient = MediaCacheProvider.getOrCreateStreamOkHttpClient(baseClient)
 
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
             .setUserAgent(defaultUserAgent)
@@ -163,7 +173,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val executor = Executors.newCachedThreadPool()
+        val executor = Executors.newFixedThreadPool(3)
         bitmapExecutor = executor
         val bitmapLoader = CacheBitmapLoader(
             DataSourceBitmapLoader(
@@ -211,6 +221,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         stoppedForTaskRemoval = false
+        if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
+            intent.getStringExtra(EXTRA_LOADING_TITLE)?.takeIf { it.isNotBlank() }?.let { lastLoadingTitle = it }
+            intent.getStringExtra(EXTRA_LOADING_ARTIST)?.let { lastLoadingArtist = it }
+            ensureForegroundNotificationNow()
+        }
         return super.onStartCommand(intent, flags, startId)
     }
 
@@ -220,13 +235,59 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
+    private fun ensureForegroundNotificationNow() {
+        val session = mediaSession ?: return
+        val player = session.player
+        val title = lastLoadingTitle.ifBlank {
+            player.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                ?: getString(R.string.app_name)
+        }
+        val artist = lastLoadingArtist.ifBlank {
+            player.currentMediaItem?.mediaMetadata?.artist?.toString().orEmpty()
+        }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_NOW_PLAYING, true)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle(title)
+            .setContentText(artist.ifBlank { "Playing in background" })
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, PLAYBACK_NOTIFICATION_ID, notification, fgsType)
+        }
+        if (player.mediaItemCount > 0 || playbackDelegate()?.isTransitioningTrack() == true) {
+            runCatching { onUpdateNotification(session, true) }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
         if (stoppedForTaskRemoval) {
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             return
         }
+        val player = session.player
         val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
-        super.onUpdateNotification(session, startInForegroundRequired || isTransitioning)
+        val keepForeground = startInForegroundRequired ||
+            isTransitioning ||
+            (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
+        super.onUpdateNotification(session, keepForeground)
     }
 
     /**
@@ -304,6 +365,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 )
         ) {
             stopSelf()
+        } else {
+            mediaSession?.let { session ->
+                runCatching { onUpdateNotification(session, true) }
+            }
         }
     }
 
@@ -436,6 +501,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
+        const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
+        private const val EXTRA_LOADING_TITLE = "com.sdmusic.app.EXTRA_LOADING_TITLE"
+        private const val EXTRA_LOADING_ARTIST = "com.sdmusic.app.EXTRA_LOADING_ARTIST"
 
         internal const val MIN_BUFFER_MS = 15_000
         internal const val MAX_BUFFER_MS = 50_000
@@ -462,6 +530,24 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         private val _audioSessionIdFlow = MutableStateFlow(0)
         val audioSessionIdFlow: StateFlow<Int> = _audioSessionIdFlow.asStateFlow()
+
+        fun startForegroundPlaybackIfPossible(
+            context: Context,
+            title: String = "",
+            artist: String = ""
+        ) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, SdMusicPlaybackService::class.java).apply {
+                action = ACTION_START_FOREGROUND_PLAYBACK
+                if (title.isNotBlank()) putExtra(EXTRA_LOADING_TITLE, title)
+                if (artist.isNotBlank()) putExtra(EXTRA_LOADING_ARTIST, artist)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(appCtx, intent)
+            }.onFailure {
+                runCatching { appCtx.startService(intent) }
+            }
+        }
 
         fun refreshNotification() {
             activeService?.triggerNotificationRefresh()

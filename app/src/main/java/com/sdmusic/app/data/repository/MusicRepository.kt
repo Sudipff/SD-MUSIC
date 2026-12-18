@@ -11,9 +11,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 class MusicRepository(
@@ -29,7 +35,7 @@ class MusicRepository(
 
     private val cacheContext: android.content.Context? = appContext?.applicationContext
     private val prebufferClient: okhttp3.OkHttpClient? = if (appContext != null) {
-        MediaCacheProvider.buildStreamOkHttpClient(streamHttpClient)
+        MediaCacheProvider.getOrCreateStreamOkHttpClient(streamHttpClient)
     } else {
         null
     }
@@ -242,29 +248,39 @@ class MusicRepository(
         isOfflineFilePresent: (String) -> Boolean = { false },
         onTrackUnavailable: (suspend (QueueTrack, Throwable?, MusicStreamResponse?) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
-        val seenIds = HashSet<String>()
-        for (candidate in tracks) {
-            ensureActive()
-            val vid = candidate.videoId
-            if (vid.isBlank() || !seenIds.add(vid)) continue
-            if (isOfflineFilePresent(vid)) continue
+        val uniqueCandidates = tracks
+            .filter { it.videoId.isNotBlank() }
+            .distinctBy { it.videoId }
+            .filterNot { isOfflineFilePresent(it.videoId) }
+        if (uniqueCandidates.isEmpty()) return@withContext
 
-            val streamRes = try {
-                getAudioStreams(vid, candidate.title, candidate.artist)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onTrackUnavailable?.invoke(candidate, e, null)
-                continue
-            }
+        val semaphore = Semaphore(2)
+        coroutineScope {
+            uniqueCandidates.map { candidate ->
+                async {
+                    semaphore.withPermit {
+                        ensureActive()
+                        val vid = candidate.videoId
+                        val streamRes = try {
+                            getAudioStreams(vid, candidate.title, candidate.artist)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onTrackUnavailable?.invoke(candidate, e, null)
+                            return@withPermit
+                        }
 
-            if (streamRes.streams.isEmpty()) {
-                onTrackUnavailable?.invoke(candidate, null, streamRes)
-                continue
-            }
+                        if (streamRes.streams.isEmpty()) {
+                            onTrackUnavailable?.invoke(candidate, null, streamRes)
+                            return@withPermit
+                        }
 
-            prebufferStreamResponse(streamRes, preloadBytesPerTrack)
+                        prebufferStreamResponse(streamRes, preloadBytesPerTrack)
+                    }
+                }
+            }.awaitAll()
         }
+        Unit
     }
 
     suspend fun prebufferStreamResponse(
@@ -289,7 +305,8 @@ class MusicRepository(
             context = ctx,
             streamHttpClient = client,
             streamUrl = progressiveOption.url,
-            bytesToPreload = preloadBytesPerTrack
+            bytesToPreload = preloadBytesPerTrack,
+            shouldContinue = { coroutineContext.isActive }
         )
     }
 

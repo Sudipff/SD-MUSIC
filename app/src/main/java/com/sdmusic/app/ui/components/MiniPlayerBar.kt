@@ -165,7 +165,6 @@ fun MiniPlayerBar(
                     onClick = onToggleLike,
                     interactionSource = likeInteraction,
                     modifier = Modifier
-                        .size(44.dp)
                         .pressScale(likeInteraction, pressedScale = 0.88f)
                         .testTag("mini_player_like_button")
                 ) {
@@ -183,7 +182,6 @@ fun MiniPlayerBar(
                     onClick = onTogglePlayPause,
                     interactionSource = playInteraction,
                     modifier = Modifier
-                        .size(44.dp)
                         .pressScale(playInteraction, pressedScale = 0.88f)
                         .testTag("mini_player_play_pause_button")
                 ) {

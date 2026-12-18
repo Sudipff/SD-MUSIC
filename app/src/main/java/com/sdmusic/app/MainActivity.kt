@@ -48,9 +48,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-        }
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         volumeControlStream = AudioManager.STREAM_MUSIC
         requestNotificationsIfNeeded()
@@ -63,11 +60,6 @@ class MainActivity : ComponentActivity() {
                 SdMusicApp(viewModel = musicViewModel)
             }
         }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        musicViewModel.restorePlaybackSessionIfNeeded()
     }
 
     override fun onResume() {
@@ -86,12 +78,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        musicViewModel.persistPlaybackSession(commitImmediately = true)
+        musicViewModel.persistPlaybackSession(commitImmediately = false)
         super.onStop()
     }
 
     override fun onDestroy() {
-        musicViewModel.persistPlaybackSession(commitImmediately = true)
+        musicViewModel.persistPlaybackSession(commitImmediately = false)
         super.onDestroy()
     }
 

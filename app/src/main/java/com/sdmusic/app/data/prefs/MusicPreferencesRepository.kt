@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import java.io.IOException
 
 private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -86,6 +87,9 @@ class MusicPreferencesRepository(private val context: Context) {
         val MAIN_LYRICS_PROVIDER = stringPreferencesKey("main_lyrics_provider_v1")
     }
 
+    @Volatile
+    private var lastSyncedKeepPlaybackFlag: Boolean? = null
+
     val preferencesFlow: Flow<MusicUserPreferences> = context.musicPrefsDataStore.data
         .catch { err ->
             if (err is IOException) emit(emptyPreferences()) else throw err
@@ -98,9 +102,7 @@ class MusicPreferencesRepository(private val context: Context) {
             val theme = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
             val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
             val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
-
             val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] ?: true
-            setKeepPlaybackWhenAppClosedSync(context, keepPlayback, commit = false)
 
             MusicUserPreferences(
                 searchSource = source,
@@ -120,6 +122,12 @@ class MusicPreferencesRepository(private val context: Context) {
             )
         }
         .distinctUntilChanged()
+        .onEach { mapped ->
+            if (lastSyncedKeepPlaybackFlag != mapped.keepPlaybackWhenAppClosed) {
+                lastSyncedKeepPlaybackFlag = mapped.keepPlaybackWhenAppClosed
+                setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = false)
+            }
+        }
         .flowOn(Dispatchers.Default)
 
     suspend fun setSearchSource(source: MusicSearchSource) {

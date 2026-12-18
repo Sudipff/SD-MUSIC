@@ -142,7 +142,7 @@ fun ArtworkImage(
                 .memoryCacheKey(cacheKey)
                 .diskCacheKey(resolvedUrl)
                 .allowRgb565(false)
-                .precision(Precision.EXACT)
+                .precision(Precision.AUTOMATIC)
                 .scale(Scale.FIT)
                 .crossfade(100)
                 .apply {

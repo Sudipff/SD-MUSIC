@@ -80,13 +80,16 @@ class FirestoreLikedTracksRepository(
             }
             val docRef = likedCollection(uid).document(track.videoId)
             docPath = docRef.path
-            val existingSnap = docRef.get().await()
-            if (existingSnap.exists()) {
-                opType = OperationType.UPDATE
+            opType = OperationType.UPDATE
+            try {
                 docRef.update(LikedTrackDoc.toUpdateMap(track, likedAtMs)).await()
-            } else {
-                opType = OperationType.CREATE
-                docRef.set(LikedTrackDoc.toCreateMap(uid, track, likedAtMs)).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    opType = OperationType.CREATE
+                    docRef.set(LikedTrackDoc.toCreateMap(uid, track, likedAtMs)).await()
+                } else {
+                    throw e
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

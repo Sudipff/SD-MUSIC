@@ -41,8 +41,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
 sealed interface MusicScreen {
@@ -161,7 +164,7 @@ class MusicViewModel(
     val themeMode: StateFlow<AppThemeMode> = preferences
         .map { it.themeMode }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.SYSTEM)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.DARK)
 
     val playerState: StateFlow<MusicPlayerUiState> = playerController.state
 
@@ -192,9 +195,12 @@ class MusicViewModel(
     private val _uiState = MutableStateFlow(MusicBrowserUiState())
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
-    private val seenRecVideoIds = HashSet<String>()
-    private val seenSpotlightVideoIds = HashSet<String>()
-    private val failedVideoIdSet = HashSet<String>()
+    private val seenRecVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val seenSpotlightVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val failedVideoIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val verifiedPlayableVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val inFlightVerificationIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val activeVerificationJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var discoveryJob: Job? = null
@@ -301,7 +307,7 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             initialLibraryLoadJob.join()
-            preferencesRepository.preferencesFlow
+            preferences
                 .distinctUntilChangedBy { Triple(it.searchSource, it.selectedLanguages, it.preferredAudioQuality) }
                 .collect { collectedPrefs ->
                     val nextKey = "${collectedPrefs.searchSource.apiValue}|${_uiState.value.selectedMood}|${collectedPrefs.selectedLanguages.joinToString(",")}"
@@ -473,6 +479,16 @@ class MusicViewModel(
                     userLibraryRepository.clearAccountDataOnSignOut()
                     preferencesRepository.resetToDefaults()
                 }
+                searchJob?.cancel()
+                searchMoreJob?.cancel()
+                suggestionJob?.cancel()
+                detailJob?.cancel()
+                spotlightMetadataJob?.cancel()
+                seenRecVideoIds.clear()
+                seenSpotlightVideoIds.clear()
+                lastLoadedTasteSignature = ""
+                cancelBackgroundTrackVerification()
+                verifiedPlayableVideoIds.clear()
                 failedVideoIdSet.clear()
                 _uiState.update { it.copy(failedVideoIds = emptySet()) }
                 _authState.update {
@@ -661,6 +677,7 @@ class MusicViewModel(
 
     override fun onCleared() {
         playerController.persistPlaybackSession(commitImmediately = true)
+        cancelBackgroundTrackVerification()
         super.onCleared()
         authStateUnsubscribe?.invoke()
         authStateUnsubscribe = null
@@ -783,7 +800,8 @@ class MusicViewModel(
     private fun markAndHideFailedTrack(
         track: QueueTrack,
         error: PlaybackError? = null,
-        audioUrl: String? = null
+        audioUrl: String? = null,
+        showNotice: Boolean = true
     ) {
         val vid = track.videoId
         if (vid.isBlank()) return
@@ -791,6 +809,7 @@ class MusicViewModel(
         if (!networkMonitor.checkCurrentConnectivity()) return
 
         val newlyAdded = failedVideoIdSet.add(vid)
+        verifiedPlayableVideoIds.remove(vid)
         purgeHiddenTracksFromUiAndQueue()
 
         viewModelScope.launch(vmErrorHandler) {
@@ -808,9 +827,88 @@ class MusicViewModel(
             }
         }
 
-        if (newlyAdded) {
+        if (newlyAdded && showNotice) {
             showErrorNotice("Hid \"${track.title}\" (marked unplayable)")
         }
+    }
+
+    private fun cancelBackgroundTrackVerification() {
+        activeVerificationJobs.toList().forEach { it.cancel() }
+        activeVerificationJobs.clear()
+        inFlightVerificationIds.clear()
+    }
+
+    private fun verifyTrackUrlsInBackground(items: List<MusicSearchItem>) {
+        if (items.isEmpty()) return
+        val tracks = items.mapNotNull { item ->
+            if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                item.toQueueTrack()
+            } else {
+                null
+            }
+        }
+        verifyQueueTracksInBackground(tracks)
+    }
+
+    private fun verifyQueueTracksInBackground(tracks: List<QueueTrack>) {
+        if (tracks.isEmpty()) return
+        val offlineIds = userLibraryRepository.state.value.offlineIds
+        val candidates = tracks
+            .asSequence()
+            .filter { track ->
+                val vid = track.videoId
+                vid.isNotBlank() &&
+                    vid !in offlineIds &&
+                    vid !in failedVideoIdSet &&
+                    vid !in verifiedPlayableVideoIds &&
+                    inFlightVerificationIds.add(vid)
+            }
+            .take(20)
+            .toList()
+        if (candidates.isEmpty()) return
+
+        lateinit var job: Job
+        job = viewModelScope.launch(vmErrorHandler) {
+            try {
+                if (!withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }) {
+                    return@launch
+                }
+                val semaphore = Semaphore(3)
+                candidates.forEach { track ->
+                    launch {
+                        semaphore.withPermit {
+                            val result = repository.verifyTrackUrl(
+                                videoId = track.videoId,
+                                hintTitle = track.title,
+                                hintArtist = track.artist
+                            )
+                            when (result) {
+                                TrackUrlVerificationResult.VALID -> {
+                                    verifiedPlayableVideoIds.add(track.videoId)
+                                }
+                                TrackUrlVerificationResult.INVALID -> {
+                                    if (networkMonitor.checkCurrentConnectivity()) {
+                                        markAndHideFailedTrack(
+                                            track = track,
+                                            error = PlaybackError(
+                                                code = PlaybackErrorCode.UNAVAILABLE,
+                                                message = "Background stream check returned unplayable."
+                                            ),
+                                            showNotice = false
+                                        )
+                                    }
+                                }
+                                TrackUrlVerificationResult.NETWORK_ERROR -> Unit
+                            }
+                        }
+                    }
+                }
+            } finally {
+                candidates.forEach { inFlightVerificationIds.remove(it.videoId) }
+            }
+        }
+        activeVerificationJobs.add(job)
+        job.invokeOnCompletion { activeVerificationJobs.remove(job) }
     }
 
     fun openAlbum(browseId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
@@ -832,6 +930,15 @@ class MusicViewModel(
                     else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
                 }
                 _uiState.update { it.copy(albumDetails = sanitized, albumLoading = false, albumError = null) }
+                verifyQueueTracksInBackground(
+                    sanitized.tracks.map { tr ->
+                        tr.toQueueTrack(
+                            fallbackThumbnail = sanitized.thumbnail,
+                            albumRef = MusicAlbumRef(name = sanitized.title, browseId = sanitized.browseId),
+                            fallbackArtists = sanitized.artists
+                        )
+                    }
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -867,6 +974,7 @@ class MusicViewModel(
                     if (kept.size == details.topSongs.size) details else details.copy(topSongs = kept)
                 }
                 _uiState.update { it.copy(artistDetails = sanitized, artistLoading = false, artistError = null) }
+                verifyTrackUrlsInBackground(sanitized.topSongs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -903,6 +1011,17 @@ class MusicViewModel(
                     else details.copy(tracks = kept, trackCount = "${kept.size} tracks")
                 }
                 _uiState.update { it.copy(playlistDetails = sanitized, playlistLoading = false, playlistError = null) }
+                val fallbackPlaylistArtists = sanitized.author?.takeIf { it.isNotBlank() }?.let {
+                    listOf(MusicArtistRef(name = it))
+                } ?: emptyList()
+                verifyQueueTracksInBackground(
+                    sanitized.tracks.map { tr ->
+                        tr.toQueueTrack(
+                            fallbackThumbnail = sanitized.thumbnail,
+                            fallbackArtists = fallbackPlaylistArtists
+                        )
+                    }
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2015,6 +2134,7 @@ class MusicViewModel(
                         searchLoadMoreError = null
                     )
                 }
+                verifyTrackUrlsInBackground(initialPage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2125,9 +2245,11 @@ class MusicViewModel(
                     !searchUsedContinuation ||
                     (supportsSongFallback && searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size)
 
+                var appendedForCheck: List<MusicSearchItem> = emptyList()
                 _uiState.update { current ->
                     val currentKeys = current.searchResults.mapTo(HashSet()) { searchItemKey(it) }
                     val safeAppend = collected.filter { currentKeys.add(searchItemKey(it)) }
+                    appendedForCheck = safeAppend
                     current.copy(
                         searchResults = current.searchResults + safeAppend,
                         searchLoadingMore = false,
@@ -2136,6 +2258,7 @@ class MusicViewModel(
                         searchLoadMoreError = null
                     )
                 }
+                verifyTrackUrlsInBackground(appendedForCheck)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

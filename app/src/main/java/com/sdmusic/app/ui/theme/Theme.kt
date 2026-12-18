@@ -235,6 +235,19 @@ fun SdMusicTheme(
         )
     }
 
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.SideEffect {
+            val activity = view.context.findActivityOrNull()
+            activity?.window?.let { window ->
+                androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !useDark
+                    isAppearanceLightNavigationBars = !useDark
+                }
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
         MaterialTheme(
             colorScheme = animatedColorScheme(targetScheme),
@@ -242,4 +255,10 @@ fun SdMusicTheme(
             content = content
         )
     }
+}
+
+private tailrec fun android.content.Context.findActivityOrNull(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivityOrNull()
+    else -> null
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -119,7 +120,7 @@ fun SearchScreen(
         ) {
             // Live suggestions when typing
             if (uiState.showSuggestions && uiState.suggestions.isNotEmpty() && uiState.searchQuery != uiState.submittedQuery) {
-                items(uiState.suggestions.take(8), key = { "sug_$it" }) { suggestion ->
+                itemsIndexed(uiState.suggestions.take(8), key = { idx, s -> "sug_${idx}_$s" }) { _, suggestion ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -173,10 +174,10 @@ fun SearchScreen(
                     )
                 }
             } else if (visibleSearchResults.isNotEmpty()) {
-                items(
+                itemsIndexed(
                     items = visibleSearchResults,
-                    key = { MusicViewModel.searchItemKey(it) }
-                ) { item ->
+                    key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
+                ) { _, item ->
                     val isCurrent = item.videoId != null && item.videoId == activeVideoId
                     val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
                     Row(
@@ -332,7 +333,7 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isDark) Color(0xFF1A1E26).copy(alpha = 0.72f)
@@ -382,8 +383,7 @@ fun SearchScreen(
                         }
                         if (uiState.searchQuery.isNotEmpty()) {
                             IconButton(
-                                onClick = { onQueryChange("") },
-                                modifier = Modifier.size(30.dp)
+                                onClick = { onQueryChange("") }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -404,6 +404,7 @@ fun SearchScreen(
                         val selected = uiState.searchFilter == filter.id
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .background(
                                     if (selected) Color(0xFF8FD3FE)

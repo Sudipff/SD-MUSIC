@@ -10,11 +10,15 @@ import com.sdmusic.app.data.model.StreamSourceType
 import com.sdmusic.app.data.repository.MusicRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -265,6 +269,7 @@ class OfflineDownloadManager(
     }
 
     private fun sourcePriority(opt: MusicAudioStreamOption): Int {
+        if (opt.mimeType.startsWith("video/", ignoreCase = true)) return 0
         val host = opt.url.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         return when {
             opt.source == StreamSourceType.SAAVN || host.contains("saavncdn.com") -> 4
@@ -333,7 +338,22 @@ class OfflineDownloadManager(
         return builder.header("User-Agent", ua).build()
     }
 
-    private fun downloadUrlToFile(
+    private suspend inline fun <T> executeCancellable(
+        call: Call,
+        crossinline block: (okhttp3.Response) -> T
+    ): T {
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            currentCoroutineContext().ensureActive()
+            call.execute().use { resp -> block(resp) }
+        } finally {
+            handle?.dispose()
+        }
+    }
+
+    private suspend fun downloadUrlToFile(
         videoId: String,
         url: String,
         fallbackMimeType: String,
@@ -354,7 +374,7 @@ class OfflineDownloadManager(
      * YouTube bandwidth throttling and mid-stream disconnects. Automatically falls back to
      * reading the full stream if the server answers with 200 OK instead of 206 Partial Content.
      */
-    private fun downloadChunkedOrFull(
+    private suspend fun downloadChunkedOrFull(
         videoId: String,
         url: String,
         clenHint: Long?,
@@ -366,9 +386,11 @@ class OfflineDownloadManager(
         var resolvedContentType = fallbackMimeType
         var lastUiPct = 0.02f
         val buffer = ByteArray(16 * 1024)
+        val ctx = currentCoroutineContext()
 
         FileOutputStream(tempFile).use { output ->
             while (true) {
+                ctx.ensureActive()
                 val rangeEnd = if (totalSize > 0L) {
                     minOf(offset + CHUNK_SIZE_BYTES - 1L, totalSize - 1L)
                 } else {
@@ -377,7 +399,7 @@ class OfflineDownloadManager(
                 val req = buildStreamRequest(url, rangeHeader = "bytes=$offset-$rangeEnd")
                 var shouldContinue = false
 
-                downloadHttpClient.newCall(req).execute().use { resp ->
+                executeCancellable(downloadHttpClient.newCall(req)) { resp ->
                     if (resp.code == 416 && offset >= MIN_VALID_AUDIO_BYTES) {
                         // Reached exact EOF
                         shouldContinue = false
@@ -400,6 +422,7 @@ class OfflineDownloadManager(
                         var chunkRead = 0L
                         body.byteStream().use { input ->
                             while (true) {
+                                ctx.ensureActive()
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -442,14 +465,15 @@ class OfflineDownloadManager(
         )
     }
 
-    private fun downloadSingleRequest(
+    private suspend fun downloadSingleRequest(
         videoId: String,
         url: String,
         fallbackMimeType: String,
         tempFile: File
     ): DownloadFileResult {
         val req = buildStreamRequest(url)
-        downloadHttpClient.newCall(req).execute().use { resp ->
+        val ctx = currentCoroutineContext()
+        return executeCancellable(downloadHttpClient.newCall(req)) { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}")
             }
@@ -464,6 +488,7 @@ class OfflineDownloadManager(
             body.byteStream().use { input ->
                 FileOutputStream(tempFile).use { output ->
                     while (true) {
+                        ctx.ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
@@ -486,7 +511,7 @@ class OfflineDownloadManager(
                 throw IllegalStateException("Downloaded audio file was incomplete ($copied bytes).")
             }
             val effectiveMime = contentType.ifBlank { fallbackMimeType }
-            return DownloadFileResult(
+            DownloadFileResult(
                 bytesWritten = copied,
                 extension = inferAudioExtension(effectiveMime, url)
             )
