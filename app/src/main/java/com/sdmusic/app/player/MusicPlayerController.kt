@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -270,6 +269,8 @@ class MusicPlayerController(
     @Volatile
     private var seekRecoveryStartedElapsedMs: Long = 0L
     @Volatile
+    private var midSongBufferingStartedElapsedMs: Long = 0L
+    @Volatile
     private var pendingRestoredPositionMs: Long = 0L
     @Volatile
     private var isResolvingEndlessQueue: Boolean = false
@@ -326,6 +327,7 @@ class MusicPlayerController(
         isSeekRecoveryPending = false
         seekRecoveryTargetMs = null
         seekRecoveryStartedElapsedMs = 0L
+        midSongBufferingStartedElapsedMs = 0L
     }
 
     internal fun shouldCancelWatchdogOnSync(
@@ -427,11 +429,19 @@ class MusicPlayerController(
                     if (activeTrack != null &&
                         !st.streamLoading &&
                         !st.isPlayingOffline &&
-                        player?.playWhenReady == true &&
-                        bufferingWatchdogJob?.isActive != true
+                        player?.playWhenReady == true
                     ) {
-                        val targetMs = seekRecoveryTargetMs ?: max(0L, player.currentPosition)
-                        startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+                        if (hasCurrentTrackReachedPlayable &&
+                            !userPausedPlayback &&
+                            seekRecoveryTargetMs == null &&
+                            midSongBufferingStartedElapsedMs == 0L
+                        ) {
+                            midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
+                        }
+                        if (bufferingWatchdogJob?.isActive != true) {
+                            val targetMs = seekRecoveryTargetMs ?: max(0L, player.currentPosition)
+                            startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+                        }
                     }
                 }
                 Player.STATE_READY -> {
@@ -749,25 +759,6 @@ class MusicPlayerController(
         return isNowOnline && pausedForNetworkDrop && !isPlayingOffline && (!wasOnline || _state.value.playbackError != null)
     }
 
-    private fun requestAudioFocusBestEffort() {
-        val am = audioManager ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .build()
-                am.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-            }
-        }
-    }
-
     private fun attemptAutoPlayRecovery(reason: String) {
         if (userPausedPlayback || !expectingAutoPlay) return
         if (autoPlayRecoveryAttempts >= MAX_AUTO_PLAY_RECOVERY_ATTEMPTS) return
@@ -786,7 +777,6 @@ class MusicPlayerController(
                 return@launch
             }
             if (inspect.playbackState == Player.STATE_READY || inspect.playbackState == Player.STATE_BUFFERING) {
-                requestAudioFocusBestEffort()
                 player.volume = 1f
                 player.playWhenReady = true
                 player.play()
@@ -1140,6 +1130,23 @@ class MusicPlayerController(
             inspect.playerError == null
     }
 
+    override fun isMidSongBufferingRecovering(): Boolean {
+        val startedAt = midSongBufferingStartedElapsedMs
+        return startedAt > 0L &&
+            !userPausedPlayback &&
+            (SystemClock.elapsedRealtime() - startedAt) <= SEEK_RECOVERY_NOTIFICATION_GUARD_MS
+    }
+
+    override fun shouldMaskMidSongBufferingAsPlaying(): Boolean {
+        val startedAt = midSongBufferingStartedElapsedMs
+        val inspect = rawPlayer()
+        return startedAt > 0L &&
+            !userPausedPlayback &&
+            (SystemClock.elapsedRealtime() - startedAt) <= SEEK_SMOOTH_LOCKSCREEN_MS &&
+            inspect?.playWhenReady == true &&
+            inspect.playerError == null
+    }
+
     override fun onExternalPlayFromSession() {
         userPausedPlayback = false
         pausedForNetworkDrop = false
@@ -1186,6 +1193,7 @@ class MusicPlayerController(
         expectingAutoPlay = true
         seekRecoveryTargetMs = clampedMs
         seekRecoveryStartedElapsedMs = SystemClock.elapsedRealtime()
+        midSongBufferingStartedElapsedMs = 0L
         startSeekBufferingWatchdog(activeTrack, clampedMs, playbackSessionCounter.get())
         reprioritizeCacheForSeek(clampedMs, trackDurMs)
         _progressState.update {
@@ -1261,6 +1269,7 @@ class MusicPlayerController(
         if (actualPlaying || playbackState == Player.STATE_READY) {
             hasCurrentTrackReachedPlayable = true
             if (actualPlaying) {
+                midSongBufferingStartedElapsedMs = 0L
                 expectingAutoPlay = false
                 autoPlayRecoveryAttempts = 0
                 autoPlayRecoveryJob?.cancel()
@@ -1285,15 +1294,24 @@ class MusicPlayerController(
             }
         } else if (playbackState == Player.STATE_ENDED || !playWhenReady) {
             isPreparingResolvedStream = false
+            midSongBufferingStartedElapsedMs = 0L
         } else if (playbackState == Player.STATE_BUFFERING &&
             playWhenReady &&
             !st.streamLoading &&
-            !st.isPlayingOffline &&
-            bufferingWatchdogJob?.isActive != true
+            !st.isPlayingOffline
         ) {
-            st.activeTrack?.let { activeTrack ->
-                val targetMs = seekRecoveryTargetMs ?: rawPosMs
-                startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+            if (hasCurrentTrackReachedPlayable &&
+                !userPausedPlayback &&
+                seekRecoveryTargetMs == null &&
+                midSongBufferingStartedElapsedMs == 0L
+            ) {
+                midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
+            }
+            if (bufferingWatchdogJob?.isActive != true) {
+                st.activeTrack?.let { activeTrack ->
+                    val targetMs = seekRecoveryTargetMs ?: rawPosMs
+                    startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+                }
             }
         }
 
@@ -1315,6 +1333,20 @@ class MusicPlayerController(
         if (actualPlaying) {
             pausedForNetworkDrop = false
             consecutiveAutoSkipCount = 0
+            if (!st.streamLoading) {
+                currentPlayer()?.let { active ->
+                    if (active.volume < 0.99f) {
+                        active.volume = 1f
+                    }
+                }
+            }
+            if (!st.isPlaying) {
+                SdMusicPlaybackService.ensureNotificationIfPlaying(
+                    context = context,
+                    title = st.activeTrack?.title.orEmpty(),
+                    artist = st.activeTrack?.artist.orEmpty()
+                )
+            }
             if (awaitingInitialPlaySyncTrackId == activeId) {
                 awaitingInitialPlaySyncTrackId = null
                 emitHostSync(
@@ -1496,7 +1528,6 @@ class MusicPlayerController(
                 val player = currentPlayer()
                 val inspect = rawPlayer(player) ?: player
                 if (shouldPlay && inspect != null && inspect.playbackState == Player.STATE_READY && !inspect.isPlaying) {
-                    requestAudioFocusBestEffort()
                     player?.volume = 1f
                     player?.playWhenReady = true
                     player?.play()
@@ -2366,9 +2397,6 @@ class MusicPlayerController(
             // Renew foreground and WakeLock/WifiLock strictly in-process when the service is alive
             // so Android 12+ never blocks background startForegroundService() calls during track prepare/fallback.
             SdMusicPlaybackService.onTrackTransitionStarted(context, track.title, track.artist)
-            if (effectiveAutoPlay) {
-                requestAudioFocusBestEffort()
-            }
             player.volume = 1f
             player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed, _state.value.playbackPitch))
             player.setMediaItem(mediaItem, startPositionMs)
@@ -2674,7 +2702,6 @@ class MusicPlayerController(
                         expectingAutoPlay &&
                         !userPausedPlayback
                     ) {
-                        requestAudioFocusBestEffort()
                         livePlayer.volume = 1f
                         livePlayer.playWhenReady = true
                         livePlayer.play()
@@ -2849,7 +2876,7 @@ class MusicPlayerController(
                     return@launch
                 }
                 if (inspectPlayer.playbackState == Player.STATE_READY && inspectPlayer.playWhenReady && !inspectPlayer.isPlaying) {
-                    requestAudioFocusBestEffort()
+                    livePlayer.volume = 1f
                     runCatching { livePlayer.play() }
                 }
                 isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
@@ -3064,7 +3091,6 @@ class MusicPlayerController(
                     st.activeTrack?.title.orEmpty(),
                     st.activeTrack?.artist.orEmpty()
                 )
-                requestAudioFocusBestEffort()
                 player.volume = 1f
                 player.playWhenReady = true
                 player.play()
@@ -3091,7 +3117,6 @@ class MusicPlayerController(
                     st.activeTrack?.title.orEmpty(),
                     st.activeTrack?.artist.orEmpty()
                 )
-                requestAudioFocusBestEffort()
                 player.volume = 1f
                 player.playWhenReady = true
                 player.play()
@@ -3124,7 +3149,7 @@ class MusicPlayerController(
                 lastSeekTargetSec = 0.0
                 lastSeekElapsedMs = SystemClock.elapsedRealtime()
                 _progressState.update { it.copy(currentTimeSec = 0.0) }
-                requestAudioFocusBestEffort()
+                player.volume = 1f
                 player.seekTo(0L)
                 player.playWhenReady = true
                 player.play()
@@ -3184,6 +3209,9 @@ class MusicPlayerController(
                 startSeekBufferingWatchdog(activeTrack, clampedMs, playbackSessionCounter.get())
             } else {
                 clearSeekRecoveryPending()
+            }
+            if (!st.streamLoading) {
+                player!!.volume = 1f
             }
             suppressNextExternalSeekCallback = true
             try {
@@ -3451,6 +3479,7 @@ class MusicPlayerController(
         if (st.repeatMode == RepeatMode.ONE) {
             seekTo(0.0)
             currentPlayer()?.apply {
+                volume = 1f
                 playWhenReady = true
                 play()
             }

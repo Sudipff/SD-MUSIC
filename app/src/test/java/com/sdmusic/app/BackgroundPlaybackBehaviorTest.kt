@@ -14,12 +14,16 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.firestore.UserPreferencesDoc
@@ -752,6 +756,97 @@ class BackgroundPlaybackBehaviorTest {
         }
     }
 
+    @Test
+    fun midSongBuffering_masksAsPlayingAndDefersNotificationRebuildWhileKeepingWakeLock() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            midSongBufferingRecovering = true,
+            maskMidSongBufferingAsPlaying = true
+        )
+        val service = createTestService(delegate)
+        service.seekNotificationSettleMs = 120L
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player)!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.playWhenReady = true
+        player.prepare()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        if (rawPlayer.playbackState == Player.STATE_BUFFERING) {
+            assertEquals(Player.STATE_READY, player.playbackState)
+            assertTrue(player.isPlaying)
+            assertTrue(player.playWhenReady)
+        }
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Playing")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        val acquiresBefore = service.wakeLockAcquireCount
+        val deferredBefore = service.seekNotificationDeferredCount
+
+        service.triggerNotificationRefresh(forceForeground = false)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
+        assertTrue(service.wakeLockAcquireCount > acquiresBefore)
+        if (rawPlayer.playbackState == Player.STATE_BUFFERING) {
+            assertTrue(service.seekNotificationDeferredCount > deferredBefore)
+        }
+    }
+
+    @Test
+    fun ensureNotificationIfPlaying_restoresMissingNotificationInProcessWithoutStartForegroundService() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.cancel(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        val shadowApp = Shadows.shadowOf(context as Application)
+        while (shadowApp.nextStartedService != null) { /* drain */ }
+
+        val updatesBefore = service.updateNotificationCalls
+        SdMusicPlaybackService.ensureNotificationIfPlaying(context, title = "Song", artist = "Artist")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(shadowApp.nextStartedService == null)
+        assertTrue(service.updateNotificationCalls > updatesBefore)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun exoPlayerUsesExactSeekParametersMp3IndexSeekingAndRestoresVolumeOnPlay() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawExoPlayer = SdMusicPlaybackService.unwrapPlayer(player) as ExoPlayer
+        assertEquals(SeekParameters.EXACT, rawExoPlayer.seekParameters)
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(context),
+            SdMusicPlaybackService.createExtractorsFactory()
+        )
+        assertNotNull(mediaSourceFactory.createMediaSource(MediaItem.fromUri("https://example.com/vbr_track.mp3")))
+
+        // Simulate muted transition leftover and verify play() restores volume = 1f when not transitioning
+        rawExoPlayer.volume = 0f
+        player.setMediaItem(MediaItem.fromUri("https://example.com/vbr_track.mp3"))
+        player.prepare()
+        player.play()
+        assertEquals(1f, rawExoPlayer.volume, 0.001f)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -777,7 +872,9 @@ class BackgroundPlaybackBehaviorTest {
         var transitioning: Boolean,
         private val activeTrack: Boolean = true,
         var seekRecovering: Boolean = false,
-        var maskSeekBufferingAsPlaying: Boolean = false
+        var maskSeekBufferingAsPlaying: Boolean = false,
+        var midSongBufferingRecovering: Boolean = false,
+        var maskMidSongBufferingAsPlaying: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
@@ -790,6 +887,8 @@ class BackgroundPlaybackBehaviorTest {
         override fun isTransitioningTrack(): Boolean = transitioning
         override fun isSeekRecovering(): Boolean = seekRecovering
         override fun shouldMaskSeekBufferingAsPlaying(): Boolean = maskSeekBufferingAsPlaying
+        override fun isMidSongBufferingRecovering(): Boolean = midSongBufferingRecovering
+        override fun shouldMaskMidSongBufferingAsPlaying(): Boolean = maskMidSongBufferingAsPlaying
         override fun onExternalSeekRequested(positionMs: Long) {
             externalSeekPositions.add(positionMs)
         }
