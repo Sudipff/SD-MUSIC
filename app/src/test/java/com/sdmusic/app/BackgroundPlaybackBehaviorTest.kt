@@ -460,6 +460,100 @@ class BackgroundPlaybackBehaviorTest {
         assertTrue(service.updateNotificationCalls > countAfterStart)
     }
 
+    @Test
+    fun keepAliveTick_renewsWakeLockLeaseWhileAlreadyHeldAndOnTrackTransition() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        service.keepAliveIntervalMs = 50L
+
+        SdMusicPlaybackService.onTrackTransitionStarted(context, title = "Song 1", artist = "Artist")
+        val initialAcquires = service.wakeLockAcquireCount
+        assertTrue(initialAcquires >= 1)
+
+        // Calling transition for the next song must renew even while the lock is already held
+        SdMusicPlaybackService.onTrackTransitionStarted(context, title = "Song 2", artist = "Artist")
+        assertTrue(service.wakeLockAcquireCount > initialAcquires)
+
+        // Watchdog ticks must continue renewing the WakeLock timeout lease during active playback
+        val afterSecondSong = service.wakeLockAcquireCount
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(130L, TimeUnit.MILLISECONDS)
+        assertTrue(service.wakeLockAcquireCount > afterSecondSong)
+
+        // When no longer transitioning and paused, ticks must stop renewing the WakeLock
+        delegate.transitioning = false
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.playWhenReady = false
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(60L, TimeUnit.MILLISECONDS)
+        val countAfterPause = service.wakeLockAcquireCount
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(130L, TimeUnit.MILLISECONDS)
+        assertEquals(countAfterPause, service.wakeLockAcquireCount)
+    }
+
+    @Test
+    fun midSongBufferingWatchdog_usesPatientTimeoutAndDefersWhileBufferGrowsOrOnline() {
+        assertEquals(15_000L, com.sdmusic.app.player.MusicPlayerController.SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS)
+
+        // Never defer if user paused playback
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = true,
+                isPlayWhenReady = false,
+                bufferedPositionMs = 20_000L,
+                lastBufferedPositionMs = 10_000L,
+                waitCyclesUsed = 0,
+                progressExtensionsUsed = 0
+            )
+        )
+
+        // Actively downloading buffer defers timeout even after wait cycles are exhausted
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = true,
+                isPlayWhenReady = true,
+                bufferedPositionMs = 11_000L,
+                lastBufferedPositionMs = 10_000L,
+                waitCyclesUsed = com.sdmusic.app.player.MusicPlayerController.MAX_SEEK_BUFFERING_WAIT_CYCLES,
+                progressExtensionsUsed = 0
+            )
+        )
+
+        // Online slow network with no progress yet gets extra grace cycles
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = true,
+                isPlayWhenReady = true,
+                bufferedPositionMs = 10_000L,
+                lastBufferedPositionMs = 10_000L,
+                waitCyclesUsed = 0,
+                progressExtensionsUsed = 0
+            )
+        )
+
+        // Online stall with zero progress after exhausting wait cycles allows recovery/fallback
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = true,
+                isPlayWhenReady = true,
+                bufferedPositionMs = 10_000L,
+                lastBufferedPositionMs = 10_000L,
+                waitCyclesUsed = com.sdmusic.app.player.MusicPlayerController.MAX_SEEK_BUFFERING_WAIT_CYCLES,
+                progressExtensionsUsed = 0
+            )
+        )
+
+        // Offline with zero progress does not stall in extra online wait cycles
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = false,
+                isPlayWhenReady = true,
+                bufferedPositionMs = 10_000L,
+                lastBufferedPositionMs = 10_000L,
+                waitCyclesUsed = 0,
+                progressExtensionsUsed = 0
+            )
+        )
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -482,7 +576,7 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     private class RecordingPlaybackDelegate(
-        private val transitioning: Boolean,
+        var transitioning: Boolean,
         private val activeTrack: Boolean = true
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0

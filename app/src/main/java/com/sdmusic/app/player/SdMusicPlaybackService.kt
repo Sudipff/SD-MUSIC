@@ -85,6 +85,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var keepAliveScheduled = false
     internal var notificationRefreshDebounceMs: Long = NOTIFICATION_REFRESH_DEBOUNCE_MS
     internal var keepAliveIntervalMs: Long = KEEP_ALIVE_INTERVAL_MS
+    @Volatile
+    internal var wakeLockAcquireCount: Int = 0
     private val debouncedRefreshRunnable = Runnable {
         dispatchNotificationRefreshNow(forceForeground = false)
     }
@@ -139,9 +141,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 ).apply {
                     setReferenceCounted(false)
                 }.also { cpuWakeLock = it }
-                if (!wake.isHeld) {
-                    wake.acquire(WAKE_LOCK_TIMEOUT_MS)
-                }
+                // Always renew the non-reference-counted lease so playback never expires after 10 minutes.
+                wake.acquire(WAKE_LOCK_TIMEOUT_MS)
+                wakeLockAcquireCount += 1
             }
         }
         runCatching {

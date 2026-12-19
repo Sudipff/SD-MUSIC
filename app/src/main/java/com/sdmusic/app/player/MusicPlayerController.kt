@@ -2229,20 +2229,52 @@ class MusicPlayerController(
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
+            var lastBufferedPositionMs = max(0L, currentPlayer()?.bufferedPosition ?: targetPositionMs)
+            var waitCyclesUsed = 0
+            var progressExtensionsUsed = 0
             delay(SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS)
-            if (sessionId != playbackSessionCounter.get()) return@launch
-            val st = _state.value
-            if (st.activeTrack?.videoId != track.videoId) return@launch
-            val livePlayer = currentPlayer() ?: return@launch
-            if (livePlayer.isPlaying ||
-                !livePlayer.playWhenReady ||
-                (livePlayer.playbackState == Player.STATE_READY && !isSeekRecoveryPending)
-            ) {
-                clearSeekRecoveryPending()
-                syncPlaybackStateFromController()
-                return@launch
+            var isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            var st = _state.value
+            while (true) {
+                if (sessionId != playbackSessionCounter.get()) return@launch
+                st = _state.value
+                if (st.activeTrack?.videoId != track.videoId) return@launch
+                val livePlayer = currentPlayer() ?: return@launch
+                if (livePlayer.isPlaying ||
+                    !livePlayer.playWhenReady ||
+                    (livePlayer.playbackState == Player.STATE_READY && !isSeekRecoveryPending)
+                ) {
+                    clearSeekRecoveryPending()
+                    syncPlaybackStateFromController()
+                    return@launch
+                }
+                if (livePlayer.playbackState == Player.STATE_READY && livePlayer.playWhenReady && !livePlayer.isPlaying) {
+                    runCatching { livePlayer.play() }
+                }
+                isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+                val bufferedPositionMs = max(0L, livePlayer.bufferedPosition)
+                val madeProgress = bufferedPositionMs > lastBufferedPositionMs + 512L
+                if (shouldDeferBufferingTimeout(
+                        isOnline = isOnline,
+                        isPlayWhenReady = livePlayer.playWhenReady,
+                        bufferedPositionMs = bufferedPositionMs,
+                        lastBufferedPositionMs = lastBufferedPositionMs,
+                        waitCyclesUsed = waitCyclesUsed,
+                        progressExtensionsUsed = progressExtensionsUsed
+                    )
+                ) {
+                    if (madeProgress && progressExtensionsUsed < MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS) {
+                        lastBufferedPositionMs = bufferedPositionMs
+                        progressExtensionsUsed += 1
+                    } else {
+                        waitCyclesUsed += 1
+                    }
+                    delay(SEEK_SLOW_NETWORK_EXTRA_WAIT_MS)
+                    continue
+                }
+                break
             }
-            val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            val livePlayer = currentPlayer() ?: return@launch
             val streamData = st.streamData
             if (isOnline && streamData != null) {
                 val failedOption = streamData.streams.getOrNull(st.selectedStreamIdx)
@@ -3055,7 +3087,10 @@ class MusicPlayerController(
         const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val SESSION_PERSIST_INTERVAL_MS = 2_500L
-        internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 7_000L
+        internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 15_000L
+        internal const val SEEK_SLOW_NETWORK_EXTRA_WAIT_MS = 10_000L
+        internal const val MAX_SEEK_BUFFERING_WAIT_CYCLES = 2
+        internal const val MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS = 6
         internal const val EXPIRED_URL_REFRESH_COOLDOWN_MS = 15_000L
         internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
         internal const val MAX_SMART_AUTO_RETRIES = 1
@@ -3064,6 +3099,25 @@ class MusicPlayerController(
         internal const val FULL_TRACK_CACHE_RETRY_DELAY_MS = 2_500L
         internal const val OFFLINE_RECHECK_DELAY_MS = 2_000L
         internal const val AUTO_SAVE_MIN_LISTEN_MS = 30_000L
+
+        internal fun shouldDeferBufferingTimeout(
+            isOnline: Boolean,
+            isPlayWhenReady: Boolean,
+            bufferedPositionMs: Long,
+            lastBufferedPositionMs: Long,
+            waitCyclesUsed: Int,
+            progressExtensionsUsed: Int,
+            maxWaitCycles: Int = MAX_SEEK_BUFFERING_WAIT_CYCLES,
+            maxProgressExtensions: Int = MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS
+        ): Boolean {
+            if (!isPlayWhenReady) return false
+            if (bufferedPositionMs > lastBufferedPositionMs + 512L &&
+                progressExtensionsUsed < maxProgressExtensions
+            ) {
+                return true
+            }
+            return isOnline && waitCyclesUsed < maxWaitCycles
+        }
 
         internal fun clampSeekSeconds(
             requestedSeconds: Double,
