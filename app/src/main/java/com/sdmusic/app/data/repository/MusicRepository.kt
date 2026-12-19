@@ -173,9 +173,25 @@ class MusicRepository(
         hintTitle: String = "",
         hintArtist: String = "",
         bypassCache: Boolean = false,
-        hintDurationSec: Int? = null
+        hintDurationSec: Int? = null,
+        excludeUrls: Set<String> = emptySet(),
+        excludeSources: Set<StreamSourceType> = emptySet(),
+        preferAlternateClientOrder: Boolean = bypassCache
     ): MusicStreamResponse = withContext(Dispatchers.IO) {
-        api.getAudioStreamsForVideo(videoId, hintTitle, hintArtist, bypassCache, hintDurationSec)
+        api.getAudioStreamsForVideo(
+            videoId = videoId,
+            hintTitle = hintTitle,
+            hintArtist = hintArtist,
+            bypassCache = bypassCache,
+            hintDurationSec = hintDurationSec,
+            excludeUrls = excludeUrls,
+            excludeSources = excludeSources,
+            preferAlternateClientOrder = preferAlternateClientOrder
+        )
+    }
+
+    fun evictStreamCache(videoId: String) {
+        api.evictStreamCache(videoId)
     }
 
     suspend fun verifyTrackUrl(
@@ -286,27 +302,55 @@ class MusicRepository(
 
     suspend fun prebufferStreamResponse(
         streamRes: MusicStreamResponse,
-        preloadBytesPerTrack: Long = PRELOAD_BYTES_PER_TRACK
+        preloadBytesPerTrack: Long = PRELOAD_BYTES_PER_TRACK,
+        useStableCacheKey: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         val ctx = cacheContext ?: return@withContext false
         val client = prebufferClient ?: return@withContext false
         if (preloadBytesPerTrack <= 0L) return@withContext false
 
         val progressiveOption = streamRes.streams.firstOrNull { opt ->
-            val path = opt.url.substringBefore('#').substringBefore('?').lowercase()
-            val mime = opt.mimeType.lowercase()
-            !path.endsWith(".m3u8") &&
-                !path.endsWith(".mpd") &&
-                !path.endsWith(".ism") &&
-                !mime.contains("mpegurl") &&
-                !mime.contains("dash+xml")
+            !MediaCacheProvider.isAdaptiveManifestUrl(opt.url, opt.mimeType)
         } ?: return@withContext false
 
+        val customKey = if (useStableCacheKey) {
+            MediaCacheProvider.buildStableCacheKey(
+                videoId = streamRes.videoId,
+                itag = progressiveOption.itag,
+                mimeType = progressiveOption.mimeType
+            )
+        } else {
+            null
+        }
         MediaCacheProvider.prebufferStream(
             context = ctx,
             streamHttpClient = client,
             streamUrl = progressiveOption.url,
             bytesToPreload = preloadBytesPerTrack,
+            shouldContinue = { coroutineContext.isActive },
+            customCacheKey = customKey
+        )
+    }
+
+    suspend fun cacheFullTrackStream(
+        videoId: String,
+        option: MusicAudioStreamOption
+    ): Boolean = withContext(Dispatchers.IO) {
+        val ctx = cacheContext ?: return@withContext false
+        val client = prebufferClient ?: return@withContext false
+        if (videoId.isBlank() || option.url.isBlank()) return@withContext false
+        if (MediaCacheProvider.isAdaptiveManifestUrl(option.url, option.mimeType)) return@withContext false
+
+        val stableKey = MediaCacheProvider.buildStableCacheKey(
+            videoId = videoId,
+            itag = option.itag,
+            mimeType = option.mimeType
+        )
+        MediaCacheProvider.cacheFullStream(
+            context = ctx,
+            streamHttpClient = client,
+            streamUrl = option.url,
+            customCacheKey = stableKey,
             shouldContinue = { coroutineContext.isActive }
         )
     }

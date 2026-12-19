@@ -315,9 +315,12 @@ open class SdMusicPlaybackService : MediaSessionService() {
             return
         }
         val player = session.player
-        val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
+        val delegate = playbackDelegate()
+        val isTransitioning = delegate?.isTransitioningTrack() == true
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
         val keepForeground = startInForegroundRequired ||
             isTransitioning ||
+            hasLoadedActiveTrack ||
             (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
         super.onUpdateNotification(session, keepForeground)
     }
@@ -333,12 +336,17 @@ open class SdMusicPlaybackService : MediaSessionService() {
             if (stoppedForTaskRemoval) return@post
             val session = mediaSession ?: return@post
             val player = session.player
-            val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
-            if (!isTransitioning && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
+            val delegate = playbackDelegate()
+            val isTransitioning = delegate?.isTransitioningTrack() == true
+            val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
+            if (!isTransitioning && !hasLoadedActiveTrack && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
                 return@post
             }
             runCatching {
-                onUpdateNotification(session, forceForeground || player.playWhenReady || isTransitioning)
+                onUpdateNotification(
+                    session,
+                    forceForeground || player.playWhenReady || isTransitioning || hasLoadedActiveTrack
+                )
             }
         }
     }
@@ -388,8 +396,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
             stopSelf()
             return
         }
-        val isTransitioning = playbackDelegate()?.isTransitioningTrack() == true
-        if (!isTransitioning && (
+        val delegate = playbackDelegate()
+        val isTransitioning = delegate?.isTransitioningTrack() == true
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player != null && player.mediaItemCount > 0
+        if (!isTransitioning && !hasLoadedActiveTrack && (
                 player == null ||
                     !player.playWhenReady ||
                     player.mediaItemCount == 0 ||
@@ -400,6 +410,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
         } else {
             mediaSession?.let { session ->
                 runCatching { onUpdateNotification(session, true) }
+            }
+        }
+    }
+
+    private fun dismissNotificationNow() {
+        mainHandler.post {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(PLAYBACK_NOTIFICATION_ID)
             }
         }
     }
@@ -612,6 +631,19 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         fun refreshNotification() {
             activeService?.triggerNotificationRefresh()
+        }
+
+        fun dismissNotification(context: Context) {
+            val service = activeService
+            if (service != null) {
+                service.dismissNotificationNow()
+            } else {
+                runCatching {
+                    context.applicationContext
+                        .getSystemService(NotificationManager::class.java)
+                        ?.cancel(PLAYBACK_NOTIFICATION_ID)
+                }
+            }
         }
     }
 }

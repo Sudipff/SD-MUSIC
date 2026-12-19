@@ -156,20 +156,53 @@ object MediaCacheProvider {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    internal const val FULL_TRACK_CACHE_MAX_BYTES: Long = 32L * 1024L * 1024L
+
+    fun buildStableCacheKey(
+        videoId: String?,
+        itag: Int? = null,
+        mimeType: String? = null
+    ): String? {
+        val cleanId = videoId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return null
+        val formatToken = when {
+            itag != null && itag > 0 -> "itag_$itag"
+            !mimeType.isNullOrBlank() -> mimeType.substringBefore(';').trim().lowercase().replace('/', '_')
+            else -> "default"
+        }
+        return "sdmusic:$cleanId:$formatToken"
+    }
+
+    fun isAdaptiveManifestUrl(url: String, mimeType: String = ""): Boolean {
+        val path = url.substringBefore('#').substringBefore('?').lowercase()
+        val mime = mimeType.lowercase()
+        return path.endsWith(".m3u8") ||
+            path.endsWith(".mpd") ||
+            path.endsWith(".ism") ||
+            path.endsWith(".ism/manifest") ||
+            mime.contains("mpegurl") ||
+            mime.contains("dash+xml") ||
+            mime.contains("ms-sstr")
+    }
+
     fun prebufferStream(
         context: Context,
         streamHttpClient: OkHttpClient,
         streamUrl: String,
         bytesToPreload: Long,
-        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted }
+        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted },
+        customCacheKey: String? = null
     ): Boolean {
         if (streamUrl.isBlank() || bytesToPreload <= 0L || !shouldContinue()) return false
         val cache = getCache(context)
-        val dataSpec = DataSpec.Builder()
+        val dataSpecBuilder = DataSpec.Builder()
             .setUri(Uri.parse(streamUrl))
             .setPosition(0L)
             .setLength(bytesToPreload)
-            .build()
+        if (!customCacheKey.isNullOrBlank()) {
+            dataSpecBuilder.setKey(customCacheKey)
+        }
+        val dataSpec = dataSpecBuilder.build()
         val cacheKey = dataSpec.key ?: streamUrl
         if (cache.getCachedBytes(cacheKey, 0L, bytesToPreload) >= bytesToPreload) {
             return true
@@ -191,6 +224,45 @@ object MediaCacheProvider {
         } catch (err: Throwable) {
             if (!shouldContinue()) throw CancellationException("Prebuffer cancelled").apply { initCause(err) }
             Log.d(TAG, "Stream pre-buffer skipped: ${err.message}")
+            false
+        }
+    }
+
+    fun cacheFullStream(
+        context: Context,
+        streamHttpClient: OkHttpClient,
+        streamUrl: String,
+        customCacheKey: String? = null,
+        maxBytes: Long = FULL_TRACK_CACHE_MAX_BYTES,
+        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted }
+    ): Boolean {
+        if (streamUrl.isBlank() || !shouldContinue()) return false
+        val cache = getCache(context)
+        val dataSpecBuilder = DataSpec.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setPosition(0L)
+            .setLength(maxBytes)
+        if (!customCacheKey.isNullOrBlank()) {
+            dataSpecBuilder.setKey(customCacheKey)
+        }
+        val dataSpec = dataSpecBuilder.build()
+        val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
+        val httpFactory = OkHttpDataSource.Factory(effectiveClient)
+            .setUserAgent(DEFAULT_USER_AGENT)
+        val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        val progressListener = CacheWriter.ProgressListener { _, _, _ ->
+            if (!shouldContinue()) {
+                throw CancellationException("Full track cache cancelled")
+            }
+        }
+        return try {
+            CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (!shouldContinue()) throw CancellationException("Full track cache cancelled").apply { initCause(err) }
+            Log.d(TAG, "Full track cache skipped: ${err.message}")
             false
         }
     }

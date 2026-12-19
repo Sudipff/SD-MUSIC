@@ -161,7 +161,7 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
-    fun onTaskRemoved_whenEnabledButPaused_stopsServiceCleanly() {
+    fun onTaskRemoved_whenEnabledAndPausedWithActiveTrack_keepsServiceAlive() {
         val delegate = RecordingPlaybackDelegate(transitioning = false)
         val service = createTestService(delegate)
 
@@ -174,7 +174,69 @@ class BackgroundPlaybackBehaviorTest {
         service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
 
         assertEquals(0, delegate.stopOnTaskRemovedCount)
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
+        assertEquals(1, service.updateNotificationCalls)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun onTaskRemoved_whenEnabledAndNoLoadedMediaItem_stopsServiceCleanly() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = false)
+        val service = createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        assertEquals(0, player.mediaItemCount)
+        player.playWhenReady = false
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+
+        assertEquals(0, delegate.stopOnTaskRemovedCount)
         assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun triggerNotificationRefresh_whenPausedWithActiveLoadedTrack_requestsForeground() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = false
+
+        service.triggerNotificationRefresh(forceForeground = false)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertEquals(1, service.updateNotificationCalls)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun dismissNotification_cancelsActivePlaybackNotification() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        createTestService(delegate)
+
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Paused")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        assertTrue(
+            Shadows.shadowOf(notificationManager)
+                .getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID) != null
+        )
+
+        SdMusicPlaybackService.dismissNotification(context)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(
+            Shadows.shadowOf(notificationManager)
+                .getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID) == null
+        )
     }
 
     @Test
@@ -292,12 +354,13 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     private class RecordingPlaybackDelegate(
-        private val transitioning: Boolean
+        private val transitioning: Boolean,
+        private val activeTrack: Boolean = true
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
 
-        override fun hasActiveTrack(): Boolean = true
+        override fun hasActiveTrack(): Boolean = activeTrack
         override fun hasActiveQueue(): Boolean = true
         override fun isTransitioningTrack(): Boolean = transitioning
         override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean = false

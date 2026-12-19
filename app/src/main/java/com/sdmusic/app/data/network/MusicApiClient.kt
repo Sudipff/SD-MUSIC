@@ -397,7 +397,14 @@ class MusicApiClient(
     private val recommendationCache = TtlLruCache<String, MusicRecommendationsResponse>(120, 5 * 60_000L)
     private val discoverCache = TtlLruCache<String, MusicDiscoverResponse>(120, 5 * 60_000L)
     private val metadataCache = TtlLruCache<String, MusicTrackMetadataResponse>(160, 10 * 60_000L)
-    private val streamCache = TtlLruCache<String, MusicStreamResponse>(64, 15 * 60_000L)
+    internal val streamCacheTtlMs: Long = 4 * 60_000L
+    private val streamCache = TtlLruCache<String, MusicStreamResponse>(64, streamCacheTtlMs)
+
+    fun evictStreamCache(videoId: String) {
+        if (videoId.isNotBlank()) {
+            streamCache.remove(videoId)
+        }
+    }
 
     internal class AudioStreamTimingInterceptor(
         private val logSink: (level: Int, tag: String, message: String) -> Unit
@@ -3229,13 +3236,16 @@ class MusicApiClient(
         hintTitle: String = "",
         hintArtist: String = "",
         bypassCache: Boolean = false,
-        hintDurationSec: Int? = null
+        hintDurationSec: Int? = null,
+        excludeUrls: Set<String> = emptySet(),
+        excludeSources: Set<StreamSourceType> = emptySet(),
+        preferAlternateClientOrder: Boolean = bypassCache
     ): MusicStreamResponse = coroutineScope {
         if (!isValidVideoId(videoId)) {
             throw AppException.UnavailableContentException("Invalid track identifier.")
         }
         val resolveStartNs = System.nanoTime()
-        if (!bypassCache) {
+        if (!bypassCache && excludeUrls.isEmpty() && excludeSources.isEmpty()) {
             streamCache.get(videoId)?.let { cached ->
                 val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
                 streamLogSink(
@@ -3250,15 +3260,29 @@ class MusicApiClient(
         val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
         val defaultThumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
+        fun filterExcluded(options: List<MusicAudioStreamOption>): List<MusicAudioStreamOption> {
+            if (excludeUrls.isEmpty()) return options
+            return options.filterNot { it.url in excludeUrls }
+        }
+
+        val allowWorkerRacer = apiBaseUrl.isNotBlank() &&
+            (StreamSourceType.YOUTUBE !in excludeSources || StreamSourceType.SAAVN !in excludeSources)
+        val allowYtRacer = StreamSourceType.YOUTUBE !in excludeSources
+        val allowSaavnRacer = hintTitle.isNotBlank() && StreamSourceType.SAAVN !in excludeSources
+        val hasAnyFilteredRacer = allowWorkerRacer || allowYtRacer || allowSaavnRacer
+        val runWorkerRacer = apiBaseUrl.isNotBlank() && (allowWorkerRacer || !hasAnyFilteredRacer)
+        val runYtRacer = allowYtRacer || !hasAnyFilteredRacer
+        val runSaavnRacer = hintTitle.isNotBlank() && (allowSaavnRacer || !hasAnyFilteredRacer)
+
         // First-Success-Wins parallel race across Tier-1 resolvers (Worker, Direct Innertube, Saavn hint).
         // Metadata (getSongDetails) is NOT awaited on the critical playback path.
-        val racerCount = (if (apiBaseUrl.isNotBlank()) 1 else 0) +
-            1 +
-            (if (hintTitle.isNotBlank()) 1 else 0)
-        val raceChannel = Channel<StreamRaceEvent>(racerCount)
+        val racerCount = (if (runWorkerRacer) 1 else 0) +
+            (if (runYtRacer) 1 else 0) +
+            (if (runSaavnRacer) 1 else 0)
+        val raceChannel = Channel<StreamRaceEvent>(racerCount.coerceAtLeast(1))
         val racerJobs = mutableListOf<Job>()
 
-        if (apiBaseUrl.isNotBlank()) {
+        if (runWorkerRacer) {
             racerJobs += launch {
                 val workerRes = try {
                     resolveWorkerStreams(videoId, hintTitle, sanitizedHintArtist)
@@ -3267,47 +3291,59 @@ class MusicApiClient(
                 } catch (_: Exception) {
                     null
                 }
-                if (workerRes != null && workerRes.streams.isNotEmpty()) {
-                    raceChannel.trySend(StreamRaceEvent.Winner(workerRes))
+                val filteredWorker = workerRes?.streams?.let(::filterExcluded).orEmpty()
+                if (workerRes != null && filteredWorker.isNotEmpty()) {
+                    val updatedWorker = workerRes.copy(
+                        bestAudioUrl = filteredWorker.first().url,
+                        source = filteredWorker.first().source,
+                        streams = filteredWorker
+                    )
+                    raceChannel.trySend(StreamRaceEvent.Winner(updatedWorker))
                 } else {
                     raceChannel.trySend(StreamRaceEvent.NoStreams)
                 }
             }
         }
 
-        racerJobs += launch {
-            val ytDirect = resolveDirectYouTubeStreams(videoId, preferAlternateOrder = bypassCache)
-            if (ytDirect.streams.isNotEmpty()) {
-                val sortedYt = ytDirect.streams
-                    .distinctBy { it.url }
-                    .sortedWith(
-                        compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }
-                            .thenByDescending { it.bitrate >= 96_000 }
-                            .thenByDescending { it.mimeType.startsWith("audio/mp4", ignoreCase = true) }
-                            .thenByDescending { it.bitrate }
-                    )
-                val resolvedTitle = hintTitle.ifBlank { ytDirect.title ?: "Unknown Track" }
-                val resolvedArtist = sanitizedHintArtist.ifBlank {
-                    ytDirect.author?.let(::cleanRawArtistHint)?.takeIf { it.isNotEmpty() } ?: ""
-                }
-                val response = MusicStreamResponse(
-                    videoId = videoId,
-                    title = resolvedTitle,
-                    artist = resolvedArtist,
-                    durationSeconds = ytDirect.durationSeconds ?: hintDurationSec,
-                    thumbnail = defaultThumbnail,
-                    bestAudioUrl = sortedYt.first().url,
-                    source = sortedYt.first().source,
-                    isFullTrack = true,
-                    streams = sortedYt
+        if (runYtRacer) {
+            racerJobs += launch {
+                val ytDirect = resolveDirectYouTubeStreams(
+                    videoId,
+                    preferAlternateOrder = preferAlternateClientOrder || bypassCache
                 )
-                raceChannel.trySend(StreamRaceEvent.Winner(response))
-            } else {
-                raceChannel.trySend(StreamRaceEvent.YtFinishedEmpty(ytDirect))
+                val filteredYt = filterExcluded(ytDirect.streams)
+                if (filteredYt.isNotEmpty()) {
+                    val sortedYt = filteredYt
+                        .distinctBy { it.url }
+                        .sortedWith(
+                            compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }
+                                .thenByDescending { it.bitrate >= 96_000 }
+                                .thenByDescending { it.mimeType.startsWith("audio/mp4", ignoreCase = true) }
+                                .thenByDescending { it.bitrate }
+                        )
+                    val resolvedTitle = hintTitle.ifBlank { ytDirect.title ?: "Unknown Track" }
+                    val resolvedArtist = sanitizedHintArtist.ifBlank {
+                        ytDirect.author?.let(::cleanRawArtistHint)?.takeIf { it.isNotEmpty() } ?: ""
+                    }
+                    val response = MusicStreamResponse(
+                        videoId = videoId,
+                        title = resolvedTitle,
+                        artist = resolvedArtist,
+                        durationSeconds = ytDirect.durationSeconds ?: hintDurationSec,
+                        thumbnail = defaultThumbnail,
+                        bestAudioUrl = sortedYt.first().url,
+                        source = sortedYt.first().source,
+                        isFullTrack = true,
+                        streams = sortedYt
+                    )
+                    raceChannel.trySend(StreamRaceEvent.Winner(response))
+                } else {
+                    raceChannel.trySend(StreamRaceEvent.YtFinishedEmpty(ytDirect))
+                }
             }
         }
 
-        if (hintTitle.isNotBlank()) {
+        if (runSaavnRacer) {
             racerJobs += launch {
                 val saavnStreams = try {
                     resolveSaavnFullStreams(
@@ -3321,8 +3357,9 @@ class MusicApiClient(
                 } catch (_: Exception) {
                     emptyList()
                 }
-                if (saavnStreams.isNotEmpty()) {
-                    val sortedSaavn = saavnStreams.distinctBy { it.url }.sortedByDescending { it.bitrate }
+                val filteredSaavn = filterExcluded(saavnStreams)
+                if (filteredSaavn.isNotEmpty()) {
+                    val sortedSaavn = filteredSaavn.distinctBy { it.url }.sortedByDescending { it.bitrate }
                     val response = MusicStreamResponse(
                         videoId = videoId,
                         title = hintTitle,
@@ -3420,6 +3457,7 @@ class MusicApiClient(
         }
 
         val sortedStreams = allStreams
+            .filterNot { excludeUrls.isNotEmpty() && it.url in excludeUrls }
             .distinctBy { it.url }
             .sortedWith(
                 compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }

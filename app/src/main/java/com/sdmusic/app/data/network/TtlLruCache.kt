@@ -34,6 +34,11 @@ class TtlLruCache<K, V>(
     }
 
     @Synchronized
+    fun remove(key: K): V? {
+        return map.remove(key)?.value
+    }
+
+    @Synchronized
     fun clear() {
         map.clear()
     }

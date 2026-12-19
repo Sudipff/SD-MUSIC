@@ -185,6 +185,7 @@ class MusicPlayerController(
     private var lyricsRetryJob: Job? = null
     private var metadataRetryJob: Job? = null
     private var prefetchJob: Job? = null
+    private var fullTrackCacheJob: Job? = null
     private var positionTickerJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
     private var controllerConnectTimeoutJob: Job? = null
@@ -193,9 +194,13 @@ class MusicPlayerController(
     private var lastNonZeroVolume: Float = 0.7f
     private val attemptedFallbackStreamIndices = mutableSetOf<Int>()
     private val failedStreamSources = mutableSetOf<StreamSourceType>()
+    private val failedStreamUrls = mutableSetOf<String>()
+    private var cachedFullTrackKey: String? = null
     private var hasAttemptedExpiredUrlRefresh = false
     private var lastExpiredUrlRefreshElapsedMs: Long = 0L
     private var expiredUrlRefreshCount: Int = 0
+    @Volatile
+    private var smartAutoRetryCount: Int = 0
     private var lastSliderWriteMs: Long = 0L
     private var lastSliderTargetStep: Int = -1
     private var lastSeekTargetSec: Double? = null
@@ -231,6 +236,22 @@ class MusicPlayerController(
         hasAttemptedExpiredUrlRefresh = false
         lastExpiredUrlRefreshElapsedMs = 0L
         expiredUrlRefreshCount = 0
+        smartAutoRetryCount = 0
+    }
+
+    internal fun shouldSmartRetryOrAdvance(isOnline: Boolean, isOfflineTrack: Boolean): SmartRecoveryAction {
+        if (!isOnline || isOfflineTrack) return SmartRecoveryAction.SHOW_ERROR
+        if (smartAutoRetryCount < MAX_SMART_AUTO_RETRIES) return SmartRecoveryAction.AUTO_RETRY_ONCE
+        val st = _state.value
+        val hasAnotherTrack = st.queue.size > 1 &&
+            (st.repeatMode == RepeatMode.ALL || st.currentTrackIndex < st.queue.lastIndex || st.shuffleEnabled)
+        return if (hasAnotherTrack) SmartRecoveryAction.SKIP_TO_NEXT else SmartRecoveryAction.SHOW_ERROR
+    }
+
+    internal enum class SmartRecoveryAction {
+        AUTO_RETRY_ONCE,
+        SKIP_TO_NEXT,
+        SHOW_ERROR
     }
 
     private fun clearSeekRecoveryPending() {
@@ -383,12 +404,15 @@ class MusicPlayerController(
             val currentStreamData = _state.value.streamData
             val failedOption = streams.getOrNull(_state.value.selectedStreamIdx)
 
-            if (failedOption != null && (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error))) {
-                Log.w(
-                    "SdMusicStream",
-                    "Playback error HTTP ${httpCode ?: "timeout"} videoId=${activeTrack?.videoId} source=${failedOption.source}; attempting fallback/refresh"
-                )
-                failedStreamSources.add(failedOption.source)
+            if (failedOption != null) {
+                failedStreamUrls.add(failedOption.url)
+                if (httpCode == 403 || httpCode == 410 || ErrorMapper.isTimeoutCause(error)) {
+                    Log.w(
+                        "SdMusicStream",
+                        "Playback error HTTP ${httpCode ?: "timeout"} videoId=${activeTrack?.videoId} source=${failedOption.source}; attempting smart recovery"
+                    )
+                    failedStreamSources.add(failedOption.source)
+                }
             }
 
             // First try any untried stream option immediately (prioritizing a different working source such as Saavn)
@@ -412,8 +436,7 @@ class MusicPlayerController(
                 return
             }
 
-            // If no usable in-batch fallback remains and the error is due to link expiry, HTTP status,
-            // timeout, container/decoding failure, or a seek/mid-stream drop, refresh once bypassing cache.
+            // Smart retry once (evicting cache and excluding failed URLs/sources), then auto-skip to next song.
             val isRecoverableStreamFailure = httpCode != null ||
                 ErrorMapper.isTimeoutCause(error) ||
                 error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
@@ -425,67 +448,89 @@ class MusicPlayerController(
                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
                 hasCurrentTrackReachedPlayable ||
                 _state.value.isPlayableReady
-            if (activeTrack != null &&
-                !_state.value.isPlayingOffline &&
-                isRecoverableStreamFailure &&
-                canAttemptExpiredUrlRefresh() &&
-                isOnline
-            ) {
-                markExpiredUrlRefreshAttempted()
-                val seekFloorMs = ((lastSeekTargetSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
-                val resumePosMs = max(currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L, seekFloorMs)
-                val sessionId = playbackSessionCounter.get()
-                scope.launch {
-                    _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
-                    try {
-                        val fresh = withTimeoutOrNull(18_000L) {
-                            repository.getAudioStreams(
-                                videoId = activeTrack.videoId,
-                                hintTitle = activeTrack.title,
-                                hintArtist = activeTrack.artist,
-                                bypassCache = true,
-                                hintDurationSec = activeTrack.durationSeconds
-                            )
-                        }
-                        if (sessionId != playbackSessionCounter.get()) return@launch
-                        if (fresh != null && fresh.streams.isNotEmpty()) {
-                            attemptedFallbackStreamIndices.clear()
-                            val preferredStreams = fresh.streams
-                            val chosenIdx = preferredStreams.indices
-                                .firstOrNull { preferredStreams[it].source !in failedStreamSources }
-                                ?: 0
-                            attemptedFallbackStreamIndices.add(chosenIdx)
-                            _state.update {
-                                it.copy(
-                                    streamData = fresh,
-                                    selectedStreamIdx = chosenIdx,
-                                    streamLoading = false
+            if (activeTrack != null && !_state.value.isPlayingOffline && isRecoverableStreamFailure && isOnline) {
+                val recoveryAction = shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = false)
+                if (recoveryAction == SmartRecoveryAction.AUTO_RETRY_ONCE && canAttemptExpiredUrlRefresh()) {
+                    smartAutoRetryCount += 1
+                    markExpiredUrlRefreshAttempted()
+                    repository.evictStreamCache(activeTrack.videoId)
+                    val excludedUrlsSnapshot = failedStreamUrls.toSet()
+                    val excludedSourcesSnapshot = failedStreamSources.toSet()
+                    val seekFloorMs = ((lastSeekTargetSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val resumePosMs = max(currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L, seekFloorMs)
+                    val sessionId = playbackSessionCounter.get()
+                    scope.launch {
+                        _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
+                        try {
+                            val fresh = withTimeoutOrNull(18_000L) {
+                                repository.getAudioStreams(
+                                    videoId = activeTrack.videoId,
+                                    hintTitle = activeTrack.title,
+                                    hintArtist = activeTrack.artist,
+                                    bypassCache = true,
+                                    hintDurationSec = activeTrack.durationSeconds,
+                                    excludeUrls = excludedUrlsSnapshot,
+                                    excludeSources = excludedSourcesSnapshot,
+                                    preferAlternateClientOrder = true
                                 )
                             }
-                            playResolvedStreamOption(activeTrack, fresh, chosenIdx, resumePosMs)
-                            return@launch
+                            if (sessionId != playbackSessionCounter.get()) return@launch
+                            if (fresh != null && fresh.streams.isNotEmpty()) {
+                                attemptedFallbackStreamIndices.clear()
+                                val preferredStreams = fresh.streams
+                                val chosenIdx = preferredStreams.indices
+                                    .firstOrNull {
+                                        preferredStreams[it].url !in excludedUrlsSnapshot &&
+                                            preferredStreams[it].source !in excludedSourcesSnapshot
+                                    }
+                                    ?: preferredStreams.indices.firstOrNull { preferredStreams[it].url !in excludedUrlsSnapshot }
+                                    ?: 0
+                                attemptedFallbackStreamIndices.add(chosenIdx)
+                                _state.update {
+                                    it.copy(
+                                        streamData = fresh,
+                                        selectedStreamIdx = chosenIdx,
+                                        streamLoading = false
+                                    )
+                                }
+                                playResolvedStreamOption(activeTrack, fresh, chosenIdx, resumePosMs)
+                                return@launch
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Fall through to auto-advance or error below
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // Fall through to mapped playback error below
+                        if (sessionId == playbackSessionCounter.get()) {
+                            val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
+                            if (shouldHideTrackForPlaybackError(error, isOnline)) {
+                                onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
+                            }
+                            if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = false) == SmartRecoveryAction.SKIP_TO_NEXT) {
+                                playNextTrack(fromAutoEnd = false)
+                            } else {
+                                _state.update {
+                                    it.copy(
+                                        streamLoading = false,
+                                        isPlaying = false,
+                                        isBuffering = false,
+                                        playbackError = mapped
+                                    )
+                                }
+                                SdMusicPlaybackService.refreshNotification()
+                            }
+                        }
                     }
-                    if (sessionId == playbackSessionCounter.get()) {
-                        val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
-                        _state.update {
-                            it.copy(
-                                streamLoading = false,
-                                isPlaying = false,
-                                isBuffering = false,
-                                playbackError = mapped
-                            )
-                        }
-                        if (shouldHideTrackForPlaybackError(error, isOnline)) {
-                            onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
-                        }
-                    }
+                    return
                 }
-                return
+                if (recoveryAction == SmartRecoveryAction.SKIP_TO_NEXT) {
+                    val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
+                    if (shouldHideTrackForPlaybackError(error, isOnline)) {
+                        onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
+                    }
+                    playNextTrack(fromAutoEnd = false)
+                    return
+                }
             }
 
             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
@@ -1018,11 +1063,14 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        fullTrackCacheJob?.cancel()
+        cachedFullTrackKey = null
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
         attemptedFallbackStreamIndices.clear()
         failedStreamSources.clear()
+        failedStreamUrls.clear()
         resetExpiredUrlRefreshState()
         clearSeekRecoveryPending()
         val clampedStartPosMs = initialPositionMs.coerceAtLeast(0L)
@@ -1610,8 +1658,23 @@ class MusicPlayerController(
 
         // Explicitly tag adaptive manifests (HLS, DASH, SmoothStreaming); leave progressive containers
         // unset so DefaultExtractorsFactory sniffs MP3/M4A/AAC/OGG/Opus/FLAC/WAV/WebM/AMR/Matroska bytes
-        resolveAdaptiveManifestMimeType(option.mimeType, option.url)?.let { manifestMime ->
-            mediaItemBuilder.setMimeType(manifestMime)
+        val manifestMime = resolveAdaptiveManifestMimeType(option.mimeType, option.url)
+        manifestMime?.let { mediaItemBuilder.setMimeType(it) }
+        val isOnlineProgressive = !_state.value.isPlayingOffline &&
+            !option.url.startsWith("file:", ignoreCase = true) &&
+            !option.url.startsWith("content:", ignoreCase = true) &&
+            manifestMime == null
+        val stableCacheKey = if (isOnlineProgressive) {
+            MediaCacheProvider.buildStableCacheKey(
+                videoId = track.videoId,
+                itag = option.itag,
+                mimeType = option.mimeType
+            )
+        } else {
+            null
+        }
+        if (stableCacheKey != null) {
+            mediaItemBuilder.setCustomCacheKey(stableCacheKey)
         }
         val mediaItem = mediaItemBuilder.build()
 
@@ -1645,6 +1708,55 @@ class MusicPlayerController(
         SdMusicPlaybackService.refreshNotification()
         startPositionTicker()
         startBufferingWatchdog(track, streamData, streamIdx, startPositionMs, sessionId)
+        if (isOnlineProgressive && stableCacheKey != null) {
+            scheduleActiveTrackFullCache(track, option, stableCacheKey, sessionId)
+        }
+    }
+
+    /**
+     * After the active online track plays steadily for ~4.5 seconds (on both Wi-Fi and mobile data),
+     * quietly caches the full progressive audio file into the shared 256 MB LRU SimpleCache using
+     * the stable videoId-based cache key so link expiry and mid-song server stalls cannot interrupt playback.
+     */
+    private fun scheduleActiveTrackFullCache(
+        track: QueueTrack,
+        option: MusicAudioStreamOption,
+        stableCacheKey: String,
+        sessionId: Int
+    ) {
+        if (cachedFullTrackKey == stableCacheKey && fullTrackCacheJob?.isActive == true) return
+        fullTrackCacheJob?.cancel()
+        cachedFullTrackKey = stableCacheKey
+        fullTrackCacheJob = scope.launch(Dispatchers.IO) {
+            delay(FULL_TRACK_CACHE_START_DELAY_MS)
+            var checks = 0
+            while (isActive && sessionId == playbackSessionCounter.get() && checks < 10) {
+                val st = _state.value
+                if (st.activeTrack?.videoId != track.videoId || st.isPlayingOffline) return@launch
+                val live = withContext(Dispatchers.Main) {
+                    val p = currentPlayer()
+                    if (p == null) {
+                        false
+                    } else {
+                        val aheadMs = p.bufferedPosition - p.currentPosition
+                        p.isPlaying && (aheadMs >= 5_000L || p.bufferedPercentage >= 12)
+                    }
+                }
+                if (live) break
+                checks += 1
+                delay(1_500L)
+            }
+            if (!isActive || sessionId != playbackSessionCounter.get()) return@launch
+            val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+            if (!onlineNow || _state.value.isPlayingOffline) return@launch
+            try {
+                repository.cacheFullTrackStream(videoId = track.videoId, option = option)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort cache; playback continues uninterrupted.
+            }
+        }
     }
 
     private fun buildTrackMediaMetadata(
@@ -1747,6 +1859,7 @@ class MusicPlayerController(
 
             val failedOption = streamData.streams.getOrNull(streamIdx)
             if (failedOption != null) {
+                failedStreamUrls.add(failedOption.url)
                 failedStreamSources.add(failedOption.source)
             }
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
@@ -1758,8 +1871,13 @@ class MusicPlayerController(
                 return@launch
             }
 
-            if (isOnline && !st.isPlayingOffline && canAttemptExpiredUrlRefresh()) {
+            val recoveryAction = shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline)
+            if (isOnline && !st.isPlayingOffline && recoveryAction == SmartRecoveryAction.AUTO_RETRY_ONCE && canAttemptExpiredUrlRefresh()) {
+                smartAutoRetryCount += 1
                 markExpiredUrlRefreshAttempted()
+                repository.evictStreamCache(track.videoId)
+                val excludedUrlsSnapshot = failedStreamUrls.toSet()
+                val excludedSourcesSnapshot = failedStreamSources.toSet()
                 _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                 val fresh = runCatching {
                     withTimeoutOrNull(15_000L) {
@@ -1768,7 +1886,10 @@ class MusicPlayerController(
                             hintTitle = track.title,
                             hintArtist = track.artist,
                             bypassCache = true,
-                            hintDurationSec = track.durationSeconds
+                            hintDurationSec = track.durationSeconds,
+                            excludeUrls = excludedUrlsSnapshot,
+                            excludeSources = excludedSourcesSnapshot,
+                            preferAlternateClientOrder = true
                         )
                     }
                 }.getOrNull()
@@ -1776,7 +1897,11 @@ class MusicPlayerController(
                 if (fresh != null && fresh.streams.isNotEmpty()) {
                     attemptedFallbackStreamIndices.clear()
                     val chosenIdx = fresh.streams.indices
-                        .firstOrNull { fresh.streams[it].source !in failedStreamSources }
+                        .firstOrNull {
+                            fresh.streams[it].url !in excludedUrlsSnapshot &&
+                                fresh.streams[it].source !in excludedSourcesSnapshot
+                        }
+                        ?: fresh.streams.indices.firstOrNull { fresh.streams[it].url !in excludedUrlsSnapshot }
                         ?: 0
                     attemptedFallbackStreamIndices.add(chosenIdx)
                     _state.update {
@@ -1791,9 +1916,15 @@ class MusicPlayerController(
                 }
             }
 
+            if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline) == SmartRecoveryAction.SKIP_TO_NEXT) {
+                playNextTrack(fromAutoEnd = false)
+                return@launch
+            }
+
+            // Pause (not stop) so ExoPlayer preserves the active MediaItem & pinned notification on timeout.
             livePlayer?.let {
                 it.playWhenReady = false
-                it.stop()
+                it.pause()
             }
             _state.update {
                 it.copy(
@@ -1811,6 +1942,7 @@ class MusicPlayerController(
                     )
                 )
             }
+            SdMusicPlaybackService.refreshNotification()
         }
     }
 
@@ -1839,6 +1971,7 @@ class MusicPlayerController(
             if (isOnline && streamData != null) {
                 val failedOption = streamData.streams.getOrNull(st.selectedStreamIdx)
                 if (failedOption != null) {
+                    failedStreamUrls.add(failedOption.url)
                     failedStreamSources.add(failedOption.source)
                 }
                 val nextIdx = pickNextFallbackStreamIndex(streamData.streams, st.selectedStreamIdx)
@@ -1847,8 +1980,13 @@ class MusicPlayerController(
                     playResolvedStreamOption(track, streamData, nextIdx, targetPositionMs)
                     return@launch
                 }
-                if (canAttemptExpiredUrlRefresh()) {
+                val recoveryAction = shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline)
+                if (!st.isPlayingOffline && recoveryAction == SmartRecoveryAction.AUTO_RETRY_ONCE && canAttemptExpiredUrlRefresh()) {
+                    smartAutoRetryCount += 1
                     markExpiredUrlRefreshAttempted()
+                    repository.evictStreamCache(track.videoId)
+                    val excludedUrlsSnapshot = failedStreamUrls.toSet()
+                    val excludedSourcesSnapshot = failedStreamSources.toSet()
                     _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                     val fresh = runCatching {
                         withTimeoutOrNull(15_000L) {
@@ -1857,7 +1995,10 @@ class MusicPlayerController(
                                 hintTitle = track.title,
                                 hintArtist = track.artist,
                                 bypassCache = true,
-                                hintDurationSec = track.durationSeconds
+                                hintDurationSec = track.durationSeconds,
+                                excludeUrls = excludedUrlsSnapshot,
+                                excludeSources = excludedSourcesSnapshot,
+                                preferAlternateClientOrder = true
                             )
                         }
                     }.getOrNull()
@@ -1865,7 +2006,11 @@ class MusicPlayerController(
                     if (fresh != null && fresh.streams.isNotEmpty()) {
                         attemptedFallbackStreamIndices.clear()
                         val chosenIdx = fresh.streams.indices
-                            .firstOrNull { fresh.streams[it].source !in failedStreamSources }
+                            .firstOrNull {
+                                fresh.streams[it].url !in excludedUrlsSnapshot &&
+                                    fresh.streams[it].source !in excludedSourcesSnapshot
+                            }
+                            ?: fresh.streams.indices.firstOrNull { fresh.streams[it].url !in excludedUrlsSnapshot }
                             ?: 0
                         attemptedFallbackStreamIndices.add(chosenIdx)
                         _state.update {
@@ -1878,6 +2023,11 @@ class MusicPlayerController(
                         playResolvedStreamOption(track, fresh, chosenIdx, targetPositionMs)
                         return@launch
                     }
+                }
+                if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline) == SmartRecoveryAction.SKIP_TO_NEXT) {
+                    clearSeekRecoveryPending()
+                    playNextTrack(fromAutoEnd = false)
+                    return@launch
                 }
             }
             clearSeekRecoveryPending()
@@ -1899,6 +2049,7 @@ class MusicPlayerController(
                     )
                 )
             }
+            SdMusicPlaybackService.refreshNotification()
         }
     }
 
@@ -1929,7 +2080,7 @@ class MusicPlayerController(
                         hintDurationSec = candidate.durationSeconds
                     )
                     if (res.streams.isNotEmpty()) {
-                        repository.prebufferStreamResponse(res)
+                        repository.prebufferStreamResponse(res, useStableCacheKey = true)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -2546,6 +2697,9 @@ class MusicPlayerController(
                 lyricsProvider = it.lyricsProvider
             )
         }
+        prefetchJob?.cancel()
+        fullTrackCacheJob?.cancel()
+        cachedFullTrackKey = null
         currentPlayer()?.let {
             it.playWhenReady = false
             it.stop()
@@ -2556,6 +2710,7 @@ class MusicPlayerController(
             it.stop()
             it.clearMediaItems()
         }
+        SdMusicPlaybackService.dismissNotification(context)
     }
 
     private fun startPositionTicker() {
@@ -2578,6 +2733,7 @@ class MusicPlayerController(
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
+        fullTrackCacheJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
@@ -2608,6 +2764,8 @@ class MusicPlayerController(
         internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 7_000L
         internal const val EXPIRED_URL_REFRESH_COOLDOWN_MS = 15_000L
         internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
+        internal const val MAX_SMART_AUTO_RETRIES = 1
+        internal const val FULL_TRACK_CACHE_START_DELAY_MS = 4_500L
 
         internal fun clampSeekSeconds(
             requestedSeconds: Double,
