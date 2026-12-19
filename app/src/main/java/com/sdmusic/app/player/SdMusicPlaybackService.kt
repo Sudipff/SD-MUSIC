@@ -29,6 +29,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -131,7 +133,6 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
 
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
@@ -142,9 +143,24 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .build()
 
         val loadControl = createFastStartLoadControl()
+        val loadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(2) {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+            ): Long {
+                val defaultDelay = super.getRetryDelayMsFor(loadErrorInfo)
+                return if (defaultDelay == C.TIME_UNSET) {
+                    C.TIME_UNSET
+                } else {
+                    defaultDelay.coerceAtMost(1_500L)
+                }
+            }
+        }
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)

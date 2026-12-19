@@ -194,10 +194,18 @@ class MusicPlayerController(
     private val attemptedFallbackStreamIndices = mutableSetOf<Int>()
     private val failedStreamSources = mutableSetOf<StreamSourceType>()
     private var hasAttemptedExpiredUrlRefresh = false
+    private var lastExpiredUrlRefreshElapsedMs: Long = 0L
+    private var expiredUrlRefreshCount: Int = 0
     private var lastSliderWriteMs: Long = 0L
     private var lastSliderTargetStep: Int = -1
     private var lastSeekTargetSec: Double? = null
     private var lastSeekElapsedMs: Long = 0L
+    @Volatile
+    private var isSeekRecoveryPending: Boolean = false
+    @Volatile
+    private var seekRecoveryTargetMs: Long? = null
+    @Volatile
+    private var seekRecoveryStartedElapsedMs: Long = 0L
     @Volatile
     private var pendingRestoredPositionMs: Long = 0L
     @Volatile
@@ -206,6 +214,49 @@ class MusicPlayerController(
     private var hasCurrentTrackReachedPlayable: Boolean = false
     @Volatile
     private var isPreparingResolvedStream: Boolean = false
+
+    internal fun canAttemptExpiredUrlRefresh(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (!hasAttemptedExpiredUrlRefresh) return true
+        if (expiredUrlRefreshCount >= MAX_EXPIRED_URL_REFRESHES_PER_TRACK) return false
+        return nowElapsedMs - lastExpiredUrlRefreshElapsedMs >= EXPIRED_URL_REFRESH_COOLDOWN_MS
+    }
+
+    internal fun markExpiredUrlRefreshAttempted(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        hasAttemptedExpiredUrlRefresh = true
+        lastExpiredUrlRefreshElapsedMs = nowElapsedMs
+        expiredUrlRefreshCount += 1
+    }
+
+    private fun resetExpiredUrlRefreshState() {
+        hasAttemptedExpiredUrlRefresh = false
+        lastExpiredUrlRefreshElapsedMs = 0L
+        expiredUrlRefreshCount = 0
+    }
+
+    private fun clearSeekRecoveryPending() {
+        isSeekRecoveryPending = false
+        seekRecoveryTargetMs = null
+        seekRecoveryStartedElapsedMs = 0L
+    }
+
+    internal fun shouldCancelWatchdogOnSync(
+        actualPlaying: Boolean,
+        playbackState: Int,
+        playWhenReady: Boolean,
+        rawPosMs: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        if (actualPlaying) {
+            if (!isSeekRecoveryPending) return true
+            val targetMs = seekRecoveryTargetMs
+            val nearTarget = targetMs == null || abs(rawPosMs - targetMs) <= 2_500L
+            return nearTarget || (nowElapsedMs - seekRecoveryStartedElapsedMs >= 1_500L)
+        }
+        if (playbackState == Player.STATE_READY) {
+            return !playWhenReady || !isSeekRecoveryPending
+        }
+        return false
+    }
     private var lastSessionPersistElapsedMs: Long = 0L
     private var trackChangeSequenceCounter: Long = 0L
     private var volumeReceiverRegistered = false
@@ -266,6 +317,10 @@ class MusicPlayerController(
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             if (wasSeek) {
                 lastSeekTargetSec = null
+                val player = currentPlayer()
+                if (player == null || !player.playWhenReady || player.isPlaying) {
+                    clearSeekRecoveryPending()
+                }
             }
             _progressState.update { it.copy(currentTimeSec = posSec) }
             if (wasSeek) {
@@ -275,13 +330,36 @@ class MusicPlayerController(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (!isEventForCurrentTrack()) return
-            if (playbackState == Player.STATE_ENDED) {
-                if (_state.value.streamLoading || currentPlayer()?.mediaItemCount == 0) return
-                bufferingWatchdogJob?.cancel()
-                lastSeekTargetSec = null
-                _state.update { it.copy(isPlaying = false, isBuffering = false) }
-                stopPositionTicker()
-                handleTrackEnded()
+            val player = currentPlayer()
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    val st = _state.value
+                    val activeTrack = st.activeTrack
+                    if (activeTrack != null &&
+                        !st.streamLoading &&
+                        !st.isPlayingOffline &&
+                        player?.playWhenReady == true &&
+                        bufferingWatchdogJob?.isActive != true
+                    ) {
+                        val targetMs = seekRecoveryTargetMs ?: max(0L, player.currentPosition)
+                        startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+                    }
+                }
+                Player.STATE_READY -> {
+                    if (player == null || !player.playWhenReady || player.isPlaying || !isSeekRecoveryPending) {
+                        clearSeekRecoveryPending()
+                        bufferingWatchdogJob?.cancel()
+                    }
+                }
+                Player.STATE_ENDED -> {
+                    if (_state.value.streamLoading || player?.mediaItemCount == 0) return
+                    clearSeekRecoveryPending()
+                    bufferingWatchdogJob?.cancel()
+                    lastSeekTargetSec = null
+                    _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                    stopPositionTicker()
+                    handleTrackEnded()
+                }
             }
         }
 
@@ -350,10 +428,10 @@ class MusicPlayerController(
             if (activeTrack != null &&
                 !_state.value.isPlayingOffline &&
                 isRecoverableStreamFailure &&
-                !hasAttemptedExpiredUrlRefresh &&
+                canAttemptExpiredUrlRefresh() &&
                 isOnline
             ) {
-                hasAttemptedExpiredUrlRefresh = true
+                markExpiredUrlRefreshAttempted()
                 val seekFloorMs = ((lastSeekTargetSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
                 val resumePosMs = max(currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L, seekFloorMs)
                 val sessionId = playbackSessionCounter.get()
@@ -469,7 +547,7 @@ class MusicPlayerController(
         if (untriedDifferentSource != null) return untriedDifferentSource
 
         // Avoid burning 30-90s retrying 5 nearly identical bitrates from the same blocked/stalled batch
-        if (!hasAttemptedExpiredUrlRefresh && attemptedFallbackStreamIndices.size >= 2) {
+        if (canAttemptExpiredUrlRefresh() && attemptedFallbackStreamIndices.size >= 2) {
             return null
         }
 
@@ -793,9 +871,23 @@ class MusicPlayerController(
         val actualPlaying = player.isPlaying
         val playWhenReady = player.playWhenReady
 
+        val rawPosMs = max(0L, player.currentPosition)
         if (actualPlaying || playbackState == Player.STATE_READY) {
             hasCurrentTrackReachedPlayable = true
-            bufferingWatchdogJob?.cancel()
+            if (shouldCancelWatchdogOnSync(actualPlaying, playbackState, playWhenReady, rawPosMs)) {
+                clearSeekRecoveryPending()
+                bufferingWatchdogJob?.cancel()
+            }
+        } else if (playbackState == Player.STATE_BUFFERING &&
+            playWhenReady &&
+            !st.streamLoading &&
+            !st.isPlayingOffline &&
+            bufferingWatchdogJob?.isActive != true
+        ) {
+            st.activeTrack?.let { activeTrack ->
+                val targetMs = seekRecoveryTargetMs ?: rawPosMs
+                startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
+            }
         }
 
         val resolvedBuffering = when {
@@ -931,7 +1023,8 @@ class MusicPlayerController(
         pendingPlaybackAction = null
         attemptedFallbackStreamIndices.clear()
         failedStreamSources.clear()
-        hasAttemptedExpiredUrlRefresh = false
+        resetExpiredUrlRefreshState()
+        clearSeekRecoveryPending()
         val clampedStartPosMs = initialPositionMs.coerceAtLeast(0L)
         if (clampedStartPosMs > 0L) {
             lastSeekTargetSec = clampedStartPosMs / 1000.0
@@ -1533,6 +1626,11 @@ class MusicPlayerController(
         if (startPositionMs > 0L) {
             lastSeekTargetSec = startPositionMs / 1000.0
             lastSeekElapsedMs = SystemClock.elapsedRealtime()
+            isSeekRecoveryPending = true
+            seekRecoveryTargetMs = startPositionMs
+            seekRecoveryStartedElapsedMs = SystemClock.elapsedRealtime()
+        } else {
+            clearSeekRecoveryPending()
         }
         try {
             SdMusicPlaybackService.startForegroundPlaybackIfPossible(context, track.title, track.artist)
@@ -1660,8 +1758,8 @@ class MusicPlayerController(
                 return@launch
             }
 
-            if (isOnline && !st.isPlayingOffline && !hasAttemptedExpiredUrlRefresh) {
-                hasAttemptedExpiredUrlRefresh = true
+            if (isOnline && !st.isPlayingOffline && canAttemptExpiredUrlRefresh()) {
+                markExpiredUrlRefreshAttempted()
                 _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                 val fresh = runCatching {
                     withTimeoutOrNull(15_000L) {
@@ -1723,12 +1821,16 @@ class MusicPlayerController(
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
-            delay(10_000L)
+            delay(SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS)
             if (sessionId != playbackSessionCounter.get()) return@launch
             val st = _state.value
             if (st.activeTrack?.videoId != track.videoId) return@launch
             val livePlayer = currentPlayer() ?: return@launch
-            if (livePlayer.isPlaying || livePlayer.playbackState == Player.STATE_READY || !livePlayer.playWhenReady) {
+            if (livePlayer.isPlaying ||
+                !livePlayer.playWhenReady ||
+                (livePlayer.playbackState == Player.STATE_READY && !isSeekRecoveryPending)
+            ) {
+                clearSeekRecoveryPending()
                 syncPlaybackStateFromController()
                 return@launch
             }
@@ -1745,8 +1847,8 @@ class MusicPlayerController(
                     playResolvedStreamOption(track, streamData, nextIdx, targetPositionMs)
                     return@launch
                 }
-                if (!hasAttemptedExpiredUrlRefresh) {
-                    hasAttemptedExpiredUrlRefresh = true
+                if (canAttemptExpiredUrlRefresh()) {
+                    markExpiredUrlRefreshAttempted()
                     _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                     val fresh = runCatching {
                         withTimeoutOrNull(15_000L) {
@@ -1778,6 +1880,7 @@ class MusicPlayerController(
                     }
                 }
             }
+            clearSeekRecoveryPending()
             livePlayer.playWhenReady = false
             livePlayer.pause()
             _state.update {
@@ -1959,24 +2062,34 @@ class MusicPlayerController(
             ?.takeIf { it > 0L && it != C.TIME_UNSET }
             ?.let { it / 1000.0 } ?: 0.0
         val trackDurSec = (st.activeTrack?.durationSeconds ?: 0).toDouble()
-        val dur = max(max(_progressState.value.durationSec, playerDurSec), trackDurSec)
-        val clamped = if (dur > 0.0) seconds.coerceIn(0.0, dur) else max(0.0, seconds)
+        val displayDur = max(max(_progressState.value.durationSec, playerDurSec), trackDurSec)
+        val clamped = clampSeekSeconds(
+            requestedSeconds = seconds,
+            playerDurationSec = playerDurSec,
+            fallbackDurationSec = displayDur
+        )
         val clampedMs = (clamped * 1000.0).toLong().coerceAtLeast(0L)
         lastSeekTargetSec = clamped
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
         if (playerMatchesActive) {
-            player!!.seekTo(clampedMs)
             val activeTrack = st.activeTrack
-            if (activeTrack != null && player.playWhenReady) {
+            if (activeTrack != null && player!!.playWhenReady) {
+                isSeekRecoveryPending = true
+                seekRecoveryTargetMs = clampedMs
+                seekRecoveryStartedElapsedMs = SystemClock.elapsedRealtime()
                 startSeekBufferingWatchdog(activeTrack, clampedMs, playbackSessionCounter.get())
+            } else {
+                clearSeekRecoveryPending()
             }
+            player!!.seekTo(clampedMs)
         } else if (activeId != null) {
+            clearSeekRecoveryPending()
             pendingRestoredPositionMs = clampedMs
         }
         _progressState.update {
             it.copy(
                 currentTimeSec = clamped,
-                durationSec = max(dur, it.durationSec)
+                durationSec = max(displayDur, it.durationSec)
             )
         }
         persistPlaybackSession(commitImmediately = false)
@@ -2492,6 +2605,20 @@ class MusicPlayerController(
         const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val SESSION_PERSIST_INTERVAL_MS = 2_500L
+        internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 7_000L
+        internal const val EXPIRED_URL_REFRESH_COOLDOWN_MS = 15_000L
+        internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
+
+        internal fun clampSeekSeconds(
+            requestedSeconds: Double,
+            playerDurationSec: Double,
+            fallbackDurationSec: Double
+        ): Double {
+            val effectiveDur = if (playerDurationSec > 0.0) playerDurationSec else fallbackDurationSec
+            if (effectiveDur <= 0.0) return max(0.0, requestedSeconds)
+            val safeMax = if (effectiveDur > 1.0) effectiveDur - 0.5 else effectiveDur
+            return requestedSeconds.coerceIn(0.0, safeMax)
+        }
 
         internal fun resolveAdaptiveManifestMimeType(mimeType: String, url: String): String? {
             val cleanMime = mimeType.substringBefore(';').trim().lowercase()
