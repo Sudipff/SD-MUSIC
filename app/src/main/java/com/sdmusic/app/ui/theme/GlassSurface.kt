@@ -491,6 +491,24 @@ private class BackdropBlurTargetNode(
 @Composable
 fun isSdDarkTheme(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
+internal const val GLASS_OPACITY_DEFAULT_ANCHOR = 0.14f
+
+internal fun resolveGlassFillAlpha(
+    baseAlpha: Float,
+    opacitySetting: Float,
+    isDark: Boolean
+): Float {
+    val safeOpacity = if (opacitySetting.isFinite()) opacitySetting.coerceIn(0f, 1f) else GLASS_OPACITY_DEFAULT_ANCHOR
+    val safeBase = baseAlpha.coerceIn(0f, 1f)
+    return if (safeOpacity <= GLASS_OPACITY_DEFAULT_ANCHOR) {
+        (safeBase * (safeOpacity / GLASS_OPACITY_DEFAULT_ANCHOR)).coerceIn(0f, 1f)
+    } else {
+        val solidMax = if (isDark) 0.95f else 0.97f
+        val fraction = (safeOpacity - GLASS_OPACITY_DEFAULT_ANCHOR) / (1f - GLASS_OPACITY_DEFAULT_ANCHOR)
+        (safeBase + (solidMax - safeBase) * fraction).coerceIn(0f, 1f)
+    }
+}
+
 /**
  * Reusable glossy glassmorphism container with:
  * - Optional real-time GPU frosted backdrop blur (API 31+) with graceful fallback
@@ -516,24 +534,24 @@ fun GlossyGlassSurface(
     val isDark = forceDarkGlass || isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
     val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
+    val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
     val glassSurface = if (forceDarkGlass) Color(0xFF161A26) else scheme.surface
     val glassBackground = if (forceDarkGlass) Color(0xFF0A0E18) else scheme.background
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
     val effectiveSpecular = (specularStrength * glassIntensity).coerceIn(0f, 1.8f)
     val useLiveBlur = backdropBlurState != null && effectiveBlurRadius > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val baseFrostedAlpha = if (glassIntensity <= 0.001f) {
-        // Off (0%): clean solid-ish surface with no blur or glass gloss
-        if (isDark) 0.92f else 0.96f
-    } else if (glassIntensity < 1.0f) {
-        // Blend smoothly from solid surface (0%) to normal frostedAlpha (100%)
-        val solidFallback = if (isDark) 0.88f else 0.94f
-        solidFallback + (frostedAlpha - solidFallback) * glassIntensity
-    } else {
-        // Above 100%: slightly richer frost sheen while keeping text crisp
-        (frostedAlpha * (1f + (glassIntensity - 1f) * 0.25f)).coerceIn(0f, 0.96f)
-    }
-    val effectiveFrostedAlpha = if (glassIntensity > 0.001f && backdropBlurState != null && !useLiveBlur) {
-        (baseFrostedAlpha + 0.12f).coerceIn(0.30f, 0.56f)
+    val baseFrostedAlpha = resolveGlassFillAlpha(
+        baseAlpha = frostedAlpha,
+        opacitySetting = glassOpacity,
+        isDark = isDark
+    )
+    val effectiveFrostedAlpha = if (
+        glassIntensity > 0.001f &&
+        backdropBlurState != null &&
+        !useLiveBlur &&
+        glassOpacity > 0.02f
+    ) {
+        (baseFrostedAlpha + 0.08f).coerceAtMost(0.95f)
     } else {
         baseFrostedAlpha
     }
@@ -542,17 +560,17 @@ fun GlossyGlassSurface(
         if (isDark) {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0.07f, 0.62f)),
-                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.56f).coerceIn(0.05f, 0.56f)),
-                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.76f).coerceIn(0.09f, 0.64f))
+                    0.0f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0f, 0.96f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.56f).coerceIn(0f, 0.94f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.76f).coerceIn(0f, 0.97f))
                 )
             )
         } else {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to Color.White.copy(alpha = (effectiveFrostedAlpha * 0.85f).coerceIn(0.14f, 0.68f)),
-                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.66f).coerceIn(0.10f, 0.60f)),
-                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0.12f, 0.64f))
+                    0.0f to Color.White.copy(alpha = (effectiveFrostedAlpha * 0.85f).coerceIn(0f, 0.97f)),
+                    0.55f to glassSurface.copy(alpha = (effectiveFrostedAlpha * 0.66f).coerceIn(0f, 0.95f)),
+                    1.0f to glassBackground.copy(alpha = (effectiveFrostedAlpha * 0.72f).coerceIn(0f, 0.96f))
                 )
             )
         }
@@ -666,39 +684,31 @@ fun LiquidGlassTopHeaderBar(
     val isDark = isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
     val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
+    val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
     val useLiveBlur = effectiveBlurRadius > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val glassTintBrush = remember(isDark, useLiveBlur, scheme.surface, fallbackBackgroundColor, glassIntensity) {
+    val glassTintBrush = remember(isDark, useLiveBlur, scheme.surface, fallbackBackgroundColor, glassOpacity) {
         val baseColor = if (fallbackBackgroundColor != Color.Unspecified) {
             fallbackBackgroundColor
         } else {
             scheme.background
         }
-        val solidLerp = (1f - glassIntensity).coerceIn(0f, 1f)
-        if (glassIntensity <= 0.001f) {
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.00f to baseColor,
-                    0.82f to baseColor.copy(alpha = 0.96f),
-                    1.00f to baseColor.copy(alpha = 0.85f)
-                )
-            )
-        } else if (isDark) {
+        if (isDark) {
             if (useLiveBlur) {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = (0.08f + solidLerp * 0.84f).coerceIn(0f, 1f)),
-                        0.56f to scheme.surface.copy(alpha = (0.04f + solidLerp * 0.78f).coerceIn(0f, 1f)),
-                        0.86f to scheme.surface.copy(alpha = (0.02f + solidLerp * 0.55f).coerceIn(0f, 1f)),
+                        0.00f to baseColor.copy(alpha = resolveGlassFillAlpha(0.08f, glassOpacity, isDark = true)),
+                        0.56f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.04f, glassOpacity, isDark = true)),
+                        0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.02f, glassOpacity, isDark = true)),
                         1.00f to Color.Transparent
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = (0.42f + solidLerp * 0.52f).coerceIn(0f, 1f)),
-                        0.68f to scheme.surface.copy(alpha = (0.22f + solidLerp * 0.56f).coerceIn(0f, 1f)),
+                        0.00f to baseColor.copy(alpha = resolveGlassFillAlpha(0.42f, glassOpacity, isDark = true)),
+                        0.68f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.22f, glassOpacity, isDark = true)),
                         1.00f to Color.Transparent
                     )
                 )
@@ -707,17 +717,17 @@ fun LiquidGlassTopHeaderBar(
             if (useLiveBlur) {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = (0.12f + solidLerp * 0.80f).coerceIn(0f, 1f)),
-                        0.56f to Color.White.copy(alpha = (0.07f + solidLerp * 0.72f).coerceIn(0f, 1f)),
-                        0.86f to scheme.surface.copy(alpha = (0.03f + solidLerp * 0.45f).coerceIn(0f, 1f)),
+                        0.00f to Color.White.copy(alpha = resolveGlassFillAlpha(0.12f, glassOpacity, isDark = false)),
+                        0.56f to Color.White.copy(alpha = resolveGlassFillAlpha(0.07f, glassOpacity, isDark = false)),
+                        0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.03f, glassOpacity, isDark = false)),
                         1.00f to Color.Transparent
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = (0.44f + solidLerp * 0.50f).coerceIn(0f, 1f)),
-                        0.68f to scheme.surface.copy(alpha = (0.26f + solidLerp * 0.52f).coerceIn(0f, 1f)),
+                        0.00f to Color.White.copy(alpha = resolveGlassFillAlpha(0.44f, glassOpacity, isDark = false)),
+                        0.68f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.26f, glassOpacity, isDark = false)),
                         1.00f to Color.Transparent
                     )
                 )

@@ -600,6 +600,7 @@ fun NowPlayingScreen(
                         bitrateKbps = activeBitrateKbps,
                         sampleKhz = sampleKhz,
                         isOffline = playerState.isPlayingOffline,
+                        isCached = playerState.isActiveTrackCached,
                         onSeek = onSeek,
                         onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
                     )
@@ -1736,6 +1737,7 @@ private fun AppleProgressDeck(
     bitrateKbps: Int,
     sampleKhz: Int,
     isOffline: Boolean,
+    isCached: Boolean = false,
     onSeek: (Double) -> Unit,
     onClickQualityBadge: () -> Unit
 ) {
@@ -1850,16 +1852,24 @@ private fun AppleProgressDeck(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = if (isOffline) Icons.Rounded.OfflinePin else Icons.Rounded.Headphones,
+                    imageVector = when {
+                        isOffline -> Icons.Rounded.OfflinePin
+                        isCached -> Icons.Rounded.CheckCircle
+                        else -> Icons.Rounded.Headphones
+                    },
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.72f),
+                    tint = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.72f),
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = if (isOffline) "Offline · $bitrateKbps kbps · $sampleKhz kHz" else "$bitrateKbps kbps · $sampleKhz kHz",
+                    text = when {
+                        isOffline -> "Offline · $bitrateKbps kbps · $sampleKhz kHz"
+                        isCached -> "Cached · $bitrateKbps kbps · $sampleKhz kHz"
+                        else -> "$bitrateKbps kbps · $sampleKhz kHz"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.76f)
+                    color = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.76f)
                 )
             }
             Text(

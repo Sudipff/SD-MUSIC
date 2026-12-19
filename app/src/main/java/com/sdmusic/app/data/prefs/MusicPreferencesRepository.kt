@@ -16,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.sdmusic.app.data.model.AppIconStyle
 import com.sdmusic.app.data.model.AppMode
 import com.sdmusic.app.data.model.AppThemeMode
+import com.sdmusic.app.data.model.AutoSaveSongsMode
 import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.LyricsStyle
 import com.sdmusic.app.data.model.MusicSearchSource
@@ -52,7 +53,10 @@ data class MusicUserPreferences(
     val endlessQueue: Boolean = true,
     val keepPlaybackWhenAppClosed: Boolean = true,
     val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
-    val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+    val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
+    val liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
+    val autoSaveSongsEnabled: Boolean = false,
+    val autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED
 ) {
     fun sameSettingsAs(other: MusicUserPreferences): Boolean =
         searchSource == other.searchSource &&
@@ -88,6 +92,9 @@ class MusicPreferencesRepository(private val context: Context) {
         val KEEP_PLAYBACK_WHEN_APP_CLOSED = booleanPreferencesKey("keep_playback_when_app_closed_v1")
         val MAIN_LYRICS_PROVIDER = stringPreferencesKey("main_lyrics_provider_v1")
         val LIQUID_GLASS_INTENSITY = floatPreferencesKey("liquid_glass_intensity_v1")
+        val LIQUID_GLASS_OPACITY = floatPreferencesKey("liquid_glass_opacity_v1")
+        val AUTO_SAVE_SONGS_ENABLED = booleanPreferencesKey("auto_save_songs_enabled_v1")
+        val AUTO_SAVE_SONGS_MODE = stringPreferencesKey("auto_save_songs_mode_v1")
     }
 
     @Volatile
@@ -124,7 +131,12 @@ class MusicPreferencesRepository(private val context: Context) {
                 mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER]),
                 liquidGlassIntensity = normalizeLiquidGlassIntensity(
                     prefs[Keys.LIQUID_GLASS_INTENSITY] ?: DEFAULT_LIQUID_GLASS_INTENSITY
-                )
+                ),
+                liquidGlassOpacity = normalizeLiquidGlassOpacity(
+                    prefs[Keys.LIQUID_GLASS_OPACITY] ?: DEFAULT_LIQUID_GLASS_OPACITY
+                ),
+                autoSaveSongsEnabled = prefs[Keys.AUTO_SAVE_SONGS_ENABLED] ?: false,
+                autoSaveSongsMode = AutoSaveSongsMode.fromValue(prefs[Keys.AUTO_SAVE_SONGS_MODE])
             )
         }
         .distinctUntilChanged()
@@ -224,6 +236,25 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLiquidGlassOpacity(opacity: Float) {
+        val safeValue = normalizeLiquidGlassOpacity(opacity)
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.LIQUID_GLASS_OPACITY] = safeValue
+        }
+    }
+
+    suspend fun setAutoSaveSongsEnabled(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_SAVE_SONGS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAutoSaveSongsMode(mode: AutoSaveSongsMode) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_SAVE_SONGS_MODE] = mode.value
+        }
+    }
+
     suspend fun toggleFavoriteTrack(videoId: String): Boolean {
         var added = false
         context.musicPrefsDataStore.edit { prefs ->
@@ -279,9 +310,18 @@ class MusicPreferencesRepository(private val context: Context) {
         const val MAX_LIQUID_GLASS_INTENSITY = 1.5f
         const val DEFAULT_LIQUID_GLASS_INTENSITY = 1.0f
 
+        const val MIN_LIQUID_GLASS_OPACITY = 0.0f
+        const val MAX_LIQUID_GLASS_OPACITY = 1.0f
+        const val DEFAULT_LIQUID_GLASS_OPACITY = 0.14f
+
         fun normalizeLiquidGlassIntensity(value: Float): Float {
             if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_INTENSITY
             return value.coerceIn(MIN_LIQUID_GLASS_INTENSITY, MAX_LIQUID_GLASS_INTENSITY)
+        }
+
+        fun normalizeLiquidGlassOpacity(value: Float): Float {
+            if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_OPACITY
+            return value.coerceIn(MIN_LIQUID_GLASS_OPACITY, MAX_LIQUID_GLASS_OPACITY)
         }
 
         private const val SERVICE_FLAGS_PREFS = "sd_music_service_flags"

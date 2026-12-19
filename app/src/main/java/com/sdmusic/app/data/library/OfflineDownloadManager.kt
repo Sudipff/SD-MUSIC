@@ -8,6 +8,7 @@ import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.StreamSourceType
 import com.sdmusic.app.data.repository.MusicRepository
+import com.sdmusic.app.player.MediaCacheProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -45,6 +48,12 @@ class OfflineDownloadManager(
         File(context.filesDir, "offline_tracks").apply { mkdirs() }
     }
 
+    private val autoSaveDir: File by lazy {
+        File(context.filesDir, AUTO_SAVE_DIR_NAME).apply { mkdirs() }
+    }
+
+    private val autoSaveMutex = Mutex()
+
     private val defaultUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -64,10 +73,12 @@ class OfflineDownloadManager(
 
     fun getLocalAudioFile(videoId: String): File? {
         val safeId = sanitizeId(videoId)
-        for (ext in supportedExtensions) {
-            val candidate = File(offlineDir, "$safeId.$ext")
-            if (candidate.exists() && candidate.length() >= MIN_VALID_AUDIO_BYTES) {
-                return candidate
+        for (dir in listOf(offlineDir, autoSaveDir)) {
+            for (ext in supportedExtensions) {
+                val candidate = File(dir, "$safeId.$ext")
+                if (candidate.exists() && candidate.length() >= MIN_VALID_AUDIO_BYTES) {
+                    return candidate
+                }
             }
         }
         // Fallback to whatever path was recorded in UserLibraryRepository
@@ -84,8 +95,152 @@ class OfflineDownloadManager(
     }
 
     fun getLocalArtworkFile(videoId: String): File? {
-        val file = File(offlineDir, "${sanitizeId(videoId)}.jpg")
-        return file.takeIf { it.exists() && it.length() > 1_024L }
+        val safeId = sanitizeId(videoId)
+        for (dir in listOf(offlineDir, autoSaveDir)) {
+            val file = File(dir, "$safeId.jpg")
+            if (file.exists() && file.length() > 1_024L) {
+                return file
+            }
+        }
+        return null
+    }
+
+    fun isInAutoSaveDir(file: File): Boolean {
+        val autoPath = runCatching { autoSaveDir.canonicalPath }.getOrElse { autoSaveDir.absolutePath }
+        val filePath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        return filePath.startsWith(autoPath + File.separator)
+    }
+
+    fun autoSaveCacheSizeBytes(): Long {
+        if (!autoSaveDir.exists()) return 0L
+        return runCatching {
+            autoSaveDir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Copies a fully cached track from [MediaCacheProvider] into the separate 2 GB auto-save
+     * downloads cache (`filesDir/sd_auto_saved_audio`) with zero extra audio network transfer,
+     * registers it in Downloads, and enforces the 2 GB LRU cap strictly on auto-saved tracks.
+     */
+    suspend fun saveCachedTrackToAutoSave(
+        track: QueueTrack,
+        cacheKey: String,
+        option: MusicAudioStreamOption? = null,
+        maxBytes: Long = MAX_AUTO_SAVE_CACHE_BYTES
+    ): Result<OfflineTrack> = withContext(Dispatchers.IO) {
+        autoSaveMutex.withLock {
+            val videoId = track.videoId
+            val safeId = sanitizeId(videoId)
+            // Keep manual permanent downloads untouched
+            val manualFile = supportedExtensions
+                .map { File(offlineDir, "$safeId.$it") }
+                .firstOrNull { it.exists() && it.length() >= MIN_VALID_AUDIO_BYTES }
+            if (manualFile != null) {
+                val existingEntry = libraryRepository.state.value.offlineTracks
+                    .firstOrNull { it.track.videoId == videoId }
+                return@withLock Result.success(
+                    existingEntry ?: OfflineTrack(
+                        track = track,
+                        localPath = manualFile.absolutePath,
+                        sizeBytes = manualFile.length()
+                    )
+                )
+            }
+
+            // Already in auto-save cache: bump recency so LRU keeps recently listened songs
+            val existingAutoFile = supportedExtensions
+                .map { File(autoSaveDir, "$safeId.$it") }
+                .firstOrNull { it.exists() && it.length() >= MIN_VALID_AUDIO_BYTES }
+            if (existingAutoFile != null) {
+                val now = System.currentTimeMillis()
+                runCatching { existingAutoFile.setLastModified(now) }
+                val localArt = File(autoSaveDir, "$safeId.jpg")
+                    .takeIf { it.exists() && it.length() > 1_024L }
+                    ?.let { android.net.Uri.fromFile(it).toString() }
+                val updatedEntry = OfflineTrack(
+                    track = track.copy(thumbnail = localArt ?: track.thumbnail),
+                    localPath = existingAutoFile.absolutePath,
+                    sizeBytes = existingAutoFile.length(),
+                    downloadedAtMs = now
+                )
+                libraryRepository.saveOfflineTrack(updatedEntry)
+                return@withLock Result.success(updatedEntry)
+            }
+
+            val ext = inferAudioExtension(option?.mimeType.orEmpty(), option?.url.orEmpty())
+            val targetFile = File(autoSaveDir, "$safeId.$ext")
+            val exportedBytes = MediaCacheProvider.exportCachedKeyToFile(context, cacheKey, targetFile)
+            if (exportedBytes < MIN_VALID_AUDIO_BYTES || !targetFile.exists()) {
+                runCatching { targetFile.delete() }
+                return@withLock Result.failure(IllegalStateException("Track is not fully cached"))
+            }
+
+            val now = System.currentTimeMillis()
+            runCatching { targetFile.setLastModified(now) }
+            // Best-effort remove stale auto-save files with a different extension
+            for (otherExt in supportedExtensions) {
+                if (otherExt != ext) {
+                    runCatching { File(autoSaveDir, "$safeId.$otherExt").delete() }
+                }
+            }
+
+            val localArtFile = downloadArtworkBestEffort(safeId, track.thumbnail, targetDir = autoSaveDir)
+            val savedThumb = if (localArtFile != null) {
+                android.net.Uri.fromFile(localArtFile).toString()
+            } else {
+                track.thumbnail
+            }
+
+            val offlineTrack = OfflineTrack(
+                track = track.copy(thumbnail = savedThumb),
+                localPath = targetFile.absolutePath,
+                sizeBytes = targetFile.length(),
+                downloadedAtMs = now
+            )
+            libraryRepository.saveOfflineTrack(offlineTrack)
+            trimAutoSaveCacheLocked(maxBytes = maxBytes, protectedSafeId = safeId)
+            Result.success(offlineTrack)
+        }
+    }
+
+    private suspend fun trimAutoSaveCacheLocked(maxBytes: Long, protectedSafeId: String) {
+        val safeMax = maxBytes.coerceAtLeast(0L)
+        if (!autoSaveDir.exists()) return
+        val files = autoSaveDir.listFiles()?.filter { it.isFile }.orEmpty()
+        var totalBytes = files.sumOf { it.length() }
+        if (totalBytes <= safeMax) return
+
+        // Group files by safeId (audio + .jpg), ordered oldest-first by newest file timestamp
+        val groups = files
+            .groupBy { file -> file.name.substringBeforeLast('.') }
+            .filterKeys { it != protectedSafeId && it.isNotBlank() }
+            .map { (safeId, groupFiles) ->
+                val newestMtime = groupFiles.maxOfOrNull { it.lastModified() } ?: 0L
+                Triple(safeId, groupFiles, newestMtime)
+            }
+            .sortedBy { it.third }
+
+        val offlineTracksSnapshot = libraryRepository.state.value.offlineTracks
+        for ((evictSafeId, groupFiles, _) in groups) {
+            if (totalBytes <= safeMax) break
+            var freed = 0L
+            for (file in groupFiles) {
+                val len = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    freed += len
+                }
+            }
+            totalBytes = (totalBytes - freed).coerceAtLeast(0L)
+            // Remove matching auto-saved entry from Downloads only if its path points inside autoSaveDir
+            val matchingEntry = offlineTracksSnapshot.firstOrNull { entry ->
+                sanitizeId(entry.track.videoId) == evictSafeId &&
+                    isInAutoSaveDir(File(entry.localPath))
+            }
+            if (matchingEntry != null) {
+                libraryRepository.removeOfflineTrack(matchingEntry.track.videoId)
+            }
+        }
     }
 
     suspend fun downloadTrack(
@@ -554,14 +709,18 @@ class OfflineDownloadManager(
         }
     }
 
-    private fun downloadArtworkBestEffort(safeId: String, thumbUrl: String): File? {
+    private fun downloadArtworkBestEffort(
+        safeId: String,
+        thumbUrl: String,
+        targetDir: File = offlineDir
+    ): File? {
         if (!thumbUrl.startsWith("http://", ignoreCase = true) &&
             !thumbUrl.startsWith("https://", ignoreCase = true)
         ) {
             return null
         }
         return runCatching {
-            val artFile = File(offlineDir, "$safeId.jpg")
+            val artFile = File(targetDir, "$safeId.jpg")
             val req = Request.Builder()
                 .url(thumbUrl)
                 .header("User-Agent", defaultUserAgent)
@@ -580,14 +739,21 @@ class OfflineDownloadManager(
         libraryRepository.removeOfflineTrack(videoId)
         withContext(Dispatchers.IO) {
             val safeId = sanitizeId(videoId)
-            for (ext in supportedExtensions) {
-                runCatching { File(offlineDir, "$safeId.$ext").delete() }
+            for (dir in listOf(offlineDir, autoSaveDir)) {
+                for (ext in supportedExtensions) {
+                    runCatching { File(dir, "$safeId.$ext").delete() }
+                }
+                runCatching { File(dir, "$safeId.jpg").delete() }
+                runCatching { File(dir, "$safeId.part").delete() }
             }
-            runCatching { File(offlineDir, "$safeId.jpg").delete() }
-            runCatching { File(offlineDir, "$safeId.part").delete() }
         }
     }
 
     private fun sanitizeId(videoId: String): String =
         videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
+    companion object {
+        const val AUTO_SAVE_DIR_NAME = "sd_auto_saved_audio"
+        const val MAX_AUTO_SAVE_CACHE_BYTES: Long = 2L * 1024L * 1024L * 1024L
+    }
 }

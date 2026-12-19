@@ -12,6 +12,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -228,6 +229,27 @@ object MediaCacheProvider {
         }
     }
 
+    fun getContiguousCachedPrefixBytes(context: Context, cacheKey: String): Long {
+        if (cacheKey.isBlank()) return 0L
+        val cache = getCache(context)
+        var prefixEnd = 0L
+        for (span in cache.getCachedSpans(cacheKey)) {
+            if (!span.isCached) continue
+            if (span.position > prefixEnd) break
+            val spanEnd = span.position + span.length
+            if (spanEnd > prefixEnd) prefixEnd = spanEnd
+        }
+        return prefixEnd
+    }
+
+    fun isKeyFullyCached(context: Context, cacheKey: String): Boolean {
+        if (cacheKey.isBlank()) return false
+        val cache = getCache(context)
+        val knownLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+        if (knownLength <= 0L) return false
+        return cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength
+    }
+
     fun cacheFullStream(
         context: Context,
         streamHttpClient: OkHttpClient,
@@ -238,10 +260,28 @@ object MediaCacheProvider {
     ): Boolean {
         if (streamUrl.isBlank() || !shouldContinue()) return false
         val cache = getCache(context)
+        val cacheKey = customCacheKey?.takeIf { it.isNotBlank() } ?: streamUrl
+        val knownLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+        if (knownLength > 0L && cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength) {
+            return true
+        }
+        // Resume after the contiguous cached prefix so we do not re-download or contend with
+        // bytes ExoPlayer has already fetched and written to disk.
+        val startPos = getContiguousCachedPrefixBytes(context, cacheKey).coerceAtLeast(0L)
+        if (knownLength > 0L && startPos >= knownLength) {
+            return true
+        }
+        val remainingLength = if (knownLength > 0L) {
+            (knownLength - startPos).coerceAtLeast(1L)
+        } else {
+            (maxBytes - startPos).coerceAtLeast(0L)
+        }
+        if (remainingLength <= 0L) return false
+
         val dataSpecBuilder = DataSpec.Builder()
             .setUri(Uri.parse(streamUrl))
-            .setPosition(0L)
-            .setLength(maxBytes)
+            .setPosition(startPos)
+            .setLength(remainingLength)
         if (!customCacheKey.isNullOrBlank()) {
             dataSpecBuilder.setKey(customCacheKey)
         }
@@ -257,7 +297,12 @@ object MediaCacheProvider {
         }
         return try {
             CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
-            true
+            val finalLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+            if (finalLength > 0L) {
+                cache.getCachedBytes(cacheKey, 0L, finalLength) >= finalLength
+            } else {
+                cache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) > 0L
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {
@@ -271,6 +316,121 @@ object MediaCacheProvider {
         if (streamUrl.isBlank()) return 0L
         val cache = getCache(context)
         return cache.getCachedBytes(streamUrl, 0L, length)
+    }
+
+    data class AudioCacheStats(
+        val totalBytes: Long,
+        val cachedKeyCount: Int,
+        val fullyCachedTrackCount: Int
+    )
+
+    fun getAudioCacheStats(context: Context): AudioCacheStats {
+        val cache = getCache(context)
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        var fullyCached = 0
+        for (key in keys) {
+            val knownLength = runCatching {
+                ContentMetadata.getContentLength(cache.getContentMetadata(key))
+            }.getOrDefault(-1L)
+            if (knownLength > 0L) {
+                val cachedBytes = runCatching { cache.getCachedBytes(key, 0L, knownLength) }.getOrDefault(0L)
+                if (cachedBytes >= knownLength) {
+                    fullyCached += 1
+                }
+            }
+        }
+        val bytes = runCatching { cache.cacheSpace.coerceAtLeast(0L) }.getOrDefault(0L)
+        return AudioCacheStats(
+            totalBytes = bytes,
+            cachedKeyCount = keys.size,
+            fullyCachedTrackCount = fullyCached
+        )
+    }
+
+    fun clearAudioCache(context: Context, protectedCacheKey: String? = null): Int {
+        val cache = getCache(context)
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        var removed = 0
+        for (key in keys) {
+            if (!protectedCacheKey.isNullOrBlank() && key == protectedCacheKey) continue
+            if (runCatching { cache.removeResource(key) }.isSuccess) {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Copies a fully cached audio entry from [SimpleCache] into [destFile] purely from local disk
+     * (zero network traffic). Returns the final file length in bytes, or -1L if the key is not
+     * completely cached or could not be exported.
+     */
+    fun exportCachedKeyToFile(context: Context, cacheKey: String, destFile: File): Long {
+        if (cacheKey.isBlank()) return -1L
+        val cache = getCache(context)
+        val knownLength = runCatching {
+            ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+        }.getOrDefault(-1L)
+        if (knownLength <= 0L) return -1L
+        val cachedBytes = runCatching { cache.getCachedBytes(cacheKey, 0L, knownLength) }.getOrDefault(0L)
+        if (cachedBytes < knownLength) return -1L
+
+        val parent = destFile.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tempFile = File(parent ?: context.filesDir, "${destFile.name}.export.part")
+        val dataSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(null)
+            .setCacheWriteDataSinkFactory(null)
+            .createDataSource()
+        val dataSpec = DataSpec.Builder()
+            .setUri(Uri.parse("cache:///$cacheKey"))
+            .setKey(cacheKey)
+            .setPosition(0L)
+            .setLength(knownLength)
+            .build()
+
+        var opened = false
+        return try {
+            val buffer = ByteArray(64 * 1024)
+            var totalWritten = 0L
+            dataSource.open(dataSpec)
+            opened = true
+            tempFile.outputStream().buffered().use { out ->
+                while (totalWritten < knownLength) {
+                    val read = dataSource.read(buffer, 0, buffer.size)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    totalWritten += read
+                }
+                out.flush()
+            }
+            if (totalWritten < knownLength) {
+                runCatching { tempFile.delete() }
+                return -1L
+            }
+            if (destFile.exists()) {
+                runCatching { destFile.delete() }
+            }
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            destFile.length()
+        } catch (e: CancellationException) {
+            runCatching { tempFile.delete() }
+            throw e
+        } catch (err: Throwable) {
+            Log.d(TAG, "Export cached track failed: ${err.message}")
+            runCatching { tempFile.delete() }
+            -1L
+        } finally {
+            if (opened) {
+                runCatching { dataSource.close() }
+            }
+        }
     }
 
     internal fun releaseForTest() {

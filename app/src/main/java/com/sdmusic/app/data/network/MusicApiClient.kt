@@ -406,6 +406,20 @@ class MusicApiClient(
         }
     }
 
+    fun clearInMemoryCaches() {
+        ytmSearchCache.clear()
+        ytSearchCache.clear()
+        suggestionCache.clear()
+        recommendationCache.clear()
+        discoverCache.clear()
+        metadataCache.clear()
+        streamCache.clear()
+    }
+
+    fun clearHttpCache() {
+        runCatching { httpClient.cache?.evictAll() }
+    }
+
     internal class AudioStreamTimingInterceptor(
         private val logSink: (level: Int, tag: String, message: String) -> Unit
     ) : Interceptor {

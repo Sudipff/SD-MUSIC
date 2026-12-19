@@ -829,13 +829,19 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
 
 @Composable
 private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel) {
+    val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val storageCacheState by viewModel.storageCacheState.collectAsStateWithLifecycle()
     val audioSessionId by remember(viewModel) {
         viewModel.playerState.map { it.audioSessionId }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshStorageCacheStats(context)
+    }
 
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onCheckForUpdates = remember(viewModel) {
@@ -859,6 +865,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         authState = authState,
         libraryState = libraryState,
         updateState = updateState,
+        storageCacheState = storageCacheState,
         hasMiniPlayer = showMiniPlayer,
         onBack = onBack,
         onOpenAccount = viewModel::openLogin,
@@ -870,6 +877,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onResetLanguages = viewModel::resetLanguages,
         onSelectThemeMode = viewModel::setThemeMode,
         onSetLiquidGlassIntensity = viewModel::setLiquidGlassIntensity,
+        onSetLiquidGlassOpacity = viewModel::setLiquidGlassOpacity,
         onSelectNowPlayingStyle = viewModel::setNowPlayingStyle,
         onSelectAppIconStyle = viewModel::setAppIconStyle,
         onSelectLyricsStyle = viewModel::setLyricsStyle,
@@ -877,10 +885,18 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
         onSetEndlessQueue = viewModel::setEndlessQueue,
         onSetKeepPlaybackWhenAppClosed = viewModel::setKeepPlaybackWhenAppClosed,
+        onSetAutoSaveSongsEnabled = viewModel::setAutoSaveSongsEnabled,
+        onSetAutoSaveSongsMode = viewModel::setAutoSaveSongsMode,
         onSelectAudioQuality = viewModel::setPreferredAudioQuality,
         onSelectLyricsProvider = viewModel::setMainLyricsProvider,
         onCheckForUpdates = onCheckForUpdates,
         onRefreshFeed = onRefreshFeed,
+        onRefreshCacheStats = { viewModel.refreshStorageCacheStats(context) },
+        onClearAudioCache = { viewModel.clearAudioCache(context) },
+        onClearImageCache = { viewModel.clearImageCache(context) },
+        onClearDiscoveryCache = { viewModel.clearDiscoveryCache(context) },
+        onClearNetworkCache = { viewModel.clearNetworkCache(context) },
+        onClearAllCaches = { viewModel.clearAllCaches(context) },
         audioSessionId = audioSessionId,
         onEqualizerUnavailable = viewModel::showErrorNotice
     )

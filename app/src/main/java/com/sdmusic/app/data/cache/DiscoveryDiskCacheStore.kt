@@ -98,6 +98,32 @@ class DiscoveryDiskCacheStore(
         }
     }
 
+    fun totalSizeBytes(): Long {
+        if (!cacheRootDir.exists()) return 0L
+        return cacheRootDir.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    }
+
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        homeMutex.withLock {
+            metadataMutex.withLock {
+                albumMutex.withLock {
+                    artistMutex.withLock {
+                        playlistMutex.withLock {
+                            listOf(homeDir, metadataDir, albumDir, artistDir, playlistDir).forEach { dir ->
+                                dir.listFiles()?.forEach { file ->
+                                    runCatching { file.deleteRecursively() }
+                                }
+                                dir.mkdirs()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun loadTrackMetadata(videoId: String): MusicTrackMetadataResponse? = withContext(Dispatchers.IO) {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return@withContext null

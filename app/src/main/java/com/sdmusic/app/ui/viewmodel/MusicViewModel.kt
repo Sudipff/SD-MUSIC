@@ -13,6 +13,8 @@ import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
+import com.sdmusic.app.data.cache.StorageCacheManager
+import com.sdmusic.app.data.cache.StorageCacheSnapshot
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
@@ -176,6 +178,18 @@ class MusicViewModel(
             MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
         )
 
+    val liquidGlassOpacity: StateFlow<Float> = preferences
+        .map { it.liquidGlassOpacity }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+        )
+
+    private val _storageCacheState = MutableStateFlow(StorageCacheSnapshot())
+    val storageCacheState: StateFlow<StorageCacheSnapshot> = _storageCacheState.asStateFlow()
+
     val playerState: StateFlow<MusicPlayerUiState> = playerController.state
 
     val progressState: StateFlow<PlaybackProgressState> = playerController.progressState
@@ -269,11 +283,12 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             preferences
-                .map { it.endlessQueue to it.mainLyricsProvider }
+                .map { Triple(it.endlessQueue, it.mainLyricsProvider, it.autoSaveSongsEnabled to it.autoSaveSongsMode) }
                 .distinctUntilChanged()
-                .collect { (endless, provider) ->
+                .collect { (endless, provider, autoSave) ->
                     playerController.setEndlessQueue(endless)
                     playerController.setLyricsProvider(provider, reloadNow = false)
+                    playerController.setAutoSaveSongsConfig(autoSave.first, autoSave.second)
                 }
         }
 
@@ -1147,6 +1162,125 @@ class MusicViewModel(
                 throw e
             } catch (_: Exception) {
                 showErrorNotice("Could not save liquid glass preference.")
+            }
+        }
+    }
+
+    fun setLiquidGlassOpacity(opacity: Float) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setLiquidGlassOpacity(opacity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not save liquid glass opacity preference.")
+            }
+        }
+    }
+
+    fun refreshStorageCacheStats(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            _storageCacheState.update { it.copy(isLoading = true) }
+            try {
+                val offlineCount = userLibraryRepository.state.value.offlineTracks.size
+                val snapshot = StorageCacheManager.computeSnapshot(
+                    context = context,
+                    repository = repository,
+                    offlineTrackCount = offlineCount
+                )
+                _storageCacheState.value = snapshot
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _storageCacheState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun clearAudioCache(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val protectedKey = playerController.currentActiveCacheKey()
+                StorageCacheManager.clearAudioCache(context, protectedCacheKey = protectedKey)
+                refreshStorageCacheStats(context)
+                showNotice(
+                    if (!protectedKey.isNullOrBlank()) {
+                        "Audio cache cleared (playing song kept)"
+                    } else {
+                        "Audio cache cleared"
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not clear audio cache.")
+            }
+        }
+    }
+
+    fun clearImageCache(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                StorageCacheManager.clearImageCache(context)
+                refreshStorageCacheStats(context)
+                showNotice("Image cache cleared")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not clear image cache.")
+            }
+        }
+    }
+
+    fun clearDiscoveryCache(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                StorageCacheManager.clearDiscoveryCache(repository)
+                refreshStorageCacheStats(context)
+                showNotice("Discovery cache cleared")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not clear discovery cache.")
+            }
+        }
+    }
+
+    fun clearNetworkCache(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                StorageCacheManager.clearNetworkCache(context, repository)
+                refreshStorageCacheStats(context)
+                showNotice("Network cache cleared")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not clear network cache.")
+            }
+        }
+    }
+
+    fun clearAllCaches(context: Context) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val protectedKey = playerController.currentActiveCacheKey()
+                StorageCacheManager.clearAllCaches(
+                    context = context,
+                    repository = repository,
+                    protectedAudioCacheKey = protectedKey
+                )
+                refreshStorageCacheStats(context)
+                showNotice(
+                    if (!protectedKey.isNullOrBlank()) {
+                        "All cache cleared (playing song & offline tracks kept)"
+                    } else {
+                        "All cache cleared"
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not clear cache.")
             }
         }
     }
@@ -2746,6 +2880,26 @@ class MusicViewModel(
                 if (enabled) "Background playback on app close enabled"
                 else "Music will stop when app is closed"
             )
+        }
+    }
+
+    fun setAutoSaveSongsEnabled(enabled: Boolean) {
+        val currentMode = preferences.value.autoSaveSongsMode
+        playerController.setAutoSaveSongsConfig(enabled, currentMode)
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setAutoSaveSongsEnabled(enabled)
+            showNotice(
+                if (enabled) "Songs auto save enabled (up to 2 GB)"
+                else "Songs auto save turned off"
+            )
+        }
+    }
+
+    fun setAutoSaveSongsMode(mode: AutoSaveSongsMode) {
+        val currentEnabled = preferences.value.autoSaveSongsEnabled
+        playerController.setAutoSaveSongsConfig(currentEnabled, mode)
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setAutoSaveSongsMode(mode)
         }
     }
 

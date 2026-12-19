@@ -280,6 +280,28 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
+    fun liquidGlassOpacity_defaultsNormalizesPersistsLocallyAndMapsFillAlphaIndependently() = runBlocking {
+        assertEquals(0.14f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
+        assertEquals(0.14f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(Float.NaN), 0.001f)
+        assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(-0.3f), 0.001f)
+        assertEquals(1.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(1.8f), 0.001f)
+
+        prefsRepository.setLiquidGlassOpacity(0.55f)
+        assertEquals(0.55f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
+
+        // Cloud preference sync must NOT reset device-local liquid glass opacity
+        prefsRepository.applyCloudPreferences(MusicUserPreferences(liquidGlassOpacity = 0.14f))
+        assertEquals(0.55f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
+
+        // Verify resolveGlassFillAlpha preserves original defaults and spans 0%..100%
+        assertEquals(0.0f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 0.0f, isDark = true), 0.001f)
+        assertEquals(0.14f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 0.14f, isDark = true), 0.001f)
+        assertEquals(0.26f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.26f, 0.14f, isDark = false), 0.001f)
+        assertEquals(0.95f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 1.0f, isDark = true), 0.001f)
+        assertEquals(0.97f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.26f, 1.0f, isDark = false), 0.001f)
+    }
+
+    @Test
     fun dismissNotification_cancelsActivePlaybackNotification() {
         val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
         createTestService(delegate)
@@ -322,8 +344,8 @@ class BackgroundPlaybackBehaviorTest {
     fun fastStartLoadControl_lowersPlaybackAndRebufferThresholdsWhilePreservingDeepAheadBuffer() {
         assertEquals(15_000, SdMusicPlaybackService.MIN_BUFFER_MS)
         assertEquals(50_000, SdMusicPlaybackService.MAX_BUFFER_MS)
-        assertEquals(1_000, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
-        assertEquals(2_500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+        assertEquals(500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(1_000, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
 
         val loadControl = SdMusicPlaybackService.createFastStartLoadControl()
         val playerId = PlayerId.UNSET
@@ -342,13 +364,13 @@ class BackgroundPlaybackBehaviorTest {
             C.TIME_UNSET
         )
 
-        // Initial playback starts at 1,000 ms (not waiting for ExoPlayer's default 2,500 ms)
-        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 900_000L, rebuffering = false)))
-        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 1_000_000L, rebuffering = false)))
+        // Initial playback starts at 500 ms (not waiting for ExoPlayer's default 2,500 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 400_000L, rebuffering = false)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 500_000L, rebuffering = false)))
 
-        // Resume after rebuffer triggers at 2,500 ms (lowered from ExoPlayer's default 5,000 ms)
-        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 2_400_000L, rebuffering = true)))
-        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 2_500_000L, rebuffering = true)))
+        // Resume after rebuffer triggers at 1,000 ms (lowered from ExoPlayer's default 5,000 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 900_000L, rebuffering = true)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 1_000_000L, rebuffering = true)))
 
         // Deep ahead buffer window continues loading below 15s and stops at >= 50s
         assertTrue(loadControl.shouldContinueLoading(params(bufferedUs = 14_000_000L, rebuffering = false)))

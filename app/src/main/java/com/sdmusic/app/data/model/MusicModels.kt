@@ -67,6 +67,24 @@ enum class LyricsProviderPreference(val value: String, val label: String) {
     }
 }
 
+enum class AutoSaveSongsMode(val value: String, val label: String, val subtitle: String) {
+    WHEN_FULLY_CACHED(
+        value = "fully_cached",
+        label = "When fully cached",
+        subtitle = "Save to Downloads as soon as the song finishes caching"
+    ),
+    AFTER_30_SECONDS(
+        value = "after_30s",
+        label = "After 30s listened",
+        subtitle = "Save only after listening for at least 30 seconds"
+    );
+
+    companion object {
+        fun fromValue(raw: String?): AutoSaveSongsMode =
+            entries.firstOrNull { it.value.equals(raw, ignoreCase = true) } ?: WHEN_FULLY_CACHED
+    }
+}
+
 enum class TrackUrlVerificationResult {
     VALID,
     INVALID,

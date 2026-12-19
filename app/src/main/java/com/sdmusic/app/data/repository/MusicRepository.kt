@@ -194,6 +194,17 @@ class MusicRepository(
         api.evictStreamCache(videoId)
     }
 
+    fun discoveryCacheSizeBytes(): Long = diskCacheStore?.totalSizeBytes() ?: 0L
+
+    suspend fun clearDiscoveryAndSearchCaches() {
+        api.clearInMemoryCaches()
+        diskCacheStore?.clearAll()
+    }
+
+    fun clearNetworkHttpCache() {
+        api.clearHttpCache()
+    }
+
     suspend fun verifyTrackUrl(
         videoId: String,
         hintTitle: String = "",
@@ -353,6 +364,11 @@ class MusicRepository(
             customCacheKey = stableKey,
             shouldContinue = { coroutineContext.isActive }
         )
+    }
+
+    fun isTrackFullyCached(cacheKey: String): Boolean {
+        val ctx = cacheContext ?: return false
+        return MediaCacheProvider.isKeyFullyCached(ctx, cacheKey)
     }
 
     fun selectUpcomingTracks(

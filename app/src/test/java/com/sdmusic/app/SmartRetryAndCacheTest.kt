@@ -222,4 +222,32 @@ class SmartRetryAndCacheTest {
             ctrl.shouldSmartRetryOrAdvance(isOnline = true, isOfflineTrack = false)
         )
     }
+
+    @Test
+    fun cachedStatusAndPrefixHelpers_handleEmptyAndUncachedKeysSafely() {
+        assertEquals(0L, MediaCacheProvider.getContiguousCachedPrefixBytes(context, ""))
+        assertEquals(0L, MediaCacheProvider.getContiguousCachedPrefixBytes(context, "sdmusic:missing_key:itag_140"))
+        assertFalse(MediaCacheProvider.isKeyFullyCached(context, ""))
+        assertFalse(MediaCacheProvider.isKeyFullyCached(context, "sdmusic:missing_key:itag_140"))
+        assertFalse(controller!!.state.value.isActiveTrackCached)
+    }
+
+    @Test
+    fun shouldAutoResumeOnReconnect_triggersOnlyAfterNetworkDropTransition() {
+        val ctrl = controller!!
+        val pausedForDropField = MusicPlayerController::class.java.getDeclaredField("pausedForNetworkDrop").apply {
+            isAccessible = true
+        }
+
+        // Without a network-drop pause, coming online must NOT auto-resume
+        pausedForDropField.setBoolean(ctrl, false)
+        assertFalse(ctrl.shouldAutoResumeOnReconnect(wasOnline = false, isNowOnline = true, isPlayingOffline = false))
+
+        // After a real network drop, offline -> online transition triggers auto-resume for online tracks only
+        pausedForDropField.setBoolean(ctrl, true)
+        assertTrue(ctrl.shouldAutoResumeOnReconnect(wasOnline = false, isNowOnline = true, isPlayingOffline = false))
+        assertFalse(ctrl.shouldAutoResumeOnReconnect(wasOnline = true, isNowOnline = true, isPlayingOffline = false))
+        assertFalse(ctrl.shouldAutoResumeOnReconnect(wasOnline = false, isNowOnline = false, isPlayingOffline = false))
+        assertFalse(ctrl.shouldAutoResumeOnReconnect(wasOnline = false, isNowOnline = true, isPlayingOffline = true))
+    }
 }

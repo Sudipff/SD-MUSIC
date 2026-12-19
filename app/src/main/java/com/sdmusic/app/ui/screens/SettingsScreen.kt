@@ -5,6 +5,11 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,8 +49,11 @@ import androidx.compose.ui.unit.sp
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.cache.StorageCacheManager
+import com.sdmusic.app.data.cache.StorageCacheSnapshot
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
+import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
@@ -53,6 +61,7 @@ import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalLiquidGlassIntensity
+import com.sdmusic.app.ui.theme.LocalLiquidGlassOpacity
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
@@ -112,6 +121,7 @@ fun SettingsScreen(
     authState: AuthUiState,
     libraryState: UserLibraryState,
     updateState: AppUpdateUiState = AppUpdateUiState(),
+    storageCacheState: StorageCacheSnapshot = StorageCacheSnapshot(),
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -123,6 +133,7 @@ fun SettingsScreen(
     onResetLanguages: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onSetLiquidGlassIntensity: (Float) -> Unit = {},
+    onSetLiquidGlassOpacity: (Float) -> Unit = {},
     onSelectNowPlayingStyle: (NowPlayingStyle) -> Unit,
     onSelectAppIconStyle: (AppIconStyle) -> Unit,
     onSelectLyricsStyle: (LyricsStyle) -> Unit,
@@ -130,10 +141,18 @@ fun SettingsScreen(
     onSetPulseToTheBeat: (Boolean) -> Unit,
     onSetEndlessQueue: (Boolean) -> Unit,
     onSetKeepPlaybackWhenAppClosed: (Boolean) -> Unit = {},
+    onSetAutoSaveSongsEnabled: (Boolean) -> Unit = {},
+    onSetAutoSaveSongsMode: (AutoSaveSongsMode) -> Unit = {},
     onSelectAudioQuality: (Int) -> Unit,
     onSelectLyricsProvider: (LyricsProviderPreference) -> Unit,
     onCheckForUpdates: () -> Unit = {},
     onRefreshFeed: () -> Unit,
+    onRefreshCacheStats: () -> Unit = {},
+    onClearAudioCache: () -> Unit = {},
+    onClearImageCache: () -> Unit = {},
+    onClearDiscoveryCache: () -> Unit = {},
+    onClearNetworkCache: () -> Unit = {},
+    onClearAllCaches: () -> Unit = {},
     audioSessionId: Int = 0,
     onEqualizerUnavailable: (String) -> Unit = {}
 ) {
@@ -174,6 +193,8 @@ fun SettingsScreen(
     var showSearchSourceDialog by remember { mutableStateOf(false) }
     var showAudioQualityDialog by remember { mutableStateOf(false) }
     var showLyricsProviderDialog by remember { mutableStateOf(false) }
+    var showStorageCacheDialog by remember { mutableStateOf(false) }
+    var showClearAllCacheConfirm by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
 
     // Visibility per row based on live search filter
@@ -198,9 +219,12 @@ fun SettingsScreen(
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
+    val showSongsAutoSaveRow = matches("songs auto save", "auto save", "download", "cache", "2 gb", "offline", "30s", "fully cached")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
+    val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
-        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow || showRefreshRow
+        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow ||
+        showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
     val showDevRow = matches("developer", "sudip debnath", "about", "credits")
@@ -425,8 +449,10 @@ fun SettingsScreen(
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                                 SettingsLiquidGlassRow(
                                     intensity = prefs.liquidGlassIntensity,
+                                    opacity = prefs.liquidGlassOpacity,
                                     colors = colors,
-                                    onIntensityChange = onSetLiquidGlassIntensity
+                                    onIntensityChange = onSetLiquidGlassIntensity,
+                                    onOpacityChange = onSetLiquidGlassOpacity
                                 )
                                 added = true
                             }
@@ -609,6 +635,17 @@ fun SettingsScreen(
                                 )
                                 added = true
                             }
+                            if (showSongsAutoSaveRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsSongsAutoSaveSection(
+                                    enabled = prefs.autoSaveSongsEnabled,
+                                    selectedMode = prefs.autoSaveSongsMode,
+                                    colors = colors,
+                                    onToggleEnabled = onSetAutoSaveSongsEnabled,
+                                    onSelectMode = onSetAutoSaveSongsMode
+                                )
+                                added = true
+                            }
                             if (showRefreshRow) {
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                                 SettingsActionRow(
@@ -617,6 +654,25 @@ fun SettingsScreen(
                                     colors = colors,
                                     onClick = onRefreshFeed,
                                     testTag = "settings_refresh_feed_row"
+                                )
+                                added = true
+                            }
+                            if (showCacheRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                val totalFormatted = if (storageCacheState.isLoading && storageCacheState.totalCacheBytes == 0L) {
+                                    "Calculating…"
+                                } else {
+                                    "${StorageCacheManager.formatSize(storageCacheState.totalCacheBytes)} cached"
+                                }
+                                SettingsActionRow(
+                                    title = "Storage & cache",
+                                    subtitle = "$totalFormatted · View breakdown and clear cache",
+                                    colors = colors,
+                                    onClick = {
+                                        onRefreshCacheStats()
+                                        showStorageCacheDialog = true
+                                    },
+                                    testTag = "settings_storage_cache_row"
                                 )
                             }
                         }
@@ -703,7 +759,7 @@ fun SettingsScreen(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Image(
-                                                painter = painterResource(id = R.drawable.sd_music_logo),
+                                                painter = painterResource(id = R.drawable.developer_photo),
                                                 contentDescription = "Sudip Debnath",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
@@ -1174,6 +1230,57 @@ fun SettingsScreen(
         )
     }
 
+    if (showStorageCacheDialog) {
+        StorageCacheDialog(
+            snapshot = storageCacheState,
+            colors = colors,
+            onDismiss = { showStorageCacheDialog = false },
+            onClearAudio = onClearAudioCache,
+            onClearImage = onClearImageCache,
+            onClearDiscovery = onClearDiscoveryCache,
+            onClearNetwork = onClearNetworkCache,
+            onRequestClearAll = { showClearAllCacheConfirm = true }
+        )
+    }
+
+    if (showClearAllCacheConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllCacheConfirm = false },
+            containerColor = colors.cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Clear all cache?",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = "This clears audio, artwork, discovery, and network caches (${StorageCacheManager.formatSize(storageCacheState.totalCacheBytes)}). Your offline downloads, playlists, likes, and settings stay safe.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllCacheConfirm = false
+                        onClearAllCaches()
+                    },
+                    modifier = Modifier.testTag("cache_confirm_clear_all_btn")
+                ) {
+                    Text("Clear all", color = Color(0xFFF87171), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllCacheConfirm = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
     if (showDeveloperDialog) {
         val context = LocalContext.current
         AlertDialog(
@@ -1208,7 +1315,7 @@ fun SettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Image(
-                                painter = painterResource(id = R.drawable.sd_music_logo),
+                                painter = painterResource(id = R.drawable.developer_photo),
                                 contentDescription = "Sudip Debnath",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1477,23 +1584,44 @@ private fun SettingsSectionBlock(
 @Composable
 private fun SettingsLiquidGlassRow(
     intensity: Float,
+    opacity: Float,
     colors: DarkGlassSettingsColors,
-    onIntensityChange: (Float) -> Unit
+    onIntensityChange: (Float) -> Unit,
+    onOpacityChange: (Float) -> Unit
 ) {
+    val defaultIntensity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+    val defaultOpacity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+    val defaultOpacityPercent = (defaultOpacity * 100f).roundToInt()
+
     var localIntensity by remember { mutableFloatStateOf(intensity.coerceIn(0f, 1.5f)) }
-    var isDragging by remember { mutableStateOf(false) }
-    LaunchedEffect(intensity, isDragging) {
-        if (!isDragging) {
+    var isDraggingIntensity by remember { mutableStateOf(false) }
+    LaunchedEffect(intensity, isDraggingIntensity) {
+        if (!isDraggingIntensity) {
             localIntensity = intensity.coerceIn(0f, 1.5f)
         }
     }
 
-    val percent = (localIntensity * 100f).roundToInt().coerceIn(0, 150)
+    var localOpacity by remember { mutableFloatStateOf(opacity.coerceIn(0f, 1f)) }
+    var isDraggingOpacity by remember { mutableStateOf(false) }
+    LaunchedEffect(opacity, isDraggingOpacity) {
+        if (!isDraggingOpacity) {
+            localOpacity = opacity.coerceIn(0f, 1f)
+        }
+    }
+
+    val blurPercent = (localIntensity * 100f).roundToInt().coerceIn(0, 150)
+    val opacityPercent = (localOpacity * 100f).roundToInt().coerceIn(0, 100)
     val presetLabel = when {
-        percent == 0 -> "Off"
-        percent < 75 -> "Light"
-        percent <= 115 -> "Standard"
+        blurPercent == 0 -> "Off"
+        blurPercent < 75 -> "Light"
+        blurPercent <= 115 -> "Standard"
         else -> "Strong"
+    }
+    val opacityLabel = when {
+        opacityPercent <= 3 -> "Crystal clear"
+        opacityPercent <= 20 -> "Default glass"
+        opacityPercent <= 55 -> "Frosted"
+        else -> "Dense"
     }
     val previewBlurState = rememberBackdropBlurState()
     val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
@@ -1511,23 +1639,35 @@ private fun SettingsLiquidGlassRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Liquid Glass intensity",
+                    text = "Liquid Glass",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "$presetLabel · Controls blur, translucency & shine",
+                    text = "Adjust blur/shine and opacity independently",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
             }
             Text(
-                text = "$percent%",
-                style = MaterialTheme.typography.labelLarge,
+                text = "Reset",
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = accent,
-                modifier = Modifier.testTag("settings_liquid_glass_value")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable {
+                        isDraggingIntensity = false
+                        isDraggingOpacity = false
+                        localIntensity = defaultIntensity
+                        localOpacity = defaultOpacity
+                        onIntensityChange(defaultIntensity)
+                        onOpacityChange(defaultOpacity)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("settings_liquid_glass_reset")
             )
         }
 
@@ -1580,7 +1720,10 @@ private fun SettingsLiquidGlassRow(
                 )
             }
 
-            CompositionLocalProvider(LocalLiquidGlassIntensity provides localIntensity) {
+            CompositionLocalProvider(
+                LocalLiquidGlassIntensity provides localIntensity,
+                LocalLiquidGlassOpacity provides localOpacity
+            ) {
                 GlossyGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1589,10 +1732,10 @@ private fun SettingsLiquidGlassRow(
                         .testTag("settings_liquid_glass_preview"),
                     shape = CircleShape,
                     shadowElevation = 4.dp,
-                    frostedAlpha = if (colors.isDark) 0.16f else 0.28f,
-                    specularStrength = 0.95f,
+                    frostedAlpha = if (colors.isDark) 0.14f else 0.26f,
+                    specularStrength = 0.90f,
                     backdropBlurState = previewBlurState,
-                    blurRadius = 26.dp
+                    blurRadius = 36.dp
                 ) {
                     Row(
                         modifier = Modifier
@@ -1617,7 +1760,7 @@ private fun SettingsLiquidGlassRow(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = presetLabel,
+                            text = "$presetLabel · $opacityPercent%",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (colors.isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
                         )
@@ -1626,15 +1769,35 @@ private fun SettingsLiquidGlassRow(
             }
         }
 
+        // Slider 1: Blur, shine & luminous rim intensity
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Blur & shine ($presetLabel)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "$blurPercent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.testTag("settings_liquid_glass_value")
+                )
+            }
             Slider(
                 value = localIntensity,
                 onValueChange = { updated ->
-                    isDragging = true
+                    isDraggingIntensity = true
                     localIntensity = updated.coerceIn(0f, 1.5f)
                 },
                 onValueChangeFinished = {
-                    isDragging = false
+                    isDraggingIntensity = false
                     val snapped = ((localIntensity * 100f).roundToInt().coerceIn(0, 150)) / 100f
                     localIntensity = snapped
                     onIntensityChange(snapped)
@@ -1664,20 +1827,78 @@ private fun SettingsLiquidGlassRow(
                 Text(
                     text = "100% default",
                     style = MaterialTheme.typography.labelSmall,
-                    color = accent.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .clickable {
-                            isDragging = false
-                            localIntensity = 1.0f
-                            onIntensityChange(1.0f)
-                        }
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .testTag("settings_liquid_glass_reset")
+                    color = colors.textSecondary
                 )
                 Text(
                     text = "150%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        // Slider 2: Background fill opacity (independent of blur/shine)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Glass opacity ($opacityLabel)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "$opacityPercent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.testTag("settings_liquid_glass_opacity_value")
+                )
+            }
+            Slider(
+                value = localOpacity,
+                onValueChange = { updated ->
+                    isDraggingOpacity = true
+                    localOpacity = updated.coerceIn(0f, 1f)
+                },
+                onValueChangeFinished = {
+                    isDraggingOpacity = false
+                    val snapped = ((localOpacity * 100f).roundToInt().coerceIn(0, 100)) / 100f
+                    localOpacity = snapped
+                    onOpacityChange(snapped)
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_liquid_glass_opacity_slider")
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Clear 0%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "$defaultOpacityPercent% default",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "Solid 100%",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
@@ -1725,6 +1946,106 @@ private fun SettingsActionRow(
             )
         }
         trailing?.invoke()
+    }
+}
+
+@Composable
+private fun SettingsSongsAutoSaveSection(
+    enabled: Boolean,
+    selectedMode: AutoSaveSongsMode,
+    colors: DarkGlassSettingsColors,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectMode: (AutoSaveSongsMode) -> Unit,
+    horizontalPadding: Dp = 14.dp
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsToggleRow(
+            title = "Songs auto save",
+            subtitle = if (enabled) {
+                "Separate cache up to 2 GB · ${selectedMode.label}"
+            } else {
+                "Save cached songs to Downloads in a separate 2 GB cache"
+            },
+            checked = enabled,
+            colors = colors,
+            onCheckedChange = onToggleEnabled,
+            testTag = "settings_songs_auto_save_toggle",
+            horizontalPadding = horizontalPadding
+        )
+        AnimatedVisibility(
+            visible = enabled,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = horizontalPadding, end = horizontalPadding, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AutoSaveSongsMode.entries.forEach { mode ->
+                    val isSelected = mode == selectedMode
+                    val modeTag = when (mode) {
+                        AutoSaveSongsMode.WHEN_FULLY_CACHED -> "settings_songs_auto_save_mode_fully_cached"
+                        AutoSaveSongsMode.AFTER_30_SECONDS -> "settings_songs_auto_save_mode_after_30s"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            colors.skyAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                        } else {
+                            colors.cardBg.copy(alpha = if (colors.isDark) 0.35f else 0.55f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.dp else 0.6.dp,
+                            color = if (isSelected) colors.skyAccent.copy(alpha = 0.72f) else colors.divider
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectMode(mode) }
+                            .testTag(modeTag)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) {
+                                    Icons.Rounded.RadioButtonChecked
+                                } else {
+                                    Icons.Rounded.RadioButtonUnchecked
+                                },
+                                contentDescription = mode.label,
+                                tint = if (isSelected) colors.skyAccent else colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = mode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1821,4 +2142,252 @@ private fun <T> SingleChoiceSettingsDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+}
+@Composable
+private fun StorageCacheDialog(
+    snapshot: StorageCacheSnapshot,
+    colors: DarkGlassSettingsColors,
+    onDismiss: () -> Unit,
+    onClearAudio: () -> Unit,
+    onClearImage: () -> Unit,
+    onClearDiscovery: () -> Unit,
+    onClearNetwork: () -> Unit,
+    onRequestClearAll: () -> Unit
+) {
+    val audioColor = Color(0xFF38BDF8)
+    val imageColor = Color(0xFFA78BFA)
+    val discoveryColor = Color(0xFF34D399)
+    val networkColor = Color(0xFFFBBF24)
+    val total = snapshot.totalCacheBytes.coerceAtLeast(1L).toFloat()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Storage & cache",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                if (snapshot.isLoading) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = colors.skyAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = StorageCacheManager.formatSize(snapshot.totalCacheBytes),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.skyAccent,
+                        modifier = Modifier.testTag("cache_total_size_label")
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Slim segmented breakdown bar
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.searchBg)
+                ) {
+                    if (snapshot.totalCacheBytes > 0L) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            val a = (snapshot.audioCacheBytes / total).coerceAtLeast(0f)
+                            val i = (snapshot.imageCacheBytes / total).coerceAtLeast(0f)
+                            val d = (snapshot.discoveryCacheBytes / total).coerceAtLeast(0f)
+                            val n = (snapshot.networkCacheBytes / total).coerceAtLeast(0f)
+                            if (a > 0f) Box(Modifier.fillMaxHeight().weight(a).background(audioColor))
+                            if (i > 0f) Box(Modifier.fillMaxHeight().weight(i).background(imageColor))
+                            if (d > 0f) Box(Modifier.fillMaxHeight().weight(d).background(discoveryColor))
+                            if (n > 0f) Box(Modifier.fillMaxHeight().weight(n).background(networkColor))
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val audioCountLabel = when (snapshot.audioCachedTrackCount) {
+                        0 -> "Max 256 MB"
+                        1 -> "1 full song · Max 256 MB"
+                        else -> "${snapshot.audioCachedTrackCount} full songs · Max 256 MB"
+                    }
+                    CacheBucketRow(
+                        title = "Audio stream cache",
+                        subtitle = "${StorageCacheManager.formatSize(snapshot.audioCacheBytes)} · $audioCountLabel",
+                        dotColor = audioColor,
+                        clearEnabled = snapshot.audioCacheBytes > 0L,
+                        colors = colors,
+                        onClear = onClearAudio,
+                        clearTestTag = "cache_clear_audio_btn"
+                    )
+                    CacheBucketRow(
+                        title = "Artwork & image cache",
+                        subtitle = "${StorageCacheManager.formatSize(snapshot.imageCacheBytes)} · Max 64 MB",
+                        dotColor = imageColor,
+                        clearEnabled = snapshot.imageCacheBytes > 0L,
+                        colors = colors,
+                        onClear = onClearImage,
+                        clearTestTag = "cache_clear_image_btn"
+                    )
+                    CacheBucketRow(
+                        title = "Discovery & search cache",
+                        subtitle = "${StorageCacheManager.formatSize(snapshot.discoveryCacheBytes)} · Feeds & metadata",
+                        dotColor = discoveryColor,
+                        clearEnabled = snapshot.discoveryCacheBytes > 0L,
+                        colors = colors,
+                        onClear = onClearDiscovery,
+                        clearTestTag = "cache_clear_discovery_btn"
+                    )
+                    CacheBucketRow(
+                        title = "Network & API cache",
+                        subtitle = "${StorageCacheManager.formatSize(snapshot.networkCacheBytes)} · Max 16 MB",
+                        dotColor = networkColor,
+                        clearEnabled = snapshot.networkCacheBytes > 0L,
+                        colors = colors,
+                        onClear = onClearNetwork,
+                        clearTestTag = "cache_clear_network_btn"
+                    )
+                }
+
+                HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+
+                // Read-only info row for Offline Downloads (intentionally NO delete/clear option)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cache_offline_info_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline downloads",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Saved locally · Never removed by cache clear",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    val offlineLabel = if (snapshot.offlineTrackCount == 1) {
+                        "1 song · ${StorageCacheManager.formatSize(snapshot.offlineDownloadsBytes)}"
+                    } else {
+                        "${snapshot.offlineTrackCount} songs · ${StorageCacheManager.formatSize(snapshot.offlineDownloadsBytes)}"
+                    }
+                    Text(
+                        text = offlineLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onRequestClearAll,
+                enabled = snapshot.totalCacheBytes > 0L,
+                modifier = Modifier.testTag("cache_clear_all_btn")
+            ) {
+                Text(
+                    text = "Clear all",
+                    color = if (snapshot.totalCacheBytes > 0L) Color(0xFFF87171) else colors.textSecondary.copy(alpha = 0.45f),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cache_done_btn")
+            ) {
+                Text("Done", color = colors.skyAccent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CacheBucketRow(
+    title: String,
+    subtitle: String,
+    dotColor: Color,
+    clearEnabled: Boolean,
+    colors: DarkGlassSettingsColors,
+    onClear: () -> Unit,
+    clearTestTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Surface(
+            shape = CircleShape,
+            color = if (clearEnabled) colors.searchBg else colors.searchBg.copy(alpha = 0.45f),
+            border = BorderStroke(
+                0.8.dp,
+                if (clearEnabled) colors.cardBorder else colors.divider
+            ),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .clickable(enabled = clearEnabled, onClick = onClear)
+                .testTag(clearTestTag)
+        ) {
+            Text(
+                text = "Clear",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (clearEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
 }

@@ -92,6 +92,7 @@ data class MusicPlayerUiState(
     val sampleRateHz: Int = 48000,
     val audioSessionId: Int = 0,
     val isPlayingOffline: Boolean = false,
+    val isActiveTrackCached: Boolean = false,
     val videoPlaybackError: Boolean = false,
     val trackTransitionDirection: Int = 0,
     val trackChangeSequence: Long = 0L
@@ -186,9 +187,12 @@ class MusicPlayerController(
     private var metadataRetryJob: Job? = null
     private var prefetchJob: Job? = null
     private var fullTrackCacheJob: Job? = null
+    private var networkReconnectJob: Job? = null
     private var positionTickerJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
     private var controllerConnectTimeoutJob: Job? = null
+    @Volatile
+    private var pausedForNetworkDrop: Boolean = false
     private var pendingPlaybackAction: (() -> Unit)? = null
     private val playbackSessionCounter = AtomicInteger(0)
     private var lastNonZeroVolume: Float = 0.7f
@@ -196,6 +200,24 @@ class MusicPlayerController(
     private val failedStreamSources = mutableSetOf<StreamSourceType>()
     private val failedStreamUrls = mutableSetOf<String>()
     private var cachedFullTrackKey: String? = null
+    @Volatile
+    private var autoSaveSongsEnabled: Boolean = false
+    @Volatile
+    private var autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED
+    @Volatile
+    private var activeTrackCachedOption: MusicAudioStreamOption? = null
+    @Volatile
+    private var activeTrackCachedKey: String? = null
+    @Volatile
+    private var activeTrackCachedItem: QueueTrack? = null
+    @Volatile
+    private var activeTrackAutoSaveDispatchedKey: String? = null
+    @Volatile
+    private var activeTrackListenedVideoId: String? = null
+    @Volatile
+    private var activeTrackListenedMs: Long = 0L
+    private var lastListenTickElapsedMs: Long = 0L
+    private var autoSaveJob: Job? = null
     private var hasAttemptedExpiredUrlRefresh = false
     private var lastExpiredUrlRefreshElapsedMs: Long = 0L
     private var expiredUrlRefreshCount: Int = 0
@@ -377,6 +399,8 @@ class MusicPlayerController(
                     clearSeekRecoveryPending()
                     bufferingWatchdogJob?.cancel()
                     lastSeekTargetSec = null
+                    lastListenTickElapsedMs = 0L
+                    maybeTriggerAutoSaveForActiveTrack(forceListened = true)
                     _state.update { it.copy(isPlaying = false, isBuffering = false) }
                     stopPositionTicker()
                     handleTrackEnded()
@@ -533,6 +557,20 @@ class MusicPlayerController(
                 }
             }
 
+            if (activeTrack != null && !_state.value.isPlayingOffline && !isOnline) {
+                val sessionId = playbackSessionCounter.get()
+                pausedForNetworkDrop = true
+                scope.launch {
+                    delay(OFFLINE_RECHECK_DELAY_MS)
+                    if (sessionId != playbackSessionCounter.get()) return@launch
+                    val stillActive = _state.value.activeTrack?.videoId == activeTrack.videoId
+                    if (!stillActive || _state.value.isPlaying || _state.value.isPlayingOffline) return@launch
+                    if (networkMonitor?.checkCurrentConnectivity() == true && pausedForNetworkDrop) {
+                        pausedForNetworkDrop = false
+                        retryCurrentTrack()
+                    }
+                }
+            }
             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
             _state.update {
                 it.copy(
@@ -615,7 +653,36 @@ class MusicPlayerController(
         registerDeviceVolumeObservers()
         restoreLastPlaybackSession()
         observeServicePlayer()
+        observeNetworkReconnect()
         connectToMediaService()
+    }
+
+    internal fun shouldAutoResumeOnReconnect(
+        wasOnline: Boolean,
+        isNowOnline: Boolean,
+        isPlayingOffline: Boolean
+    ): Boolean {
+        return !wasOnline && isNowOnline && pausedForNetworkDrop && !isPlayingOffline
+    }
+
+    private fun observeNetworkReconnect() {
+        val monitor = networkMonitor ?: return
+        networkReconnectJob?.cancel()
+        networkReconnectJob = scope.launch {
+            var wasOnline = monitor.isOnline.value
+            monitor.isOnline.collect { nowOnline ->
+                val st = _state.value
+                if (shouldAutoResumeOnReconnect(wasOnline, nowOnline, st.isPlayingOffline) &&
+                    st.activeTrack != null &&
+                    !st.isPlaying &&
+                    !st.streamLoading
+                ) {
+                    pausedForNetworkDrop = false
+                    retryCurrentTrack()
+                }
+                wasOnline = nowOnline
+            }
+        }
     }
 
     fun restoreLastPlaybackSessionIfNeeded() {
@@ -950,6 +1017,9 @@ class MusicPlayerController(
             playbackState == Player.STATE_READY ||
             (st.isPlayableReady && playbackState == Player.STATE_BUFFERING)
 
+        if (actualPlaying) {
+            pausedForNetworkDrop = false
+        }
         val resolvedError = if (actualPlaying || playbackState == Player.STATE_READY) null else st.playbackError
 
         if (st.isPlaying != actualPlaying ||
@@ -1000,9 +1070,30 @@ class MusicPlayerController(
 
         if (actualPlaying) {
             val nowElapsed = SystemClock.elapsedRealtime()
+            if (!st.isPlayingOffline) {
+                if (activeTrackListenedVideoId != activeId) {
+                    activeTrackListenedVideoId = activeId
+                    activeTrackListenedMs = 0L
+                    lastListenTickElapsedMs = nowElapsed
+                } else {
+                    val deltaMs = (nowElapsed - lastListenTickElapsedMs).coerceIn(0L, 1_500L)
+                    lastListenTickElapsedMs = nowElapsed
+                    activeTrackListenedMs += deltaMs
+                    if (activeTrackListenedMs >= AUTO_SAVE_MIN_LISTEN_MS &&
+                        autoSaveSongsEnabled &&
+                        autoSaveSongsMode == AutoSaveSongsMode.AFTER_30_SECONDS
+                    ) {
+                        maybeTriggerAutoSaveForActiveTrack()
+                    }
+                }
+            } else {
+                lastListenTickElapsedMs = 0L
+            }
             if (nowElapsed - lastSessionPersistElapsedMs >= SESSION_PERSIST_INTERVAL_MS) {
                 persistPlaybackSession(commitImmediately = false)
             }
+        } else {
+            lastListenTickElapsedMs = 0L
         }
 
         val stillBuffering = (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
@@ -1065,6 +1156,14 @@ class MusicPlayerController(
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
         cachedFullTrackKey = null
+        activeTrackCachedKey = null
+        activeTrackCachedOption = null
+        activeTrackCachedItem = null
+        activeTrackAutoSaveDispatchedKey = null
+        activeTrackListenedVideoId = null
+        activeTrackListenedMs = 0L
+        lastListenTickElapsedMs = 0L
+        pausedForNetworkDrop = false
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
@@ -1123,6 +1222,7 @@ class MusicPlayerController(
                 isBuffering = true,
                 isPlayableReady = false,
                 isPlayingOffline = false,
+                isActiveTrackCached = false,
                 playbackError = null,
                 streamData = null,
                 lyricsData = null
@@ -1713,8 +1813,46 @@ class MusicPlayerController(
         }
     }
 
+    fun currentActiveCacheKey(): String? = cachedFullTrackKey
+
+    fun setAutoSaveSongsConfig(enabled: Boolean, mode: AutoSaveSongsMode) {
+        val changed = autoSaveSongsEnabled != enabled || autoSaveSongsMode != mode
+        autoSaveSongsEnabled = enabled
+        autoSaveSongsMode = mode
+        if (enabled && changed) {
+            maybeTriggerAutoSaveForActiveTrack()
+        }
+    }
+
+    private fun maybeTriggerAutoSaveForActiveTrack(forceListened: Boolean = false) {
+        if (!autoSaveSongsEnabled) return
+        val downloader = offlineDownloadManager ?: return
+        val st = _state.value
+        if (st.isPlayingOffline) return
+        val track = activeTrackCachedItem ?: st.activeTrack ?: return
+        val cacheKey = activeTrackCachedKey ?: return
+        if (!st.isActiveTrackCached) return
+        if (track.videoId != st.activeTrack?.videoId) return
+        if (activeTrackAutoSaveDispatchedKey == cacheKey) return
+        if (autoSaveSongsMode == AutoSaveSongsMode.AFTER_30_SECONDS && !forceListened) {
+            val listened = if (activeTrackListenedVideoId == track.videoId) activeTrackListenedMs else 0L
+            if (listened < AUTO_SAVE_MIN_LISTEN_MS) return
+        }
+        val optionSnapshot = activeTrackCachedOption
+        activeTrackAutoSaveDispatchedKey = cacheKey
+        autoSaveJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                downloader.saveCachedTrackToAutoSave(
+                    track = track,
+                    cacheKey = cacheKey,
+                    option = optionSnapshot
+                )
+            }
+        }
+    }
+
     /**
-     * After the active online track plays steadily for ~4.5 seconds (on both Wi-Fi and mobile data),
+     * After the active online track plays steadily (or immediately in Option 1),
      * quietly caches the full progressive audio file into the shared 256 MB LRU SimpleCache using
      * the stable videoId-based cache key so link expiry and mid-song server stalls cannot interrupt playback.
      */
@@ -1724,37 +1862,64 @@ class MusicPlayerController(
         stableCacheKey: String,
         sessionId: Int
     ) {
-        if (cachedFullTrackKey == stableCacheKey && fullTrackCacheJob?.isActive == true) return
+        if (cachedFullTrackKey == stableCacheKey &&
+            (fullTrackCacheJob?.isActive == true || _state.value.isActiveTrackCached)
+        ) {
+            if (_state.value.isActiveTrackCached) {
+                activeTrackCachedKey = stableCacheKey
+                activeTrackCachedOption = option
+                activeTrackCachedItem = track
+                maybeTriggerAutoSaveForActiveTrack()
+            }
+            return
+        }
         fullTrackCacheJob?.cancel()
         cachedFullTrackKey = stableCacheKey
+        activeTrackCachedKey = stableCacheKey
+        activeTrackCachedOption = option
+        activeTrackCachedItem = track
         fullTrackCacheJob = scope.launch(Dispatchers.IO) {
-            delay(FULL_TRACK_CACHE_START_DELAY_MS)
-            var checks = 0
-            while (isActive && sessionId == playbackSessionCounter.get() && checks < 10) {
-                val st = _state.value
-                if (st.activeTrack?.videoId != track.videoId || st.isPlayingOffline) return@launch
-                val live = withContext(Dispatchers.Main) {
-                    val p = currentPlayer()
-                    if (p == null) {
-                        false
-                    } else {
-                        val aheadMs = p.bufferedPosition - p.currentPosition
-                        p.isPlaying && (aheadMs >= 5_000L || p.bufferedPercentage >= 12)
-                    }
+            if (repository.isTrackFullyCached(stableCacheKey)) {
+                if (sessionId == playbackSessionCounter.get() && _state.value.activeTrack?.videoId == track.videoId) {
+                    _state.update { it.copy(isActiveTrackCached = true) }
+                    maybeTriggerAutoSaveForActiveTrack()
                 }
-                if (live) break
-                checks += 1
-                delay(1_500L)
+                return@launch
             }
-            if (!isActive || sessionId != playbackSessionCounter.get()) return@launch
-            val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
-            if (!onlineNow || _state.value.isPlayingOffline) return@launch
-            try {
-                repository.cacheFullTrackStream(videoId = track.videoId, option = option)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Best-effort cache; playback continues uninterrupted.
+            delay(FULL_TRACK_CACHE_START_DELAY_MS)
+            var attempt = 0
+            while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
+                if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
+                if (repository.isTrackFullyCached(stableCacheKey)) {
+                    _state.update { it.copy(isActiveTrackCached = true) }
+                    maybeTriggerAutoSaveForActiveTrack()
+                    return@launch
+                }
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (!onlineNow) {
+                    if (attempt >= FULL_TRACK_CACHE_MAX_RETRIES) return@launch
+                    attempt += 1
+                    delay(FULL_TRACK_CACHE_RETRY_DELAY_MS * attempt)
+                    continue
+                }
+                val completed = try {
+                    repository.cacheFullTrackStream(videoId = track.videoId, option = option)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (completed) {
+                    if (sessionId == playbackSessionCounter.get() && _state.value.activeTrack?.videoId == track.videoId) {
+                        _state.update { it.copy(isActiveTrackCached = true) }
+                        maybeTriggerAutoSaveForActiveTrack()
+                    }
+                    return@launch
+                }
+                attempt += 1
+                if (attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
+                    delay(FULL_TRACK_CACHE_RETRY_DELAY_MS * attempt)
+                }
             }
         }
     }
@@ -1862,7 +2027,12 @@ class MusicPlayerController(
                 failedStreamUrls.add(failedOption.url)
                 failedStreamSources.add(failedOption.source)
             }
-            val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            var isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            if (!isOnline && !st.isPlayingOffline) {
+                delay(OFFLINE_RECHECK_DELAY_MS)
+                if (sessionId != playbackSessionCounter.get()) return@launch
+                isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
+            }
             val resumeMs = livePlayer?.currentPosition?.coerceAtLeast(startPositionMs) ?: startPositionMs
             val nextIdx = if (isOnline) pickNextFallbackStreamIndex(streamData.streams, streamIdx) else null
             if (nextIdx != null) {
@@ -1921,6 +2091,9 @@ class MusicPlayerController(
                 return@launch
             }
 
+            if (!isOnline && !st.isPlayingOffline) {
+                pausedForNetworkDrop = true
+            }
             // Pause (not stop) so ExoPlayer preserves the active MediaItem & pinned notification on timeout.
             livePlayer?.let {
                 it.playWhenReady = false
@@ -2030,6 +2203,9 @@ class MusicPlayerController(
                     return@launch
                 }
             }
+            if (!isOnline && !st.isPlayingOffline) {
+                pausedForNetworkDrop = true
+            }
             clearSeekRecoveryPending()
             livePlayer.playWhenReady = false
             livePlayer.pause()
@@ -2114,6 +2290,7 @@ class MusicPlayerController(
             (player.playWhenReady && playbackState == Player.STATE_BUFFERING)
 
         if (isActivelyPlayingOrStarting) {
+            pausedForNetworkDrop = false
             bufferingWatchdogJob?.cancel()
             player.playWhenReady = false
             player.pause()
@@ -2124,6 +2301,7 @@ class MusicPlayerController(
             SdMusicPlaybackService.refreshNotification()
             return
         }
+        pausedForNetworkDrop = false
 
         when {
             playbackState == Player.STATE_READY -> {
@@ -2700,6 +2878,14 @@ class MusicPlayerController(
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
         cachedFullTrackKey = null
+        activeTrackCachedKey = null
+        activeTrackCachedOption = null
+        activeTrackCachedItem = null
+        activeTrackAutoSaveDispatchedKey = null
+        activeTrackListenedVideoId = null
+        activeTrackListenedMs = 0L
+        lastListenTickElapsedMs = 0L
+        pausedForNetworkDrop = false
         currentPlayer()?.let {
             it.playWhenReady = false
             it.stop()
@@ -2732,8 +2918,10 @@ class MusicPlayerController(
         trackLoadJob?.cancel()
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
+        networkReconnectJob?.cancel()
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
+        autoSaveJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
         pendingPlaybackAction = null
@@ -2765,7 +2953,11 @@ class MusicPlayerController(
         internal const val EXPIRED_URL_REFRESH_COOLDOWN_MS = 15_000L
         internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
         internal const val MAX_SMART_AUTO_RETRIES = 1
-        internal const val FULL_TRACK_CACHE_START_DELAY_MS = 4_500L
+        internal const val FULL_TRACK_CACHE_START_DELAY_MS = 500L
+        internal const val FULL_TRACK_CACHE_MAX_RETRIES = 2
+        internal const val FULL_TRACK_CACHE_RETRY_DELAY_MS = 2_500L
+        internal const val OFFLINE_RECHECK_DELAY_MS = 2_000L
+        internal const val AUTO_SAVE_MIN_LISTEN_MS = 30_000L
 
         internal fun clampSeekSeconds(
             requestedSeconds: Double,

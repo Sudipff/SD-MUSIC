@@ -215,6 +215,7 @@ private fun animatedColorScheme(target: ColorScheme): ColorScheme = target.copy(
 )
 
 val LocalLiquidGlassIntensity = androidx.compose.runtime.compositionLocalOf { 1.0f }
+val LocalLiquidGlassOpacity = androidx.compose.runtime.compositionLocalOf { 0.14f }
 
 private const val GLOBAL_FONT_SCALE_BOOST = 1.03f
 
@@ -222,6 +223,7 @@ private const val GLOBAL_FONT_SCALE_BOOST = 1.03f
 fun SdMusicTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     liquidGlassIntensity: Float = 1.0f,
+    liquidGlassOpacity: Float = 0.14f,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themeMode) {
@@ -256,9 +258,15 @@ fun SdMusicTheme(
     } else {
         1.0f
     }
+    val clampedGlassOpacity = if (liquidGlassOpacity.isFinite()) {
+        liquidGlassOpacity.coerceIn(0f, 1.0f)
+    } else {
+        0.14f
+    }
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
-        LocalLiquidGlassIntensity provides clampedGlassIntensity
+        LocalLiquidGlassIntensity provides clampedGlassIntensity,
+        LocalLiquidGlassOpacity provides clampedGlassOpacity
     ) {
         MaterialTheme(
             colorScheme = animatedColorScheme(targetScheme),
