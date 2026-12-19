@@ -37,6 +37,10 @@ class NetworkMonitor(context: Context) {
                 networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             _isOnline.value = hasInternet || checkCurrentConnectivity()
         }
+
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+            _isOnline.value = if (blocked) false else checkCurrentConnectivity()
+        }
     }
 
     init {

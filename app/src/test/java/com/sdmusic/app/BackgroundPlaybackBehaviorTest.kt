@@ -421,6 +421,23 @@ class BackgroundPlaybackBehaviorTest {
         assertEquals(true, service.lastStartInForegroundRequired)
     }
 
+    @Test
+    fun forwardingPlayer_playInIdleStateTriggersRetryEvenWithLoadedMediaItem() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value
+        assertTrue(player != null)
+
+        // Default ExoPlayer state is STATE_IDLE with activeTrack = true
+        assertEquals(Player.STATE_IDLE, player!!.playbackState)
+        player.play()
+        assertEquals(1, delegate.resumeOrRetryCalls)
+
+        // Pause should succeed cleanly and release any acquired Wi-Fi lock safely
+        player.pause()
+        assertFalse(player.playWhenReady)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -448,6 +465,8 @@ class BackgroundPlaybackBehaviorTest {
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
+        var resumeOrRetryCalls = 0
+            private set
 
         override fun hasActiveTrack(): Boolean = activeTrack
         override fun hasActiveQueue(): Boolean = true
@@ -455,7 +474,9 @@ class BackgroundPlaybackBehaviorTest {
         override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean = false
         override fun skipToNextFromSession() = Unit
         override fun skipToPreviousFromSession() = Unit
-        override fun resumeOrRetryFromSession() = Unit
+        override fun resumeOrRetryFromSession() {
+            resumeOrRetryCalls += 1
+        }
         override fun stopPlaybackOnTaskRemoved() {
             stopOnTaskRemovedCount += 1
         }

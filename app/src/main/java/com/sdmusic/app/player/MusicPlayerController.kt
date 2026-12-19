@@ -560,16 +560,7 @@ class MusicPlayerController(
             if (activeTrack != null && !_state.value.isPlayingOffline && !isOnline) {
                 val sessionId = playbackSessionCounter.get()
                 pausedForNetworkDrop = true
-                scope.launch {
-                    delay(OFFLINE_RECHECK_DELAY_MS)
-                    if (sessionId != playbackSessionCounter.get()) return@launch
-                    val stillActive = _state.value.activeTrack?.videoId == activeTrack.videoId
-                    if (!stillActive || _state.value.isPlaying || _state.value.isPlayingOffline) return@launch
-                    if (networkMonitor?.checkCurrentConnectivity() == true && pausedForNetworkDrop) {
-                        pausedForNetworkDrop = false
-                        retryCurrentTrack()
-                    }
-                }
+                scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId)
             }
             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
             _state.update {
@@ -662,7 +653,20 @@ class MusicPlayerController(
         isNowOnline: Boolean,
         isPlayingOffline: Boolean
     ): Boolean {
-        return !wasOnline && isNowOnline && pausedForNetworkDrop && !isPlayingOffline
+        return isNowOnline && pausedForNetworkDrop && !isPlayingOffline && (!wasOnline || _state.value.playbackError != null)
+    }
+
+    private fun scheduleOfflineReconnectCheck(videoId: String, sessionId: Int) {
+        scope.launch {
+            delay(OFFLINE_RECHECK_DELAY_MS)
+            if (sessionId != playbackSessionCounter.get()) return@launch
+            val stillActive = _state.value.activeTrack?.videoId == videoId
+            if (!stillActive || _state.value.isPlaying || _state.value.isPlayingOffline || _state.value.streamLoading) return@launch
+            if (networkMonitor?.checkCurrentConnectivity() == true && pausedForNetworkDrop) {
+                pausedForNetworkDrop = false
+                retryCurrentTrack()
+            }
+        }
     }
 
     private fun observeNetworkReconnect() {
@@ -951,7 +955,18 @@ class MusicPlayerController(
         val st = _state.value
         val activeId = st.activeTrack?.videoId ?: return false
         if (st.streamLoading) return false
-        return currentMediaId.isNullOrEmpty() || currentMediaId != activeId || st.playbackError != null
+        val player = currentPlayer()
+        val stuckInBuffering = player?.playbackState == Player.STATE_BUFFERING &&
+            !st.isPlaying &&
+            !st.isPlayingOffline &&
+            bufferingWatchdogJob?.isActive != true
+        return currentMediaId.isNullOrEmpty() ||
+            currentMediaId != activeId ||
+            st.playbackError != null ||
+            pausedForNetworkDrop ||
+            player?.playerError != null ||
+            player?.playbackState == Player.STATE_IDLE ||
+            stuckInBuffering
     }
 
     override fun skipToNextFromSession() {
@@ -2093,6 +2108,7 @@ class MusicPlayerController(
 
             if (!isOnline && !st.isPlayingOffline) {
                 pausedForNetworkDrop = true
+                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get())
             }
             // Pause (not stop) so ExoPlayer preserves the active MediaItem & pinned notification on timeout.
             livePlayer?.let {
@@ -2205,6 +2221,7 @@ class MusicPlayerController(
             }
             if (!isOnline && !st.isPlayingOffline) {
                 pausedForNetworkDrop = true
+                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get())
             }
             clearSeekRecoveryPending()
             livePlayer.playWhenReady = false

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -69,6 +70,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var bitmapExecutor: java.util.concurrent.ExecutorService? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var stoppedForTaskRemoval = false
@@ -79,6 +81,37 @@ open class SdMusicPlaybackService : MediaSessionService() {
     internal var notificationRefreshDebounceMs: Long = NOTIFICATION_REFRESH_DEBOUNCE_MS
     private val debouncedRefreshRunnable = Runnable {
         dispatchNotificationRefreshNow(forceForeground = false)
+    }
+
+    private fun acquireWifiLockSafe() {
+        runCatching {
+            val lock = wifiLock ?: run {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    ?: return
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wm.createWifiLock(mode, "SDMusic:PlaybackWifiLock").apply {
+                    setReferenceCounted(false)
+                }.also { wifiLock = it }
+            }
+            if (!lock.isHeld) {
+                lock.acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLockSafe() {
+        runCatching {
+            wifiLock?.let { lock ->
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -181,11 +214,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val forwardingPlayer = SdMusicForwardingPlayer(
             player = exoPlayer,
-            delegateProvider = { (applicationContext as? SdMusicApplication)?.playerController },
+            delegateProvider = { playbackDelegate() },
             onPlaybackResumed = {
                 stoppedForTaskRemoval = false
                 pendingForegroundRecovery = false
+                acquireWifiLockSafe()
                 triggerNotificationRefresh(forceForeground = true)
+            },
+            onPlaybackPaused = {
+                releaseWifiLockSafe()
             }
         )
 
@@ -337,6 +374,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             isTransitioning ||
             hasLoadedActiveTrack ||
             (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
+        if (keepForeground && (player.playWhenReady || isTransitioning)) {
+            acquireWifiLockSafe()
+        } else if (!player.isPlaying && !isTransitioning) {
+            releaseWifiLockSafe()
+        }
         super.onUpdateNotification(session, keepForeground)
     }
 
@@ -412,6 +454,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (!shouldKeepPlaybackWhenAppClosed()) {
             stoppedForTaskRemoval = true
+            releaseWifiLockSafe()
             playbackDelegate()?.stopPlaybackOnTaskRemoved()
             player?.let {
                 it.playWhenReady = false
@@ -467,6 +510,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             release()
             mediaSession = null
         }
+        releaseWifiLockSafe()
+        wifiLock = null
         bitmapExecutor?.shutdownNow()
         bitmapExecutor = null
         super.onDestroy()
@@ -476,7 +521,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private class SdMusicForwardingPlayer(
         player: Player,
         private val delegateProvider: () -> PlaybackActionDelegate?,
-        private val onPlaybackResumed: () -> Unit = {}
+        private val onPlaybackResumed: () -> Unit = {},
+        private val onPlaybackPaused: () -> Unit = {}
     ) : ForwardingPlayer(player) {
 
         override fun getAvailableCommands(): Player.Commands {
@@ -563,7 +609,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             val delegate = delegateProvider()
             if (delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
                 delegate.resumeOrRetryFromSession()
-            } else if (playbackState == STATE_IDLE && mediaItemCount == 0 && delegate?.hasActiveTrack() == true) {
+            } else if ((playbackState == STATE_IDLE || playerError != null) && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
             } else if (playbackState == STATE_ENDED) {
                 seekTo(0L)
@@ -574,6 +620,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun pause() {
+            onPlaybackPaused()
             playWhenReady = false
             super.pause()
         }

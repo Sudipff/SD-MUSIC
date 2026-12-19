@@ -1,8 +1,11 @@
 package com.sdmusic.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +49,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
@@ -219,12 +225,13 @@ fun SettingsScreen(
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
+    val showBatteryRow = matches("battery", "unrestricted", "optimization", "background data", "doze", "kill", "power", "restriction")
     val showSongsAutoSaveRow = matches("songs auto save", "auto save", "download", "cache", "2 gb", "offline", "30s", "fully cached")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
         showEqualizerRow || showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow ||
-        showSongsAutoSaveRow || showRefreshRow || showCacheRow
+        showBatteryRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
     val showDevRow = matches("developer", "sudip debnath", "about", "credits")
@@ -633,6 +640,11 @@ fun SettingsScreen(
                                     onCheckedChange = onSetKeepPlaybackWhenAppClosed,
                                     testTag = "settings_background_playback_toggle"
                                 )
+                                added = true
+                            }
+                            if (showBatteryRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsBatteryOptimizationRow(colors = colors)
                                 added = true
                             }
                             if (showSongsAutoSaveRow) {
@@ -1947,6 +1959,66 @@ private fun SettingsActionRow(
         }
         trailing?.invoke()
     }
+}
+
+@Composable
+private fun SettingsBatteryOptimizationRow(
+    colors: DarkGlassSettingsColors,
+    horizontalPadding: Dp = 14.dp
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isUnrestricted by remember(context) {
+        mutableStateOf(isIgnoringBatteryOptimizations(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isUnrestricted = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    SettingsActionRow(
+        title = "Battery & background data",
+        subtitle = if (isUnrestricted) {
+            "Unrestricted · Tap to review background data settings"
+        } else {
+            "Set Battery to Unrestricted so music keeps playing after close"
+        },
+        colors = colors,
+        onClick = { openBatteryAndAppSettings(context) },
+        testTag = "settings_battery_optimization_row",
+        horizontalPadding = horizontalPadding
+    )
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    return runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+    }.getOrDefault(false)
+}
+
+private fun openBatteryAndAppSettings(context: Context) {
+    val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    // Open App Info directly when battery optimization is already exempted so the user
+    // can also toggle Background data; otherwise jump to Battery Optimization settings.
+    val primary = if (isIgnoringBatteryOptimizations(context)) appDetailsIntent else batteryIntent
+    val fallback = if (primary === batteryIntent) appDetailsIntent else batteryIntent
+    runCatching { context.startActivity(primary) }
+        .onFailure { runCatching { context.startActivity(fallback) } }
 }
 
 @Composable
