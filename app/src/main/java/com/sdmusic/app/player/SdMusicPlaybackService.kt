@@ -55,6 +55,8 @@ interface PlaybackActionDelegate {
     fun hasActiveTrack(): Boolean
     fun hasActiveQueue(): Boolean
     fun isTransitioningTrack(): Boolean
+    fun isSeekRecovering(): Boolean = false
+    fun onExternalSeekRequested(positionMs: Long) {}
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
@@ -90,6 +92,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private val debouncedRefreshRunnable = Runnable {
         dispatchNotificationRefreshNow(forceForeground = false)
     }
+    private val seekSettleRefreshRunnable = Runnable {
+        seekSettleRefreshScheduled = false
+        dispatchNotificationRefreshNow(forceForeground = false)
+    }
+    @Volatile
+    private var seekSettleRefreshScheduled = false
+    internal var seekNotificationSettleMs: Long = SEEK_NOTIFICATION_SETTLE_MS
+    @Volatile
+    internal var seekNotificationDeferredCount: Int = 0
     private val keepAliveRunnable: Runnable = object : Runnable {
         override fun run() {
             keepAliveScheduled = false
@@ -101,8 +112,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
             val player = session.player
             val delegate = playbackDelegate()
             val isTransitioning = delegate?.isTransitioningTrack() == true
+            val isSeekRecovering = delegate?.isSeekRecovering() == true
             val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
-            val shouldStayActive = isTransitioning || (
+            val shouldStayActive = isTransitioning || isSeekRecovering || (
                 hasLoadedActiveTrack &&
                     player.playWhenReady &&
                     player.playbackState != Player.STATE_ENDED
@@ -293,7 +305,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 triggerNotificationRefresh(forceForeground = true)
             },
             onPlaybackPaused = {
-                if (playbackDelegate()?.isTransitioningTrack() != true) {
+                val delegate = playbackDelegate()
+                if (delegate?.isTransitioningTrack() != true && delegate?.isSeekRecovering() != true) {
                     cancelKeepAliveTick()
                     releaseBackgroundLocksSafe()
                 }
@@ -443,17 +456,39 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val player = session.player
         val delegate = playbackDelegate()
         val isTransitioning = delegate?.isTransitioningTrack() == true
+        val isSeekRecovering = delegate?.isSeekRecovering() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
         val keepForeground = startInForegroundRequired ||
             isTransitioning ||
+            isSeekRecovering ||
             hasLoadedActiveTrack ||
             (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
-        if (keepForeground && (player.playWhenReady || isTransitioning)) {
+        if (keepForeground && (player.playWhenReady || isTransitioning || isSeekRecovering)) {
             acquireBackgroundLocksSafe()
             scheduleKeepAliveTick()
-        } else if (!player.isPlaying && !isTransitioning) {
+        } else if (!player.isPlaying && !isTransitioning && !isSeekRecovering) {
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
+        }
+        // Keep the existing active foreground notification steady during brief lock-screen seek
+        // buffering so Media3/SystemUI does not rebuild and flicker the card away for 1-2 seconds.
+        if (isSeekRecovering &&
+            !isTransitioning &&
+            !pendingForegroundRecovery &&
+            player.playWhenReady &&
+            player.playbackState == Player.STATE_BUFFERING &&
+            hasActivePlaybackNotification(applicationContext)
+        ) {
+            seekNotificationDeferredCount += 1
+            if (!seekSettleRefreshScheduled) {
+                seekSettleRefreshScheduled = true
+                mainHandler.postDelayed(seekSettleRefreshRunnable, seekNotificationSettleMs)
+            }
+            return
+        }
+        if (seekSettleRefreshScheduled) {
+            seekSettleRefreshScheduled = false
+            mainHandler.removeCallbacks(seekSettleRefreshRunnable)
         }
         super.onUpdateNotification(session, keepForeground)
     }
@@ -576,6 +611,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(debouncedRefreshRunnable)
+        seekSettleRefreshScheduled = false
+        mainHandler.removeCallbacks(seekSettleRefreshRunnable)
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (activeService === this) {
             activeService = null
@@ -669,6 +706,16 @@ open class SdMusicPlaybackService : MediaSessionService() {
             seekToPrevious()
         }
 
+        override fun seekTo(positionMs: Long) {
+            delegateProvider()?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+            super.seekTo(positionMs)
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            delegateProvider()?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+            super.seekTo(mediaItemIndex, positionMs)
+        }
+
         override fun getPlaybackState(): Int {
             if (delegateProvider()?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
                 return STATE_BUFFERING
@@ -712,6 +759,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
         const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
         internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 260L
+        internal const val SEEK_NOTIFICATION_SETTLE_MS = 2_200L
         internal const val KEEP_ALIVE_INTERVAL_MS = 12_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
         private const val BITMAP_CONNECT_TIMEOUT_SECONDS = 8L

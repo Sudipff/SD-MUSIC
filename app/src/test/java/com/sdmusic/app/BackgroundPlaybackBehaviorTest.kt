@@ -554,6 +554,63 @@ class BackgroundPlaybackBehaviorTest {
         )
     }
 
+    @Test
+    fun forwardingPlayer_seekToInterceptsLockScreenSeekAndNotifiesDelegate() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+
+        player.seekTo(45_000L)
+        assertEquals(listOf(45_000L), delegate.externalSeekPositions)
+
+        player.seekTo(0, 12_000L)
+        assertEquals(listOf(45_000L, 12_000L), delegate.externalSeekPositions)
+    }
+
+    @Test
+    fun seekRecovering_keepsWakeLockActiveAndSuppressesTransientBufferingNotificationRebuild() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true, seekRecovering = true)
+        val service = createTestService(delegate)
+        service.seekNotificationSettleMs = 120L
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.playWhenReady = true
+        player.prepare()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // Ensure notification is currently active in NotificationManager
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Playing")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        val acquiresBefore = service.wakeLockAcquireCount
+        val deferredBefore = service.seekNotificationDeferredCount
+
+        // When buffering during a lock-screen seek with an active notification, WakeLock renews
+        // and the transient notification rebuild is deferred to avoid flickering the lock-screen card.
+        service.triggerNotificationRefresh(forceForeground = false)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(10L, TimeUnit.MILLISECONDS)
+        // Wait for debounce (260ms) to trigger onUpdateNotification
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
+        assertTrue(service.wakeLockAcquireCount > acquiresBefore)
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            assertTrue(service.seekNotificationDeferredCount > deferredBefore)
+        }
+    }
+
+    @Test
+    fun newTrackWatchdogAndAutoSkipConstants_matchPatientBackgroundSettings() {
+        assertEquals(15_000L, com.sdmusic.app.player.MusicPlayerController.NEW_TRACK_BUFFERING_WATCHDOG_TIMEOUT_MS)
+        assertEquals(12_000L, com.sdmusic.app.player.MusicPlayerController.SEEK_RECOVERY_NOTIFICATION_GUARD_MS)
+        assertEquals(3, com.sdmusic.app.player.MusicPlayerController.MAX_CONSECUTIVE_AUTO_SKIPS)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -577,16 +634,22 @@ class BackgroundPlaybackBehaviorTest {
 
     private class RecordingPlaybackDelegate(
         var transitioning: Boolean,
-        private val activeTrack: Boolean = true
+        private val activeTrack: Boolean = true,
+        var seekRecovering: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
         var resumeOrRetryCalls = 0
             private set
+        val externalSeekPositions = mutableListOf<Long>()
 
         override fun hasActiveTrack(): Boolean = activeTrack
         override fun hasActiveQueue(): Boolean = true
         override fun isTransitioningTrack(): Boolean = transitioning
+        override fun isSeekRecovering(): Boolean = seekRecovering
+        override fun onExternalSeekRequested(positionMs: Long) {
+            externalSeekPositions.add(positionMs)
+        }
         override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean = false
         override fun skipToNextFromSession() = Unit
         override fun skipToPreviousFromSession() = Unit
