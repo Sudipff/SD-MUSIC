@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
@@ -38,10 +39,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sdmusic.app.R
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.motion.SdMotion
@@ -62,6 +65,7 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
+    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
     backdropBlurState: BackdropBlurState? = null
 ) {
@@ -121,8 +125,7 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = if (isNarrow) 8.dp else 10.dp, end = 4.dp, top = 7.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 8.dp else 10.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(
                     url = artworkUrl,
@@ -137,6 +140,8 @@ fun MiniPlayerBar(
                     shape = ArtworkShape.ROUNDED,
                     decodeSizePx = 180
                 )
+
+                Spacer(modifier = Modifier.width(if (isNarrow) 8.dp else 10.dp))
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -159,64 +164,86 @@ fun MiniPlayerBar(
                     )
                 }
 
-                // Heart / Like button (exact screenshot placement)
-                val likeInteraction = remember { MutableInteractionSource() }
-                IconButton(
-                    onClick = onToggleLike,
-                    interactionSource = likeInteraction,
-                    modifier = Modifier
-                        .pressScale(likeInteraction, pressedScale = 0.88f)
-                        .testTag("mini_player_like_button")
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (isLiked) "Remove from liked" else "Like song",
-                        tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
-                        modifier = Modifier.size(23.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.width(2.dp))
 
-                // Play / Pause button (exact screenshot placement)
-                val playInteraction = remember { MutableInteractionSource() }
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    interactionSource = playInteraction,
-                    modifier = Modifier
-                        .pressScale(playInteraction, pressedScale = 0.88f)
-                        .testTag("mini_player_play_pause_button")
+                // Equally spaced action cluster: Love (next to track info) · Play/Pause (middle) · Close (right)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    val iconState = when {
-                        playerState.streamLoading || playerState.isBuffering -> 0
-                        playerState.isPlaying -> 1
-                        else -> 2
+                    val likeInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = onToggleLike,
+                        interactionSource = likeInteraction,
+                        modifier = Modifier
+                            .pressScale(likeInteraction, pressedScale = 0.88f)
+                            .testTag("mini_player_like_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isLiked) "Remove from liked" else "Like song",
+                            tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
-                    AnimatedContent(
-                        targetState = iconState,
-                        transitionSpec = {
-                            (fadeIn(tween(140)) + scaleIn(tween(160, easing = SdMotion.EmphasizedDecelerate), 0.8f)) togetherWith
-                                (fadeOut(tween(100)) + scaleOut(tween(100), 0.8f))
-                        },
-                        label = "mini_player_play_state"
-                    ) { state ->
-                        when (state) {
-                            0 -> CircularProgressIndicator(
-                                color = primaryTextColor,
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            1 -> Icon(
-                                imageVector = Icons.Rounded.Pause,
-                                contentDescription = "Pause",
-                                tint = primaryTextColor,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Play",
-                                tint = primaryTextColor,
-                                modifier = Modifier.size(28.dp)
-                            )
+
+                    val playInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        interactionSource = playInteraction,
+                        modifier = Modifier
+                            .pressScale(playInteraction, pressedScale = 0.88f)
+                            .testTag("mini_player_play_pause_button")
+                    ) {
+                        val iconState = when {
+                            playerState.streamLoading || playerState.isBuffering -> 0
+                            playerState.isPlaying -> 1
+                            else -> 2
                         }
+                        AnimatedContent(
+                            targetState = iconState,
+                            transitionSpec = {
+                                (fadeIn(tween(140)) + scaleIn(tween(160, easing = SdMotion.EmphasizedDecelerate), 0.8f)) togetherWith
+                                    (fadeOut(tween(100)) + scaleOut(tween(100), 0.8f))
+                            },
+                            label = "mini_player_play_state"
+                        ) { state ->
+                            when (state) {
+                                0 -> CircularProgressIndicator(
+                                    color = primaryTextColor,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                1 -> Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Pause",
+                                    tint = primaryTextColor,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play",
+                                    tint = primaryTextColor,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val closeInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = onDismiss,
+                        interactionSource = closeInteraction,
+                        modifier = Modifier
+                            .pressScale(closeInteraction, pressedScale = 0.88f)
+                            .testTag("mini_player_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_close_mini_player),
+                            tint = primaryTextColor,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
             }

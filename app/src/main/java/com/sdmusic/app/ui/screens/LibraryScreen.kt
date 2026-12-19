@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
@@ -95,8 +96,9 @@ fun LibraryScreen(
         else libraryState.likedTracks.filter { it.videoId !in hiddenIds }
     }
     val visibleHistory = remember(libraryState.history, hiddenIds) {
-        if (hiddenIds.isEmpty()) libraryState.history
+        val filtered = if (hiddenIds.isEmpty()) libraryState.history
         else libraryState.history.filter { it.track.videoId !in hiddenIds }
+        filtered.take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
     }
 
     val openedPlaylist = remember(openPlaylistId, visiblePlaylists) {
@@ -155,7 +157,8 @@ fun LibraryScreen(
                 LazyColumn(
                     modifier = Modifier
                         .widthIn(max = responsive.contentMaxWidth)
-                        .fillMaxSize(),
+                        .fillMaxSize()
+                        .testTag("library_lazy_column"),
                     contentPadding = PaddingValues(
                         top = effectiveHeaderTopPad + 6.dp,
                         bottom = bottomClearance
@@ -473,10 +476,8 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        val visibleHistorySlice = if (selectedFilter == LibraryFilter.ALL) {
-                            visibleHistory.take(8)
-                        } else visibleHistory
-                        val historyQueue = visibleHistory.map { it.track }
+                        val visibleHistorySlice = visibleHistory.take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
+                        val historyQueue = visibleHistorySlice.map { it.track }
                         itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
                             val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
                             LibraryTrackRow(

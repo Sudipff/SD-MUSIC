@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.media3.common.MediaItem
@@ -21,6 +24,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerController
@@ -29,6 +33,7 @@ import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
+import com.sdmusic.app.ui.screens.LibraryScreen
 import com.sdmusic.app.ui.screens.LoginScreen
 import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.screens.SettingsScreen
@@ -312,5 +317,156 @@ class AudioStatusAndGlassUiTest {
             .performScrollToNode(hasAnyDescendant(hasTestTag("settings_updates_row")))
         composeRule.onNodeWithTag("settings_about_app_icon", useUnmergedTree = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun miniPlayerBar_positionsLikeLeftPlayMiddleCloseRightWithEqualSpacingAndDismisses() {
+        val sampleTrack = QueueTrack(
+            videoId = "miniClose01",
+            title = "Midnight Song",
+            artist = "Test Artist"
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState())
+        var dismissedCount = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                MiniPlayerBar(
+                    playerState = MusicPlayerUiState(
+                        activeTrack = sampleTrack,
+                        isPlaying = true
+                    ),
+                    progressStateFlow = progressFlow,
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    onNext = {},
+                    onPrevious = {},
+                    onDismiss = { dismissedCount++ }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val likeNode = composeRule.onNodeWithTag("mini_player_like_button")
+        val playNode = composeRule.onNodeWithTag("mini_player_play_pause_button")
+        val closeNode = composeRule.onNodeWithTag("mini_player_close_button")
+
+        likeNode.assertIsDisplayed()
+        playNode.assertIsDisplayed()
+        closeNode.assertIsDisplayed()
+
+        val likeBounds = likeNode.getUnclippedBoundsInRoot()
+        val playBounds = playNode.getUnclippedBoundsInRoot()
+        val closeBounds = closeNode.getUnclippedBoundsInRoot()
+
+        val likeCenterX = (likeBounds.left + likeBounds.right).value / 2f
+        val playCenterX = (playBounds.left + playBounds.right).value / 2f
+        val closeCenterX = (closeBounds.left + closeBounds.right).value / 2f
+
+        assertTrue("Like must be left of Play/Pause", likeCenterX < playCenterX)
+        assertTrue("Play/Pause must be left of Close", playCenterX < closeCenterX)
+
+        val leftGapDp = playCenterX - likeCenterX
+        val rightGapDp = closeCenterX - playCenterX
+        assertEquals("Left and right icon spacing around Play/Pause must be equal", leftGapDp, rightGapDp, 1.5f)
+
+        closeNode.performClick()
+        assertEquals(1, dismissedCount)
+    }
+
+    @Test
+    fun userLibraryRepository_capsListeningHistoryAt100AndDeletesOldestEntries() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = UserLibraryRepository(context, OkHttpClient())
+        repo.clearHistory(null)
+
+        for (i in 1..105) {
+            repo.recordHistory(
+                track = QueueTrack(
+                    videoId = "hist_$i",
+                    title = "Song $i",
+                    artist = "Artist $i"
+                ),
+                session = null
+            )
+        }
+
+        val history = repo.state.value.history
+        assertEquals(100, history.size)
+        assertEquals("hist_105", history.first().track.videoId)
+        assertEquals("hist_6", history.last().track.videoId)
+        val ids = history.map { it.track.videoId }.toSet()
+        for (evicted in 1..5) {
+            assertFalse("hist_$evicted should have been removed", "hist_$evicted" in ids)
+        }
+
+        val cloudEntries = (1..115).map { idx ->
+            HistoryEntry(
+                track = QueueTrack(
+                    videoId = "cloud_$idx",
+                    title = "Cloud Song $idx",
+                    artist = "Cloud Artist"
+                ),
+                playedAtMs = idx.toLong() * 1_000L,
+                playCount = 1
+            )
+        }
+        repo.replaceHistoryFromFirebase(cloudEntries, ownerUid = "test-user")
+        assertEquals(100, repo.state.value.history.size)
+        assertEquals("cloud_115", repo.state.value.history.first().track.videoId)
+        assertEquals("cloud_16", repo.state.value.history.last().track.videoId)
+
+        val reloaded = UserLibraryRepository(context, OkHttpClient())
+        reloaded.loadFromDisk()
+        assertEquals(100, reloaded.state.value.history.size)
+        assertEquals("cloud_115", reloaded.state.value.history.first().track.videoId)
+    }
+
+    @Test
+    fun libraryScreen_displaysAllListeningHistoryUpTo100WithoutEightSongCutoff() {
+        val entries = (1..25).map { idx ->
+            HistoryEntry(
+                track = QueueTrack(
+                    videoId = "lib_hist_$idx",
+                    title = "History Track $idx",
+                    artist = "History Artist"
+                ),
+                playedAtMs = (100 - idx).toLong() * 1_000L,
+                playCount = 1
+            )
+        }
+
+        composeRule.setContent {
+            SdMusicTheme {
+                LibraryScreen(
+                    libraryState = UserLibraryState(history = entries),
+                    downloadProgress = emptyMap(),
+                    authState = AuthUiState(),
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onPlayTracks = { _, _ -> },
+                    onOpenTrackMenu = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onRemoveFromPlaylist = { _, _ -> },
+                    onDeleteDownload = {},
+                    onUndoDislike = {},
+                    onClearHistory = {},
+                    onSyncNow = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_lazy_column")
+            .performScrollToNode(hasText("Listening History (25)"))
+        composeRule.onNodeWithText("Listening History (25)").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_lazy_column")
+            .performScrollToNode(hasText("History Track 25"))
+        composeRule.onNodeWithText("History Track 25").assertIsDisplayed()
     }
 }

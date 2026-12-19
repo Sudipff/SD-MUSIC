@@ -1,0 +1,122 @@
+package com.sdmusic.app
+
+import com.google.firebase.firestore.FieldValue
+import com.sdmusic.app.data.firestore.ListenTogetherPlaybackSnapshot
+import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.ui.components.QrCodeGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class ListenTogetherTest {
+
+    @Test
+    fun roomCodeGenerationAndNormalizationMatchContract() {
+        repeat(12) {
+            val code = ListenTogetherRoomDoc.generateRoomCode()
+            assertEquals(8, code.length)
+            assertTrue("Generated code should match [A-Z0-9]{8}: $code", ListenTogetherRoomDoc.isValidRoomCode(code))
+        }
+        assertEquals("AB3K9M2P", ListenTogetherRoomDoc.normalizeRoomCodeInput("ab3k-9m2p xyz"))
+        assertFalse(ListenTogetherRoomDoc.isValidRoomCode("SHORT"))
+    }
+
+    @Test
+    fun qrCodePayloadParserExtractsDeepLinksAndPlainCodes() {
+        assertEquals("AB3K9M2P", ListenTogetherRoomDoc.extractRoomCodeFromQr("sdmusic://listen/ab3k9m2p"))
+        assertEquals("XY7Z2Q4R", ListenTogetherRoomDoc.extractRoomCodeFromQr("https://sdmusic.app/join?code=xy7z2q4r"))
+        assertEquals("K9M2P4T8", ListenTogetherRoomDoc.extractRoomCodeFromQr("  k9m2p4t8  "))
+        assertNull(ListenTogetherRoomDoc.extractRoomCodeFromQr("https://example.com/no-code"))
+        assertNull(ListenTogetherRoomDoc.extractRoomCodeFromQr(""))
+    }
+
+    @Test
+    fun createMapAndHostSyncMapPreserveSchemaParityAndDeleteStaleDuration() {
+        val trackWithoutDuration = QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Sample Song",
+            artist = "Sample Artist",
+            thumbnail = "https://example.com/thumb.jpg",
+            duration = null,
+            durationSeconds = null
+        )
+
+        val createMap = ListenTogetherRoomDoc.toCreateMap(
+            roomCode = "ab3k9m2p",
+            hostUid = "host_uid_1",
+            hostName = "Sayan",
+            initialTrack = trackWithoutDuration,
+            playing = true,
+            positionMs = 15_000L,
+            playbackSpeed = 1.0f,
+            nowEpochMs = 1_700_000_000_000L
+        )
+        assertFalse("Create map must never include DocumentId 'id'", createMap.containsKey("id"))
+        assertEquals("AB3K9M2P", createMap["roomCode"])
+        assertEquals("host_uid_1", createMap["hostUid"])
+        assertEquals("active", createMap["status"])
+        assertEquals(true, createMap["playing"])
+        assertFalse(createMap.containsKey("trackDuration"))
+        assertFalse(createMap.containsKey("trackDurationSeconds"))
+
+        val syncMap = ListenTogetherRoomDoc.toHostSyncMap(
+            track = trackWithoutDuration,
+            playing = false,
+            positionMs = 42_000L,
+            playbackSpeed = 1.25f,
+            syncSeq = 5L,
+            action = "pause",
+            nowEpochMs = 1_700_000_010_000L
+        )
+        assertFalse("Update map must never include DocumentId 'id'", syncMap.containsKey("id"))
+        assertEquals(false, syncMap["playing"])
+        assertEquals(42_000L, syncMap["positionMs"])
+        assertEquals(5L, syncMap["syncSeq"])
+        assertEquals("pause", syncMap["lastAction"])
+        assertEquals(FieldValue.delete(), syncMap["trackDuration"])
+        assertEquals(FieldValue.delete(), syncMap["trackDurationSeconds"])
+    }
+
+    @Test
+    fun playbackSnapshotEstimatesLiveDriftWhenPlaying() {
+        val track = QueueTrack(
+            videoId = "abc12345678",
+            title = "Track",
+            artist = "Artist",
+            thumbnail = ""
+        )
+        val playingSnapshot = ListenTogetherPlaybackSnapshot(
+            track = track,
+            playing = true,
+            positionMs = 20_000L,
+            syncEpochMs = 100_000L,
+            playbackSpeed = 1.5,
+            syncSeq = 3L,
+            lastAction = "play"
+        )
+        assertEquals(23_000L, playingSnapshot.estimateLivePositionMs(nowEpochMs = 102_000L))
+
+        val pausedSnapshot = playingSnapshot.copy(playing = false)
+        assertEquals(20_000L, pausedSnapshot.estimateLivePositionMs(nowEpochMs = 105_000L))
+    }
+
+    @Test
+    fun qrCodeGeneratorProducesValidBitmap() {
+        val bmp = QrCodeGenerator.generateBitmap(
+            content = ListenTogetherRoomDoc.buildSharePayload("AB3K9M2P"),
+            sizePx = 256
+        )
+        assertNotNull(bmp)
+        assertEquals(256, bmp!!.width)
+        assertEquals(256, bmp.height)
+    }
+}

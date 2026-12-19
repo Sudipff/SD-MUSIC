@@ -49,7 +49,8 @@ class MainActivity : ComponentActivity() {
             userLibraryRepository = app.userLibraryRepository,
             offlineDownloadManager = app.offlineDownloadManager,
             firestoreLikedTracksRepository = app.firestoreLikedTracksRepository,
-            firestoreUserDataRepository = app.firestoreUserDataRepository
+            firestoreUserDataRepository = app.firestoreUserDataRepository,
+            listenTogetherRepository = app.listenTogetherRepository
         )
     }
 
@@ -76,6 +77,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        musicViewModel.onAppEnteredForeground()
+    }
+
     override fun onResume() {
         super.onResume()
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
@@ -98,6 +104,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         musicViewModel.persistPlaybackSession(commitImmediately = false)
+        musicViewModel.onAppEnteredBackground()
         super.onStop()
     }
 

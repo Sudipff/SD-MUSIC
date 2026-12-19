@@ -103,7 +103,7 @@ fun HomeDiscoverScreen(
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
     onOpenAccount: () -> Unit,
-    onCreatePlaylist: () -> Unit,
+    onOpenListenTogether: () -> Unit,
     onOpenSettings: () -> Unit,
     onRetrySpotlightMetadata: () -> Unit,
     onUpdateHomeScroll: (Int, Int) -> Unit = { _, _ -> }
@@ -798,7 +798,7 @@ fun HomeDiscoverScreen(
                     onSelectMood(moodId)
                 },
                 onOpenAccount = onOpenAccount,
-                onCreatePlaylist = onCreatePlaylist,
+                onOpenListenTogether = onOpenListenTogether,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -821,7 +821,7 @@ private fun HomeFloatingLiquidHeader(
     onSelectAll: () -> Unit,
     onSelectMood: (String) -> Unit,
     onOpenAccount: () -> Unit,
-    onCreatePlaylist: () -> Unit,
+    onOpenListenTogether: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -997,12 +997,12 @@ private fun HomeFloatingLiquidHeader(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = onCreatePlaylist,
+                                onClick = onOpenListenTogether,
                                 modifier = Modifier.testTag("home_header_add_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Create playlist",
+                                    contentDescription = "Listen Together",
                                     tint = if (isDark) Color.White else Color(0xFF0F172A),
                                     modifier = Modifier.size(23.dp)
                                 )

@@ -227,7 +227,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             }
         }
     }
-    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying
+    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying &&
+        currentScreen !is MusicScreen.ListenTogether
     val showMiniPlayer = hasActiveTrack && showBottomChrome
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
@@ -370,6 +371,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                     is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
                     is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                     is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                    is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                 }
             }
 
@@ -447,8 +449,6 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
             viewModel.handleItemClick(item, queue)
         }
     }
-    val onCreatePlaylist = remember(viewModel) { { viewModel.setCreatePlaylistDialogOpen(true) } }
-
     HomeDiscoverScreen(
         uiState = uiState,
         libraryState = libraryState,
@@ -470,7 +470,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onOpenArtist = viewModel::openArtist,
         onOpenAlbum = viewModel::openAlbum,
         onOpenAccount = viewModel::openLogin,
-        onCreatePlaylist = onCreatePlaylist,
+        onOpenListenTogether = viewModel::openListenTogether,
         onOpenSettings = viewModel::openSettings,
         onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata,
         onUpdateHomeScroll = viewModel::updateHomeScroll
@@ -924,6 +924,60 @@ private fun LoginScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel)
 }
 
 @Composable
+private fun ListenTogetherScreenRoute(viewModel: MusicViewModel) {
+    val context = LocalContext.current
+    val listenState by viewModel.listenTogetherState.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val progressState by viewModel.progressState.collectAsStateWithLifecycle()
+
+    val onBack: () -> Unit = remember(viewModel) {
+        {
+            if (!viewModel.navigateBack()) {
+                viewModel.openHomeTab()
+            }
+        }
+    }
+    val onBrowseMusic: () -> Unit = remember(viewModel) {
+        {
+            viewModel.openHomeTab()
+        }
+    }
+
+    ListenTogetherScreen(
+        uiState = listenState,
+        authState = authState,
+        playerState = playerState,
+        progressState = progressState,
+        hasMiniPlayer = false,
+        onBack = onBack,
+        onConnect = {
+            if (authState.user != null && authState.user!!.id.isNotBlank()) {
+                viewModel.openLogin()
+            } else {
+                viewModel.connectListenTogetherAccount(context)
+            }
+        },
+        onDisplayNameChange = viewModel::updateListenTogetherDisplayName,
+        onJoinCodeChange = viewModel::updateListenTogetherJoinCode,
+        onCreateRoom = { viewModel.createListenTogetherRoom(context) },
+        onJoinRoom = { viewModel.joinListenTogetherRoom(context) },
+        onLeaveRoom = { viewModel.leaveListenTogetherRoom() },
+        onOpenQrScanner = { viewModel.setQrScannerOpen(true) },
+        onDismissQrScanner = { viewModel.setQrScannerOpen(false) },
+        onQrCodeScanned = viewModel::onQrCodeScanned,
+        onTogglePlayPause = viewModel.playerController::togglePlayPause,
+        onNextTrack = { viewModel.playerController.playNextTrack() },
+        onPreviousTrack = viewModel.playerController::playPreviousTrack,
+        onSeekToSeconds = viewModel.playerController::seekTo,
+        onResyncGuest = viewModel::resyncListenTogetherGuest,
+        onOpenNowPlaying = viewModel::openNowPlaying,
+        onBrowseMusic = onBrowseMusic,
+        onCopyCodeNotice = viewModel::showNotice
+    )
+}
+
+@Composable
 private fun BottomOverlayHost(
     viewModel: MusicViewModel,
     currentScreen: MusicScreen,
@@ -1144,6 +1198,9 @@ private fun MiniPlayerOverlaySlot(
     val track = playerState.activeTrack
     val onNext = remember(viewModel) { { viewModel.playerController.playNextTrack() } }
     val onPrevious = remember(viewModel) { { viewModel.playerController.playPreviousTrack() } }
+    val onDismiss = remember(viewModel) {
+        { viewModel.playerController.stopAndDismissPlayer(clearPersistedSession = true) }
+    }
     val onToggleLike = remember(viewModel, track) {
         { if (track != null) viewModel.toggleLikeTrack(track) }
     }
@@ -1163,6 +1220,7 @@ private fun MiniPlayerOverlaySlot(
             onTogglePlayPause = viewModel.playerController::togglePlayPause,
             onNext = onNext,
             onPrevious = onPrevious,
+            onDismiss = onDismiss,
             backdropBlurState = appBackdropBlurState,
             modifier = Modifier
                 .widthIn(max = 720.dp)

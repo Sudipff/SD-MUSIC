@@ -480,6 +480,113 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ListenTogetherRoom": {
+      "title": "ListenTogetherRoom",
+      "description": "Real-time shared playback room where the host controls playback state synced to listeners.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "8-character uppercase alphanumeric room code matching document ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room creator / admin."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the host visible to listeners."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"],
+          "description": "Current room lifecycle state."
+        },
+        "playing": {
+          "type": "boolean",
+          "description": "Whether host playback is currently active."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Host playback position in milliseconds at syncEpochMs."
+        },
+        "syncEpochMs": {
+          "type": "integer",
+          "description": "UTC epoch milliseconds when playback snapshot was published."
+        },
+        "playbackSpeed": {
+          "type": "number",
+          "description": "Host playback speed multiplier (0.25 to 3.0)."
+        },
+        "syncSeq": {
+          "type": "integer",
+          "description": "Monotonically increasing sync sequence number incremented on host playback actions."
+        },
+        "lastAction": {
+          "type": "string",
+          "enum": ["create", "play", "pause", "seek", "track", "next", "previous", "heartbeat", "close"],
+          "description": "Last host playback action that triggered the update."
+        },
+        "trackVideoId": {
+          "type": "string",
+          "description": "Optional active track video ID."
+        },
+        "trackTitle": {
+          "type": "string",
+          "description": "Optional active track title."
+        },
+        "trackArtist": {
+          "type": "string",
+          "description": "Optional active track artist."
+        },
+        "trackThumbnail": {
+          "type": "string",
+          "description": "Optional active track artwork URL."
+        },
+        "trackDuration": {
+          "type": "string",
+          "description": "Optional formatted duration string."
+        },
+        "trackDurationSeconds": {
+          "type": "integer",
+          "description": "Optional duration in seconds."
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Bounded list (max 16) of authenticated participant UIDs currently in the room."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Bounded list (max 16) of participant summary objects {uid, displayName, role, joinedAtMs}."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "hostName",
+        "status",
+        "playing",
+        "positionMs",
+        "syncEpochMs",
+        "playbackSpeed",
+        "syncSeq",
+        "lastAction",
+        "participantUids",
+        "participants",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -530,6 +637,12 @@
         "$ref": "#/entities/TrackAudioStatus"
       },
       "description": "Per-user track audio URL status entries (marked unplayable on failure) keyed by videoId."
+    },
+    "/listen_together_rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/ListenTogetherRoom"
+      },
+      "description": "Shared real-time Listen Together rooms keyed by 8-character uppercase room code."
     }
   }
 }

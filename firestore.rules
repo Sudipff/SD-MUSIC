@@ -119,6 +119,37 @@ service cloud.firestore {
              (!('artist' in data) || (data.artist is string && data.artist.size() <= 300));
     }
 
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidListenTogetherRoom(data) {
+      return isValidRoomCode(data.roomCode) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+             data.status in ['active', 'closed'] &&
+             data.playing is bool &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+             data.syncEpochMs is int && data.syncEpochMs >= 0 &&
+             (data.playbackSpeed is float || data.playbackSpeed is int) &&
+             data.playbackSpeed >= 0.25 && data.playbackSpeed <= 3.0 &&
+             data.syncSeq is int && data.syncSeq >= 0 &&
+             data.lastAction in ['create', 'play', 'pause', 'seek', 'track', 'next', 'previous', 'heartbeat', 'close'] &&
+             (!('trackVideoId' in data) || (data.trackVideoId is string && isValidId(data.trackVideoId))) &&
+             (!('trackTitle' in data) || (data.trackTitle is string && data.trackTitle.size() >= 1 && data.trackTitle.size() <= 300)) &&
+             (!('trackArtist' in data) || (data.trackArtist is string && data.trackArtist.size() >= 1 && data.trackArtist.size() <= 300)) &&
+             (!('trackThumbnail' in data) || (data.trackThumbnail is string && data.trackThumbnail.size() <= 1000)) &&
+             (!('trackDuration' in data) || (data.trackDuration is string && data.trackDuration.size() <= 32)) &&
+             (!('trackDurationSeconds' in data) || (data.trackDurationSeconds is int && data.trackDurationSeconds >= 0 && data.trackDurationSeconds <= 86400)) &&
+             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 16 &&
+             data.participantUids[0] is string &&
+             data.hostUid in data.participantUids &&
+             data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 16 &&
+             data.participants[0] is map &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId}/liked_tracks/{videoId} {
       allow get: if isOwner(userId) && isValidId(videoId);
       allow list: if isOwner(userId);
@@ -381,6 +412,62 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+
+    match /listen_together_rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if isSignedIn() && (
+                       resource.data.hostUid == request.auth.uid ||
+                       request.auth.uid in resource.data.participantUids
+                     );
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       incoming().roomCode == roomCode &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().participantUids.size() == 1 &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUid', 'hostName', 'status', 'playing',
+                         'positionMs', 'syncEpochMs', 'playbackSpeed', 'syncSeq', 'lastAction',
+                         'participantUids', 'participants', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUid', 'hostName', 'status', 'playing',
+                         'positionMs', 'syncEpochMs', 'playbackSpeed', 'syncSeq', 'lastAction',
+                         'trackVideoId', 'trackTitle', 'trackArtist', 'trackThumbnail',
+                         'trackDuration', 'trackDurationSeconds',
+                         'participantUids', 'participants', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidListenTogetherRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidListenTogetherRoom(incoming()) &&
+                       existing().status == 'active' &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (existing().hostUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'hostName', 'status', 'playing', 'positionMs', 'syncEpochMs',
+                            'playbackSpeed', 'syncSeq', 'lastAction',
+                            'trackVideoId', 'trackTitle', 'trackArtist', 'trackThumbnail',
+                            'trackDuration', 'trackDurationSeconds',
+                            'participantUids', 'participants', 'updatedAt'
+                          ])) ||
+                         (existing().hostUid != request.auth.uid &&
+                          incoming().status == existing().status &&
+                          (request.auth.uid in incoming().participantUids ||
+                           request.auth.uid in existing().participantUids) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'participantUids', 'participants', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       existing().hostUid == request.auth.uid;
     }
   }
 }

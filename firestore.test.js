@@ -423,3 +423,122 @@ test("Track audio status: unauthenticated denial, valid unplayable/playable writ
 
   await assertSucceeds(statusRef.doc("badVid01").delete());
 });
+
+test("Listen Together rooms: host create/sync, guest join/leave, hijack rejection, close lock, and scoped list", async () => {
+  const created = new Date(Date.now() - 5000);
+  const roomCode = "AB3K9M2P";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const aliceRooms = aliceDb.collection("listen_together_rooms");
+  const bobRooms = bobDb.collection("listen_together_rooms");
+
+  // Unauthenticated reads/writes rejected
+  await assertFails(unauthDb.collection("listen_together_rooms").doc(roomCode).get());
+  await assertFails(unauthDb.collection("listen_together_rooms").where("hostUid", "==", ALICE_UID).get());
+
+  // Unfiltered list query rejected
+  await assertFails(aliceRooms.get());
+
+  // Host creates active room
+  await assertSucceeds(
+    aliceRooms.doc(roomCode).set({
+      roomCode,
+      hostUid: ALICE_UID,
+      hostName: "Sudip",
+      status: "active",
+      playing: true,
+      positionMs: 12000,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      trackVideoId: "dQw4w9WgXcQ",
+      trackTitle: "Track One",
+      trackArtist: "Artist One",
+      trackThumbnail: "https://example.com/thumb.jpg",
+      trackDuration: "3:32",
+      trackDurationSeconds: 212,
+      participantUids: [ALICE_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Scoped host query succeeds
+  await assertSucceeds(aliceRooms.where("hostUid", "==", ALICE_UID).get());
+
+  // Bob can read room by code
+  await assertSucceeds(bobRooms.doc(roomCode).get());
+
+  // Bob joins as participant (only participantUids, participants, updatedAt change)
+  await assertSucceeds(
+    bobRooms.doc(roomCode).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+        { uid: BOB_UID, displayName: "Riya", role: "guest", joinedAtMs: 1700000005000 },
+      ],
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Guest CANNOT hijack host playback fields (playing, positionMs, syncSeq, status, etc.)
+  await assertFails(
+    bobRooms.doc(roomCode).update({
+      playing: false,
+      lastAction: "pause",
+      syncSeq: 2,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertFails(bobRooms.doc(roomCode).delete());
+
+  // Host pushes track/seek/play update
+  await assertSucceeds(
+    aliceRooms.doc(roomCode).update({
+      playing: false,
+      positionMs: 45000,
+      syncEpochMs: 1700000020000,
+      syncSeq: 2,
+      lastAction: "pause",
+      updatedAt: new Date(Date.now() - 1200),
+    })
+  );
+
+  // Guest leaves room cleanly
+  await assertSucceeds(
+    bobRooms.doc(roomCode).update({
+      participantUids: [ALICE_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+      ],
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Host closes room -> terminal lock prevents further edits
+  await assertSucceeds(
+    aliceRooms.doc(roomCode).update({
+      status: "closed",
+      playing: false,
+      lastAction: "close",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceRooms.doc(roomCode).update({
+      status: "active",
+      playing: true,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Host can delete room
+  await assertSucceeds(aliceRooms.doc(roomCode).delete());
+});
+

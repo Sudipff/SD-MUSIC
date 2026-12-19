@@ -26,6 +26,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -56,7 +57,10 @@ interface PlaybackActionDelegate {
     fun hasActiveQueue(): Boolean
     fun isTransitioningTrack(): Boolean
     fun isSeekRecovering(): Boolean = false
+    fun shouldMaskSeekBufferingAsPlaying(): Boolean = false
     fun onExternalSeekRequested(positionMs: Long) {}
+    fun onExternalPlayFromSession() {}
+    fun onExternalPauseFromSession() {}
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
@@ -261,18 +265,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .build()
 
         val loadControl = createFastStartLoadControl()
-        val loadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(2) {
-            override fun getRetryDelayMsFor(
-                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-            ): Long {
-                val defaultDelay = super.getRetryDelayMsFor(loadErrorInfo)
-                return if (defaultDelay == C.TIME_UNSET) {
-                    C.TIME_UNSET
-                } else {
-                    defaultDelay.coerceAtMost(1_500L)
-                }
-            }
-        }
+        val loadErrorHandlingPolicy = createPlaybackLoadErrorHandlingPolicy()
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(
@@ -454,29 +447,30 @@ open class SdMusicPlaybackService : MediaSessionService() {
             return
         }
         val player = session.player
+        val rawPlayer = (player as? SdMusicForwardingPlayer)?.rawPlayer ?: player
         val delegate = playbackDelegate()
         val isTransitioning = delegate?.isTransitioningTrack() == true
         val isSeekRecovering = delegate?.isSeekRecovering() == true
-        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && rawPlayer.mediaItemCount > 0
         val keepForeground = startInForegroundRequired ||
             isTransitioning ||
             isSeekRecovering ||
             hasLoadedActiveTrack ||
-            (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
-        if (keepForeground && (player.playWhenReady || isTransitioning || isSeekRecovering)) {
+            (rawPlayer.playWhenReady && rawPlayer.mediaItemCount > 0 && rawPlayer.playbackState != Player.STATE_ENDED)
+        if (keepForeground && (rawPlayer.playWhenReady || isTransitioning || isSeekRecovering)) {
             acquireBackgroundLocksSafe()
             scheduleKeepAliveTick()
-        } else if (!player.isPlaying && !isTransitioning && !isSeekRecovering) {
+        } else if (!rawPlayer.isPlaying && !isTransitioning && !isSeekRecovering) {
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
         }
         // Keep the existing active foreground notification steady during brief lock-screen seek
-        // buffering so Media3/SystemUI does not rebuild and flicker the card away for 1-2 seconds.
+        // buffering so Media3/SystemUI does not rebuild and flicker the card away.
         if (isSeekRecovering &&
             !isTransitioning &&
             !pendingForegroundRecovery &&
-            player.playWhenReady &&
-            player.playbackState == Player.STATE_BUFFERING &&
+            rawPlayer.playWhenReady &&
+            rawPlayer.playbackState == Player.STATE_BUFFERING &&
             hasActivePlaybackNotification(applicationContext)
         ) {
             seekNotificationDeferredCount += 1
@@ -641,6 +635,18 @@ open class SdMusicPlaybackService : MediaSessionService() {
         private val onPlaybackPaused: () -> Unit = {}
     ) : ForwardingPlayer(player) {
 
+        internal val rawPlayer: Player = player
+
+        private fun isSmoothSeekMaskActive(): Boolean {
+            val delegate = delegateProvider() ?: return false
+            return delegate.shouldMaskSeekBufferingAsPlaying() &&
+                super.getMediaItemCount() > 0 &&
+                super.getPlayWhenReady() &&
+                super.getPlayerError() == null &&
+                super.getPlaybackState() != STATE_ENDED &&
+                super.getPlaybackState() != STATE_IDLE
+        }
+
         override fun getAvailableCommands(): Player.Commands {
             return super.getAvailableCommands().buildUpon().apply {
                 add(COMMAND_PLAY_PAUSE)
@@ -717,14 +723,28 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun getPlaybackState(): Int {
-            if (delegateProvider()?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
+            val delegate = delegateProvider()
+            if (delegate?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
                 return STATE_BUFFERING
+            }
+            if (isSmoothSeekMaskActive() && super.getPlaybackState() == STATE_BUFFERING) {
+                return STATE_READY
             }
             return super.getPlaybackState()
         }
 
+        override fun isPlaying(): Boolean {
+            if (isSmoothSeekMaskActive()) {
+                return true
+            }
+            return super.isPlaying()
+        }
+
         override fun getPlayWhenReady(): Boolean {
-            if (delegateProvider()?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
+            val delegate = delegateProvider()
+            if ((delegate?.isTransitioningTrack() == true || isSmoothSeekMaskActive()) &&
+                super.getMediaItemCount() > 0
+            ) {
                 return true
             }
             return super.getPlayWhenReady()
@@ -733,11 +753,14 @@ open class SdMusicPlaybackService : MediaSessionService() {
         override fun play() {
             onPlaybackResumed()
             val delegate = delegateProvider()
+            delegate?.onExternalPlayFromSession()
+            val realState = rawPlayer.playbackState
+            val realError = rawPlayer.playerError
             if (delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
                 delegate.resumeOrRetryFromSession()
-            } else if ((playbackState == STATE_IDLE || playerError != null) && delegate?.hasActiveTrack() == true) {
+            } else if ((realState == STATE_IDLE || realError != null) && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
-            } else if (playbackState == STATE_ENDED) {
+            } else if (realState == STATE_ENDED) {
                 seekTo(0L)
                 super.play()
             } else {
@@ -746,6 +769,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun pause() {
+            delegateProvider()?.onExternalPauseFromSession()
             onPlaybackPaused()
             playWhenReady = false
             super.pause()
@@ -772,6 +796,32 @@ open class SdMusicPlaybackService : MediaSessionService() {
         internal const val MAX_BUFFER_MS = 50_000
         internal const val BUFFER_FOR_PLAYBACK_MS = 500
         internal const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_000
+        internal const val MAX_LOAD_ERROR_RETRIES = 5
+        internal const val MAX_LOAD_ERROR_RETRY_DELAY_MS = 2_000L
+
+        @OptIn(UnstableApi::class)
+        internal fun unwrapPlayer(player: Player?): Player? {
+            return (player as? SdMusicForwardingPlayer)?.rawPlayer ?: player
+        }
+
+        @OptIn(UnstableApi::class)
+        internal fun createPlaybackLoadErrorHandlingPolicy(): DefaultLoadErrorHandlingPolicy =
+            object : DefaultLoadErrorHandlingPolicy(MAX_LOAD_ERROR_RETRIES) {
+                override fun getRetryDelayMsFor(
+                    loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+                ): Long {
+                    val invalidCode = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
+                    if (invalidCode != null && (invalidCode.responseCode == 403 || invalidCode.responseCode == 404 || invalidCode.responseCode == 410)) {
+                        return C.TIME_UNSET
+                    }
+                    val defaultDelay = super.getRetryDelayMsFor(loadErrorInfo)
+                    return if (defaultDelay == C.TIME_UNSET) {
+                        C.TIME_UNSET
+                    } else {
+                        defaultDelay.coerceAtMost(MAX_LOAD_ERROR_RETRY_DELAY_MS)
+                    }
+                }
+            }
 
         @OptIn(UnstableApi::class)
         internal fun createFastStartLoadControl(): DefaultLoadControl =

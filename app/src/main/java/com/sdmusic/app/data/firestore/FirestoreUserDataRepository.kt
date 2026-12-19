@@ -10,6 +10,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.snapshots
 import com.sdmusic.app.R
+import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
@@ -445,7 +446,7 @@ class FirestoreUserDataRepository(
                         .toObjects(HistoryTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .mapNotNull { it.toHistoryEntry() }
                         .sortedByDescending { it.playedAtMs }
-                        .take(120)
+                        .take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
                 }
                 .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
         )
@@ -479,12 +480,36 @@ class FirestoreUserDataRepository(
                     throw e
                 }
             }
+            pruneOverflowHistoryEntries(uid)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, opType, docPath)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun pruneOverflowHistoryEntries(uid: String) {
+        try {
+            val snap = historyCollection(uid).get().await()
+            if (snap.documents.size <= UserLibraryRepository.MAX_HISTORY_ENTRIES) return
+            val overflowDocs = snap.documents
+                .sortedByDescending { doc ->
+                    (doc.getLong("playedAtMs") ?: 0L).takeIf { it > 0L }
+                        ?: (doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L)
+                }
+                .drop(UserLibraryRepository.MAX_HISTORY_ENTRIES)
+            if (overflowDocs.isEmpty()) return
+            overflowDocs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$uid/listening_history")
         }
     }
 
@@ -694,7 +719,7 @@ class FirestoreUserDataRepository(
                     .toObjects(HistoryTrackDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .mapNotNull { it.toHistoryEntry() }
                     .sortedByDescending { it.playedAtMs }
-                    .take(120)
+                    .take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
 
                 val deletedLyrics = deletedDef.await()
                     .toObjects(DeletedLyricsDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)

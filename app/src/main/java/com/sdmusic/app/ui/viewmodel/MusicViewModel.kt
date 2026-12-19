@@ -11,12 +11,17 @@ import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.auth.AuthUser
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.cache.StorageCacheSnapshot
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
+import com.sdmusic.app.data.firestore.ListenTogetherParticipant
+import com.sdmusic.app.data.firestore.ListenTogetherRepository
+import com.sdmusic.app.data.firestore.ListenTogetherRole
+import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
@@ -32,6 +37,7 @@ import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.data.update.AppVersionManifest
+import com.sdmusic.app.player.HostPlaybackSyncEvent
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
@@ -44,10 +50,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.math.max
 import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
@@ -62,6 +72,33 @@ sealed interface MusicScreen {
     data class Playlist(val playlistId: String, val titleHint: String? = null) : MusicScreen
     data object Settings : MusicScreen
     data object Login : MusicScreen
+    data object ListenTogether : MusicScreen
+}
+
+@Immutable
+data class ListenTogetherUiState(
+    val displayName: String = "",
+    val joinCodeInput: String = "",
+    val roomCode: String? = null,
+    val role: ListenTogetherRole = ListenTogetherRole.NONE,
+    val roomDoc: ListenTogetherRoomDoc? = null,
+    val isConnectingAuth: Boolean = false,
+    val isBusy: Boolean = false,
+    val isQrScannerOpen: Boolean = false,
+    val errorMessage: String? = null,
+    val statusNote: String? = null
+) {
+    val isInRoom: Boolean
+        get() = !roomCode.isNullOrBlank() && roomDoc != null && roomDoc.status == "active"
+
+    val isHost: Boolean
+        get() = role == ListenTogetherRole.ADMIN && isInRoom
+
+    val isGuest: Boolean
+        get() = role == ListenTogetherRole.GUEST && isInRoom
+
+    val participants: List<ListenTogetherParticipant>
+        get() = roomDoc?.parsedParticipants().orEmpty()
 }
 
 @Immutable
@@ -144,7 +181,8 @@ class MusicViewModel(
     private val userLibraryRepository: UserLibraryRepository,
     private val offlineDownloadManager: OfflineDownloadManager,
     private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
-    private val firestoreUserDataRepository: FirestoreUserDataRepository
+    private val firestoreUserDataRepository: FirestoreUserDataRepository,
+    private val listenTogetherRepository: ListenTogetherRepository
 ) : ViewModel() {
 
     fun updateHomeScroll(index: Int, offset: Int) {
@@ -219,6 +257,9 @@ class MusicViewModel(
     private val _uiState = MutableStateFlow(MusicBrowserUiState())
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
+    private val _listenTogetherState = MutableStateFlow(ListenTogetherUiState())
+    val listenTogetherState: StateFlow<ListenTogetherUiState> = _listenTogetherState.asStateFlow()
+
     private val seenRecVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val seenSpotlightVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val failedVideoIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -247,6 +288,16 @@ class MusicViewModel(
     private var activeCloudSyncUid: String? = null
     private var authStateUnsubscribe: (() -> Unit)? = null
     private val initialLibraryLoadJob: Job
+    private var listenTogetherObserverJob: Job? = null
+    private var hostHeartbeatJob: Job? = null
+    private var backgroundDisconnectJob: Job? = null
+    private val listenTogetherWriteMutex = Mutex()
+    private var hostSyncSeq: Long = 1L
+    private var lastPublishedHostKey: String? = null
+    private var lastPublishedHostElapsedMs: Long = 0L
+    private var lastAppliedGuestSyncSeq: Long = -1L
+    private var lastAppliedGuestTrackId: String? = null
+    private var lastAppliedGuestPlaying: Boolean? = null
 
     init {
         playerController.onTrackStarted = { startedTrack ->
@@ -269,6 +320,9 @@ class MusicViewModel(
         }
         playerController.isLyricsDeleted = { videoId ->
             videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
+        }
+        playerController.onTaskRemovedListener = {
+            leaveListenTogetherRoomOnTeardown()
         }
         playerController.markLifecycleCallbackOwner(this)
 
@@ -296,8 +350,15 @@ class MusicViewModel(
             _authState.update { it.copy(user = fbUser, isRestoring = false) }
             if (fbUser != null && fbUser.id.isNotBlank()) {
                 startObservingCloudAccount(fbUser.id)
+                val fallbackName = fbUser.displayName.trim()
+                if (fallbackName.isNotBlank() && _listenTogetherState.value.displayName.isBlank()) {
+                    _listenTogetherState.update { it.copy(displayName = fallbackName) }
+                }
             } else {
                 stopObservingCloudAccount()
+                if (_listenTogetherState.value.isInRoom) {
+                    resetListenTogetherLocalState(statusNote = "Disconnected because you signed out.")
+                }
             }
         }
 
@@ -553,7 +614,7 @@ class MusicViewModel(
         guestData.likedTracks.forEach { firestoreLikedTracksRepository.saveLikedTrack(uid, it) }
         guestData.dislikedTracks.forEach { firestoreUserDataRepository.saveDislikedTrack(uid, it) }
         guestData.playlists.forEach { firestoreUserDataRepository.savePlaylistFull(uid, it) }
-        guestData.history.take(60).forEach { firestoreUserDataRepository.saveHistoryEntry(uid, it) }
+        guestData.history.take(UserLibraryRepository.MAX_HISTORY_ENTRIES).forEach { firestoreUserDataRepository.saveHistoryEntry(uid, it) }
         guestData.deletedLyricsVideoIds.forEach { firestoreUserDataRepository.markLyricsDeleted(uid, it) }
     }
 
@@ -702,9 +763,13 @@ class MusicViewModel(
     }
 
     override fun onCleared() {
+        leaveListenTogetherRoomOnTeardown()
         playerController.persistPlaybackSession(commitImmediately = true)
         playerController.clearLifecycleCallbacksIfOwner(this)
         cancelBackgroundTrackVerification()
+        listenTogetherObserverJob?.cancel()
+        hostHeartbeatJob?.cancel()
+        backgroundDisconnectJob?.cancel()
         super.onCleared()
         authStateUnsubscribe?.invoke()
         authStateUnsubscribe = null
@@ -721,6 +786,524 @@ class MusicViewModel(
 
     fun openSettings() {
         pushScreen(MusicScreen.Settings)
+    }
+
+    fun openListenTogether() {
+        _listenTogetherState.update { it.copy(errorMessage = null) }
+        pushScreen(MusicScreen.ListenTogether)
+    }
+
+    // -------------------------------------------------------------------------
+    // Listen Together (Firebase Firestore Real-Time Room Sync)
+    // -------------------------------------------------------------------------
+    fun updateListenTogetherDisplayName(raw: String) {
+        val cleaned = raw.replace("\n", "").take(40)
+        _listenTogetherState.update { it.copy(displayName = cleaned, errorMessage = null) }
+    }
+
+    fun updateListenTogetherJoinCode(raw: String) {
+        val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(raw)
+        _listenTogetherState.update { it.copy(joinCodeInput = cleanCode, errorMessage = null) }
+    }
+
+    fun clearListenTogetherMessages() {
+        _listenTogetherState.update { it.copy(errorMessage = null, statusNote = null) }
+    }
+
+    fun setQrScannerOpen(open: Boolean) {
+        _listenTogetherState.update { it.copy(isQrScannerOpen = open, errorMessage = null) }
+    }
+
+    fun onQrCodeScanned(rawPayload: String) {
+        val extracted = ListenTogetherRoomDoc.extractRoomCodeFromQr(rawPayload)
+        if (extracted != null) {
+            _listenTogetherState.update {
+                it.copy(
+                    joinCodeInput = extracted,
+                    isQrScannerOpen = false,
+                    errorMessage = null,
+                    statusNote = "Room code $extracted scanned."
+                )
+            }
+            showNotice("Scanned room code $extracted")
+        } else {
+            _listenTogetherState.update {
+                it.copy(
+                    isQrScannerOpen = false,
+                    errorMessage = "Could not find a valid 8-character Listen Together room code in that QR image."
+                )
+            }
+        }
+    }
+
+    fun connectListenTogetherAccount(activityContext: Context) {
+        if (_listenTogetherState.value.isConnectingAuth) return
+        if (!networkMonitor.checkCurrentConnectivity()) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "You're offline. Connect to the internet to use Listen Together.")
+            }
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            val signedInUser = ensureSignedInForListenTogether(activityContext)
+            if (signedInUser != null) {
+                showNotice("Connected as ${signedInUser.displayName}")
+            }
+        }
+    }
+
+    fun createListenTogetherRoom(activityContext: Context) {
+        val stateNow = _listenTogetherState.value
+        if (stateNow.isBusy || stateNow.isConnectingAuth) return
+        val cleanName = ListenTogetherRoomDoc.normalizeDisplayName(stateNow.displayName)
+        if (cleanName.isBlank()) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "Please enter a display name before creating a room.")
+            }
+            return
+        }
+        if (!networkMonitor.checkCurrentConnectivity()) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "No internet connection. Reconnect and try again.")
+            }
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            val user = ensureSignedInForListenTogether(activityContext) ?: return@launch
+            val existingCode = _listenTogetherState.value.roomCode
+            if (!existingCode.isNullOrBlank()) {
+                listenTogetherRepository.leaveRoom(existingCode)
+                resetListenTogetherLocalState()
+            }
+
+            _listenTogetherState.update { it.copy(isBusy = true, errorMessage = null, statusNote = null) }
+            val currentTrack = playerController.state.value.activeTrack
+            val isPlayingNow = playerController.isPlayingOrStartingPlayback()
+            val posMs = playerController.currentPlaybackPositionMs()
+            val speed = playerController.state.value.playbackSpeed
+
+            val result = listenTogetherRepository.createRoom(
+                displayName = cleanName,
+                initialTrack = currentTrack,
+                playing = isPlayingNow,
+                positionMs = posMs,
+                playbackSpeed = speed
+            )
+            result.onSuccess { room ->
+                val resolvedCode = room.resolvedRoomCode()
+                hostSyncSeq = room.syncSeq.coerceAtLeast(1L)
+                lastPublishedHostKey = null
+                playerController.isListenTogetherGuest = false
+                attachHostPlaybackSyncCallback()
+                _listenTogetherState.update {
+                    it.copy(
+                        displayName = cleanName,
+                        roomCode = resolvedCode,
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = room,
+                        isBusy = false,
+                        errorMessage = null,
+                        statusNote = "Room $resolvedCode created (${user.displayName})."
+                    )
+                }
+                startObservingListenTogetherRoom(resolvedCode, ListenTogetherRole.ADMIN)
+                startHostHeartbeatLoop(resolvedCode)
+                showNotice("Room $resolvedCode created!")
+            }.onFailure { err ->
+                val msg = ErrorMapper.toUserMessage(
+                    throwable = err,
+                    fallbackMessage = "Could not create room. Please try again.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _listenTogetherState.update { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun joinListenTogetherRoom(activityContext: Context) {
+        val stateNow = _listenTogetherState.value
+        if (stateNow.isBusy || stateNow.isConnectingAuth) return
+        val cleanName = ListenTogetherRoomDoc.normalizeDisplayName(stateNow.displayName)
+        if (cleanName.isBlank()) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "Please enter your display name before joining.")
+            }
+            return
+        }
+        val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(stateNow.joinCodeInput)
+        if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "Enter a valid 8-character room code or scan a QR code.")
+            }
+            return
+        }
+        if (!networkMonitor.checkCurrentConnectivity()) {
+            _listenTogetherState.update {
+                it.copy(errorMessage = "No internet connection. Reconnect and try again.")
+            }
+            return
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            val user = ensureSignedInForListenTogether(activityContext) ?: return@launch
+            val existingCode = _listenTogetherState.value.roomCode
+            if (!existingCode.isNullOrBlank() && existingCode != cleanCode) {
+                listenTogetherRepository.leaveRoom(existingCode)
+                resetListenTogetherLocalState()
+            }
+
+            _listenTogetherState.update { it.copy(isBusy = true, errorMessage = null, statusNote = null) }
+            val result = listenTogetherRepository.joinRoom(cleanCode, cleanName)
+            result.onSuccess { room ->
+                val resolvedRole = if (room.hostUid == user.id) {
+                    ListenTogetherRole.ADMIN
+                } else {
+                    ListenTogetherRole.GUEST
+                }
+                lastAppliedGuestSyncSeq = -1L
+                lastAppliedGuestTrackId = null
+                lastAppliedGuestPlaying = null
+
+                if (resolvedRole == ListenTogetherRole.ADMIN) {
+                    hostSyncSeq = room.syncSeq.coerceAtLeast(1L)
+                    lastPublishedHostKey = null
+                    playerController.isListenTogetherGuest = false
+                    attachHostPlaybackSyncCallback()
+                    startHostHeartbeatLoop(cleanCode)
+                } else {
+                    playerController.onHostPlaybackEvent = null
+                    playerController.isListenTogetherGuest = true
+                }
+
+                _listenTogetherState.update {
+                    it.copy(
+                        displayName = cleanName,
+                        joinCodeInput = cleanCode,
+                        roomCode = cleanCode,
+                        role = resolvedRole,
+                        roomDoc = room,
+                        isBusy = false,
+                        errorMessage = null,
+                        statusNote = if (resolvedRole == ListenTogetherRole.ADMIN) {
+                            "Rejoined room $cleanCode as Host."
+                        } else {
+                            "Joined ${room.hostName}'s room ($cleanCode)."
+                        }
+                    )
+                }
+                if (resolvedRole == ListenTogetherRole.GUEST) {
+                    applyGuestPlaybackSync(room)
+                }
+                startObservingListenTogetherRoom(cleanCode, resolvedRole)
+                showNotice("Connected to room $cleanCode")
+            }.onFailure { err ->
+                val msg = ErrorMapper.toUserMessage(
+                    throwable = err,
+                    fallbackMessage = "Could not join room $cleanCode.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                _listenTogetherState.update { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun leaveListenTogetherRoom(showToast: Boolean = true) {
+        val code = _listenTogetherState.value.roomCode ?: return
+        val wasHost = _listenTogetherState.value.isHost
+        resetListenTogetherLocalState(
+            statusNote = if (wasHost) "Room ended." else "Left the room."
+        )
+        viewModelScope.launch(NonCancellable) {
+            listenTogetherRepository.leaveRoom(code)
+        }
+        if (showToast) {
+            showNotice(if (wasHost) "Listen Together room closed." else "Left Listen Together room.")
+        }
+    }
+
+    fun resyncListenTogetherGuest() {
+        val st = _listenTogetherState.value
+        val doc = st.roomDoc ?: return
+        if (!st.isGuest) return
+        lastAppliedGuestSyncSeq = -1L
+        applyGuestPlaybackSync(doc)
+        showNotice("Resynced with ${doc.hostName}")
+    }
+
+    fun onAppEnteredBackground() {
+        backgroundDisconnectJob?.cancel()
+        if (!_listenTogetherState.value.isInRoom) return
+        backgroundDisconnectJob = viewModelScope.launch {
+            // Allow continuous screen-off listening while music is actively playing,
+            // but automatically disconnect if left away while paused or away past 10 minutes.
+            delay(LISTEN_TOGETHER_PAUSED_BACKGROUND_TIMEOUT_MS)
+            var extraWaited = 0L
+            while (_listenTogetherState.value.isInRoom) {
+                val activelyPlaying = playerController.isPlayingOrStartingPlayback()
+                if (!activelyPlaying || extraWaited >= LISTEN_TOGETHER_MAX_BACKGROUND_TIMEOUT_MS) {
+                    leaveListenTogetherRoom(showToast = false)
+                    _listenTogetherState.update {
+                        it.copy(statusNote = "Disconnected after being away from the app.")
+                    }
+                    break
+                }
+                delay(30_000L)
+                extraWaited += 30_000L
+            }
+        }
+    }
+
+    fun onAppEnteredForeground() {
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
+    }
+
+    private fun leaveListenTogetherRoomOnTeardown() {
+        val code = _listenTogetherState.value.roomCode
+        if (!code.isNullOrBlank()) {
+            viewModelScope.launch(NonCancellable) {
+                listenTogetherRepository.leaveRoom(code)
+            }
+        }
+        resetListenTogetherLocalState()
+    }
+
+    private suspend fun ensureSignedInForListenTogether(activityContext: Context): AuthUser? {
+        val currentUser = authClient.currentUser()
+        if (currentUser != null && currentUser.id.isNotBlank()) {
+            return currentUser
+        }
+        _listenTogetherState.update { it.copy(isConnectingAuth = true, errorMessage = null) }
+        _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+        return try {
+            val signedIn = authClient.signInWithGoogle(activityContext)
+            _authState.update {
+                it.copy(
+                    user = signedIn,
+                    isLoading = false,
+                    errorMessage = null,
+                    statusMessage = "Signed in as ${signedIn.displayName}"
+                )
+            }
+            startObservingCloudAccount(signedIn.id)
+            _listenTogetherState.update { prev ->
+                prev.copy(
+                    isConnectingAuth = false,
+                    displayName = if (prev.displayName.isBlank()) signedIn.displayName.take(40) else prev.displayName,
+                    statusNote = "Connected as ${signedIn.displayName}."
+                )
+            }
+            signedIn
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppException.AuthException) {
+            val msg = e.message ?: "Google sign-in failed."
+            _authState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = if (e.isCancelled) null else msg,
+                    statusMessage = null
+                )
+            }
+            _listenTogetherState.update {
+                it.copy(
+                    isConnectingAuth = false,
+                    errorMessage = if (e.isCancelled) "Sign-in is required to connect to Listen Together." else msg
+                )
+            }
+            null
+        } catch (e: Exception) {
+            val msg = ErrorMapper.toUserMessage(
+                throwable = e,
+                fallbackMessage = "Could not connect your Google account.",
+                isOnline = networkMonitor.checkCurrentConnectivity()
+            )
+            _authState.update { it.copy(isLoading = false, errorMessage = msg) }
+            _listenTogetherState.update { it.copy(isConnectingAuth = false, errorMessage = msg) }
+            null
+        }
+    }
+
+    private fun attachHostPlaybackSyncCallback() {
+        playerController.onHostPlaybackEvent = { event ->
+            publishHostPlaybackEvent(event)
+        }
+    }
+
+    private fun publishHostPlaybackEvent(event: HostPlaybackSyncEvent) {
+        val st = _listenTogetherState.value
+        val code = st.roomCode ?: return
+        if (!st.isHost) return
+
+        val fingerprint = "${event.action.wireValue}|${event.track?.videoId}|${event.playing}|${event.positionMs / 400}|${event.playbackSpeed}"
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (fingerprint == lastPublishedHostKey && nowElapsed - lastPublishedHostElapsedMs < 350L) {
+            return
+        }
+        lastPublishedHostKey = fingerprint
+        lastPublishedHostElapsedMs = nowElapsed
+
+        viewModelScope.launch(vmErrorHandler) {
+            listenTogetherWriteMutex.withLock {
+                val latest = _listenTogetherState.value
+                if (!latest.isHost || latest.roomCode != code) return@withLock
+                hostSyncSeq += 1L
+                listenTogetherRepository.syncHostPlayback(
+                    roomCode = code,
+                    track = event.track,
+                    playing = event.playing,
+                    positionMs = event.positionMs,
+                    playbackSpeed = event.playbackSpeed,
+                    syncSeq = hostSyncSeq,
+                    action = event.action.wireValue
+                )
+            }
+        }
+    }
+
+    private fun startHostHeartbeatLoop(roomCode: String) {
+        hostHeartbeatJob?.cancel()
+        hostHeartbeatJob = viewModelScope.launch(vmErrorHandler) {
+            while (true) {
+                delay(10_000L)
+                val st = _listenTogetherState.value
+                if (!st.isHost || st.roomCode != roomCode) break
+                if (playerController.isPlayingOrStartingPlayback()) {
+                    val active = playerController.state.value.activeTrack
+                    if (active != null) {
+                        listenTogetherWriteMutex.withLock {
+                            val current = _listenTogetherState.value
+                            if (!current.isHost || current.roomCode != roomCode) return@withLock
+                            hostSyncSeq += 1L
+                            listenTogetherRepository.syncHostPlayback(
+                                roomCode = roomCode,
+                                track = active,
+                                playing = true,
+                                positionMs = playerController.currentPlaybackPositionMs(),
+                                playbackSpeed = playerController.state.value.playbackSpeed,
+                                syncSeq = hostSyncSeq,
+                                action = "heartbeat"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startObservingListenTogetherRoom(roomCode: String, role: ListenTogetherRole) {
+        listenTogetherObserverJob?.cancel()
+        listenTogetherObserverJob = viewModelScope.launch {
+            listenTogetherRepository.observeRoom(roomCode)
+                .catch { err ->
+                    val msg = ErrorMapper.toUserMessage(
+                        throwable = err,
+                        fallbackMessage = "Lost connection to room $roomCode.",
+                        isOnline = networkMonitor.checkCurrentConnectivity()
+                    )
+                    resetListenTogetherLocalState(errorMessage = msg)
+                }
+                .collect { updatedRoom ->
+                    if (updatedRoom == null || updatedRoom.status != "active") {
+                        val closedMessage = if (role == ListenTogetherRole.ADMIN) {
+                            "Room $roomCode closed."
+                        } else {
+                            "The host ended this Listen Together room."
+                        }
+                        resetListenTogetherLocalState(statusNote = closedMessage)
+                        if (role == ListenTogetherRole.GUEST) {
+                            showNotice(closedMessage)
+                        }
+                        return@collect
+                    }
+
+                    if (role == ListenTogetherRole.ADMIN) {
+                        hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
+                    }
+                    _listenTogetherState.update { prev ->
+                        if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
+                    }
+                    if (role == ListenTogetherRole.GUEST) {
+                        applyGuestPlaybackSync(updatedRoom)
+                    }
+                }
+        }
+    }
+
+    private fun applyGuestPlaybackSync(room: ListenTogetherRoomDoc) {
+        val snapshot = room.toPlaybackSnapshot()
+        val remoteTrack = snapshot.track ?: return
+        val targetPosMs = snapshot.estimateLivePositionMs()
+        val targetSpeed = snapshot.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
+
+        if (abs(playerController.state.value.playbackSpeed - targetSpeed) >= 0.02f) {
+            playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
+        }
+
+        val currentState = playerController.state.value
+        val localTrackId = currentState.activeTrack?.videoId
+        val isTrackSwitchAction = snapshot.lastAction in setOf("track", "next", "previous", "create")
+
+        if (localTrackId != remoteTrack.videoId) {
+            lastAppliedGuestTrackId = remoteTrack.videoId
+            lastAppliedGuestSyncSeq = snapshot.syncSeq
+            lastAppliedGuestPlaying = snapshot.playing
+            playerController.loadAndPlayTrack(
+                track = remoteTrack,
+                nextQueue = listOf(remoteTrack),
+                indexInQueue = 0,
+                initialPositionMs = targetPosMs,
+                transitionDirection = if (snapshot.lastAction == "previous") -1 else 1,
+                autoPlay = snapshot.playing,
+                suppressHostSync = true
+            )
+            return
+        }
+
+        val localPlaying = playerController.isPlayingOrStartingPlayback()
+        if (snapshot.playing != localPlaying || lastAppliedGuestPlaying != snapshot.playing) {
+            lastAppliedGuestPlaying = snapshot.playing
+            playerController.setPlayingFromRemoteSync(snapshot.playing)
+        }
+
+        val localPosMs = playerController.currentPlaybackPositionMs()
+        val driftMs = abs(localPosMs - targetPosMs)
+        val explicitNewSeek = snapshot.syncSeq > lastAppliedGuestSyncSeq &&
+            (snapshot.lastAction == "seek" || isTrackSwitchAction)
+        if (!currentState.streamLoading && ((explicitNewSeek && driftMs > 900L) || driftMs > 2_800L)) {
+            playerController.seekFromRemoteSync(targetPosMs)
+        }
+        lastAppliedGuestSyncSeq = max(lastAppliedGuestSyncSeq, snapshot.syncSeq)
+    }
+
+    private fun resetListenTogetherLocalState(
+        errorMessage: String? = null,
+        statusNote: String? = null
+    ) {
+        listenTogetherObserverJob?.cancel()
+        listenTogetherObserverJob = null
+        hostHeartbeatJob?.cancel()
+        hostHeartbeatJob = null
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
+        playerController.onHostPlaybackEvent = null
+        playerController.isListenTogetherGuest = false
+        lastAppliedGuestSyncSeq = -1L
+        lastAppliedGuestTrackId = null
+        lastAppliedGuestPlaying = null
+        lastPublishedHostKey = null
+        _listenTogetherState.update {
+            it.copy(
+                roomCode = null,
+                role = ListenTogetherRole.NONE,
+                roomDoc = null,
+                isBusy = false,
+                isConnectingAuth = false,
+                isQrScannerOpen = false,
+                errorMessage = errorMessage,
+                statusNote = statusNote
+            )
+        }
     }
 
     private fun effectiveHiddenIds(): Set<String> {
@@ -2996,6 +3579,8 @@ class MusicViewModel(
     }
 
     companion object {
+        private const val LISTEN_TOGETHER_PAUSED_BACKGROUND_TIMEOUT_MS = 90_000L
+        private const val LISTEN_TOGETHER_MAX_BACKGROUND_TIMEOUT_MS = 600_000L
         private const val SEARCH_PAGE_SIZE = 20
         private val SEARCH_FALLBACK_SUFFIXES = listOf("songs", "hits", "official audio", "live")
         private val PUNCT_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
@@ -3147,7 +3732,8 @@ class MusicViewModel(
         private val userLibraryRepository: UserLibraryRepository,
         private val offlineDownloadManager: OfflineDownloadManager,
         private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
-        private val firestoreUserDataRepository: FirestoreUserDataRepository
+        private val firestoreUserDataRepository: FirestoreUserDataRepository,
+        private val listenTogetherRepository: ListenTogetherRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3161,7 +3747,8 @@ class MusicViewModel(
                 userLibraryRepository = userLibraryRepository,
                 offlineDownloadManager = offlineDownloadManager,
                 firestoreLikedTracksRepository = firestoreLikedTracksRepository,
-                firestoreUserDataRepository = firestoreUserDataRepository
+                firestoreUserDataRepository = firestoreUserDataRepository,
+                listenTogetherRepository = listenTogetherRepository
             ) as T
         }
     }

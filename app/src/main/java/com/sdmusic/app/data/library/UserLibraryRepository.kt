@@ -86,6 +86,16 @@ class UserLibraryRepository(
     private val _state = MutableStateFlow(UserLibraryState())
     val state: StateFlow<UserLibraryState> = _state.asStateFlow()
 
+    companion object {
+        const val MAX_HISTORY_ENTRIES = 100
+    }
+
+    private fun normalizeHistory(entries: List<HistoryEntry>): List<HistoryEntry> =
+        entries
+            .sortedByDescending { it.playedAtMs }
+            .distinctBy { it.track.videoId }
+            .take(MAX_HISTORY_ENTRIES)
+
     suspend fun loadFromDisk() = withContext(Dispatchers.IO) {
         storageMutex.withLock {
             if (!libraryFile.exists()) return@withLock
@@ -96,7 +106,7 @@ class UserLibraryRepository(
                 val liked = parseTrackList(root.optJSONArray("likedTracks"))
                 val disliked = parseTrackList(root.optJSONArray("dislikedTracks"))
                 val playlists = parsePlaylists(root.optJSONArray("playlists"))
-                val history = parseHistory(root.optJSONArray("history"))
+                val history = normalizeHistory(parseHistory(root.optJSONArray("history")))
                 val offline = parseOfflineTracks(root.optJSONArray("offlineTracks"))
                     .filter { File(it.localPath).exists() }
                 val deletedLyrics = buildSet {
@@ -264,10 +274,11 @@ class UserLibraryRepository(
 
     suspend fun replaceHistoryFromFirebase(history: List<HistoryEntry>, ownerUid: String) {
         cloudOwnerUid = ownerUid
+        val normalizedHistory = normalizeHistory(history)
         val now = System.currentTimeMillis()
         val updated = _state.updateAndGet { cur ->
             cur.copy(
-                history = history,
+                history = normalizedHistory,
                 isSyncing = false,
                 lastSyncedAtMs = now,
                 syncStatusText = "Synced with Firebase",
@@ -345,6 +356,7 @@ class UserLibraryRepository(
         cloudOwnerUid = ownerUid
         val likedIdSet = likedTracks.mapTo(HashSet()) { it.videoId }
         val filteredDisliked = dislikedTracks.filterNot { it.videoId in likedIdSet }
+        val normalizedHistory = normalizeHistory(history)
         val now = System.currentTimeMillis()
         val updated = _state.updateAndGet { cur ->
             cur.copy(
@@ -353,7 +365,7 @@ class UserLibraryRepository(
                 dislikedTracks = filteredDisliked,
                 dislikedIds = filteredDisliked.mapTo(HashSet()) { it.videoId },
                 playlists = playlists,
-                history = history,
+                history = normalizedHistory,
                 deletedLyricsVideoIds = deletedLyricsVideoIds,
                 isSyncing = false,
                 lastSyncedAtMs = now,
@@ -515,7 +527,8 @@ class UserLibraryRepository(
             val nextCount = (existing?.playCount ?: 0) + 1
             val entry = HistoryEntry(track = track, playedAtMs = now, playCount = nextCount)
             createdEntry = entry
-            val nextList = (listOf(entry) + cur.history.filterNot { it.track.videoId == track.videoId }).take(120)
+            val nextList = (listOf(entry) + cur.history.filterNot { it.track.videoId == track.videoId })
+                .take(MAX_HISTORY_ENTRIES)
             cur.copy(history = nextList)
         }
         persistToDisk(updated)

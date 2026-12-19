@@ -27,6 +27,7 @@ import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
+import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
@@ -252,7 +253,8 @@ class SearchAndSpotlightPaginationTest {
             userLibraryRepository = libraryRepo,
             offlineDownloadManager = offlineDownloadManager,
             firestoreLikedTracksRepository = FirestoreLikedTracksRepository(db, auth),
-            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth)
+            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth),
+            listenTogetherRepository = ListenTogetherRepository(db, auth)
         )
 
         // Wait for initial discovery feed to populate
@@ -390,7 +392,7 @@ class SearchAndSpotlightPaginationTest {
                     onOpenArtist = { _, _ -> },
                     onOpenAlbum = { _, _ -> },
                     onOpenAccount = {},
-                    onCreatePlaylist = {},
+                    onOpenListenTogether = {},
                     onOpenSettings = {},
                     onRetrySpotlightMetadata = {}
                 )

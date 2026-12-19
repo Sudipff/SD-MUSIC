@@ -12,9 +12,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.firestore.UserPreferencesDoc
@@ -22,12 +27,15 @@ import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.PlaybackActionDelegate
 import com.sdmusic.app.player.SdMusicPlaybackService
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -607,8 +615,141 @@ class BackgroundPlaybackBehaviorTest {
     @Test
     fun newTrackWatchdogAndAutoSkipConstants_matchPatientBackgroundSettings() {
         assertEquals(15_000L, com.sdmusic.app.player.MusicPlayerController.NEW_TRACK_BUFFERING_WATCHDOG_TIMEOUT_MS)
+        assertEquals(6_000L, com.sdmusic.app.player.MusicPlayerController.SEEK_SMOOTH_LOCKSCREEN_MS)
         assertEquals(12_000L, com.sdmusic.app.player.MusicPlayerController.SEEK_RECOVERY_NOTIFICATION_GUARD_MS)
         assertEquals(3, com.sdmusic.app.player.MusicPlayerController.MAX_CONSECUTIVE_AUTO_SKIPS)
+        assertEquals(
+            listOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L),
+            com.sdmusic.app.player.MusicPlayerController.STREAM_RECOVERY_RETRY_DELAYS_MS.toList()
+        )
+    }
+
+    @Test
+    fun smoothSeekMasking_reportsReadyAndPlayingForSessionWhileUnwrapPlayerPreservesRealState() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            seekRecovering = true,
+            maskSeekBufferingAsPlaying = true
+        )
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player)
+        assertNotNull(rawPlayer)
+        assertTrue(rawPlayer !== player)
+        assertSame(rawPlayer, SdMusicPlaybackService.unwrapPlayer(rawPlayer))
+
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.playWhenReady = true
+        player.prepare()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        if (rawPlayer!!.playbackState == Player.STATE_BUFFERING) {
+            assertEquals(Player.STATE_READY, player.playbackState)
+            assertTrue(player.isPlaying)
+            assertTrue(player.playWhenReady)
+            assertFalse(rawPlayer.isPlaying)
+
+            delegate.maskSeekBufferingAsPlaying = false
+            assertEquals(Player.STATE_BUFFERING, player.playbackState)
+            assertFalse(player.isPlaying)
+        }
+    }
+
+    @Test
+    fun shouldRecoverAutoPlay_triggersOnSuppressedOrPausedReadyUnlessUserPausedOrCapped() {
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldRecoverAutoPlay(
+                expectingAutoPlay = true,
+                userPausedPlayback = false,
+                playbackState = Player.STATE_READY,
+                isPlaying = false,
+                playWhenReady = false,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                recoveryAttempts = 0
+            )
+        )
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldRecoverAutoPlay(
+                expectingAutoPlay = true,
+                userPausedPlayback = false,
+                playbackState = Player.STATE_READY,
+                isPlaying = false,
+                playWhenReady = true,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+                recoveryAttempts = 1
+            )
+        )
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldRecoverAutoPlay(
+                expectingAutoPlay = true,
+                userPausedPlayback = true,
+                playbackState = Player.STATE_READY,
+                isPlaying = false,
+                playWhenReady = false,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                recoveryAttempts = 0
+            )
+        )
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldRecoverAutoPlay(
+                expectingAutoPlay = true,
+                userPausedPlayback = false,
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                playWhenReady = true,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                recoveryAttempts = 0
+            )
+        )
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldRecoverAutoPlay(
+                expectingAutoPlay = true,
+                userPausedPlayback = false,
+                playbackState = Player.STATE_READY,
+                isPlaying = false,
+                playWhenReady = false,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                recoveryAttempts = com.sdmusic.app.player.MusicPlayerController.MAX_AUTO_PLAY_RECOVERY_ATTEMPTS
+            )
+        )
+    }
+
+    @Test
+    fun playbackLoadErrorPolicy_retriesTransientErrorsFiveTimesWithCappedDelayAndFailsFastOnHttpExpired() {
+        val policy = SdMusicPlaybackService.createPlaybackLoadErrorHandlingPolicy()
+        assertEquals(5, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
+
+        val dataSpec = DataSpec.Builder().setUri("https://example.com/audio.mp3").build()
+        val loadEvent = LoadEventInfo(1L, dataSpec, 0L)
+        val mediaLoadData = MediaLoadData(C.DATA_TYPE_MEDIA)
+
+        val transientDelay = policy.getRetryDelayMsFor(
+            LoadErrorHandlingPolicy.LoadErrorInfo(
+                loadEvent,
+                mediaLoadData,
+                IOException("Network reset"),
+                4
+            )
+        )
+        assertTrue(transientDelay in 0L..SdMusicPlaybackService.MAX_LOAD_ERROR_RETRY_DELAY_MS)
+
+        listOf(403, 404, 410).forEach { code ->
+            val httpError = HttpDataSource.InvalidResponseCodeException(
+                code,
+                "HTTP $code",
+                null,
+                emptyMap(),
+                dataSpec,
+                ByteArray(0)
+            )
+            assertEquals(
+                C.TIME_UNSET,
+                policy.getRetryDelayMsFor(
+                    LoadErrorHandlingPolicy.LoadErrorInfo(loadEvent, mediaLoadData, httpError, 1)
+                )
+            )
+        }
     }
 
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
@@ -635,7 +776,8 @@ class BackgroundPlaybackBehaviorTest {
     private class RecordingPlaybackDelegate(
         var transitioning: Boolean,
         private val activeTrack: Boolean = true,
-        var seekRecovering: Boolean = false
+        var seekRecovering: Boolean = false,
+        var maskSeekBufferingAsPlaying: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
@@ -647,6 +789,7 @@ class BackgroundPlaybackBehaviorTest {
         override fun hasActiveQueue(): Boolean = true
         override fun isTransitioningTrack(): Boolean = transitioning
         override fun isSeekRecovering(): Boolean = seekRecovering
+        override fun shouldMaskSeekBufferingAsPlaying(): Boolean = maskSeekBufferingAsPlaying
         override fun onExternalSeekRequested(positionMs: Long) {
             externalSeekPositions.add(positionMs)
         }

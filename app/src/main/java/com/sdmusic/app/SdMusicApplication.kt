@@ -10,6 +10,7 @@ import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
+import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.network.MusicApiClient
@@ -43,6 +44,10 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     val firestoreUserDataRepository: FirestoreUserDataRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         FirestoreUserDataRepository(this)
+    }
+
+    val listenTogetherRepository: ListenTogetherRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ListenTogetherRepository(this)
     }
 
     val preferencesRepository: MusicPreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

@@ -13,4 +13,22 @@
     <string name="update_restart_title">Restart to Apply Update</string>
     <string name="update_restart_body">The update has been triggered. Restart SD MUSIC now to finish applying the latest version.</string>
     <string name="update_restart_action">Restart App</string>
+    <string name="listen_together_title">Listen Together</string>
+    <string name="listen_together_subtitle">One song, one position, together. Create a room and share the code with friends.</string>
+    <string name="listen_together_not_connected">Not connected</string>
+    <string name="listen_together_connected">Connected</string>
+    <string name="listen_together_connect">Connect</string>
+    <string name="listen_together_display_name">Display name</string>
+    <string name="listen_together_required">Required</string>
+    <string name="listen_together_display_name_hint">The name everyone in the room sees</string>
+    <string name="listen_together_create_room">Create room</string>
+    <string name="listen_together_or_join">or join with a code</string>
+    <string name="listen_together_scan_qr">Scan QR code</string>
+    <string name="listen_together_join_room">Join room</string>
+    <string name="listen_together_leave_warning">Leaving the app or switching away for too long will disconnect you from the room.</string>
+    <string name="listen_together_server_subtitle">SD Music Cloud · Firebase</string>
+    <string name="listen_together_leave_room">Leave room</string>
+    <string name="listen_together_end_room">End room</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_close_mini_player">Close player</string>
 </resources>
