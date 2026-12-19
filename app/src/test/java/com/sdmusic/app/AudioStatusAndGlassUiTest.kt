@@ -15,17 +15,25 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.test.core.app.ApplicationProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.auth.AuthUser
+import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
@@ -468,5 +476,230 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("library_lazy_column")
             .performScrollToNode(hasText("History Track 25"))
         composeRule.onNodeWithText("History Track 25").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsScreen_liquidGlassStartsCollapsedAndExpandsOnDropdownClick() {
+        composeRule.setContent {
+            SdMusicTheme {
+                SettingsScreen(
+                    prefs = MusicUserPreferences(),
+                    authState = AuthUiState(),
+                    libraryState = UserLibraryState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = {},
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onRefreshFeed = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_liquid_glass_row")))
+
+        composeRule.onNodeWithTag("settings_liquid_glass_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_dropdown").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_preview").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_liquid_glass_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_liquid_glass_reset").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("settings_liquid_glass_dropdown").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_liquid_glass_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_reset").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_liquid_glass_dropdown").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_liquid_glass_preview").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_liquid_glass_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertDoesNotExist()
+    }
+
+    @Test
+    fun nowPlayingScreen_bufferBarDoesNotSnapBackwardAfterScrubRelease() {
+        val sampleTrack = QueueTrack(
+            videoId = "scrubSmooth01",
+            title = "Smooth Seek Song",
+            artist = "Seek Artist"
+        )
+        val progressFlow = MutableStateFlow(
+            PlaybackProgressState(
+                currentTimeSec = 20.0,
+                durationSec = 200.0,
+                bufferedPercent = 0.25f
+            )
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                NowPlayingScreen(
+                    playerState = MusicPlayerUiState(
+                        activeTrack = sampleTrack,
+                        isPlaying = true
+                    ),
+                    progressStateFlow = progressFlow,
+                    prefs = MusicUserPreferences(),
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenTrackMenu = {},
+                    onOpenAddToPlaylist = {},
+                    onBack = {},
+                    onSeek = { sec ->
+                        progressFlow.value = progressFlow.value.copy(
+                            currentTimeSec = sec,
+                            bufferedPercent = maxOf(progressFlow.value.bufferedPercent, (sec / 200.0).toFloat())
+                        )
+                    },
+                    onTogglePlayPause = {},
+                    onNext = {},
+                    onPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleEndlessQueue = {},
+                    onSetVolume = {},
+                    onToggleMute = {},
+                    onRetry = {},
+                    onPlayQueueIndex = {},
+                    onPlayMetadataTrack = { _, _ -> },
+                    onQueueMetadataTrack = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val progressBar = composeRule.onNodeWithTag("now_playing_progress_bar")
+        progressBar.performTouchInput {
+            swipeRight(startX = width * 0.15f, endX = width * 0.80f, durationMillis = 120L)
+        }
+        composeRule.waitForIdle()
+
+        val initialWidthAfterRelease = composeRule.onNodeWithTag("now_playing_buffer_bar")
+            .getUnclippedBoundsInRoot().let { it.right - it.left }.value
+
+        // Advance past the old 180ms tween window (~130ms snap-back threshold) and ensure no backward snap
+        composeRule.mainClock.advanceTimeBy(140L)
+        composeRule.waitForIdle()
+        val midWidth = composeRule.onNodeWithTag("now_playing_buffer_bar")
+            .getUnclippedBoundsInRoot().let { it.right - it.left }.value
+
+        assertTrue(
+            "Buffer bar must never snap backward after finger release ($midWidth vs $initialWidthAfterRelease)",
+            midWidth >= initialWidthAfterRelease - 0.5f
+        )
+    }
+
+    @Test
+    fun libraryScreen_displaysPerUserCloudUsageTotalAboveCloudLibrarySyncCard() {
+        val sampleTracks = (1..8).map { idx ->
+            QueueTrack(
+                videoId = "cloud_usage_$idx",
+                title = "Cloud Usage Track $idx",
+                artist = "Cloud Artist $idx",
+                thumbnail = "https://example.com/thumb_$idx.jpg"
+            )
+        }
+        val stateWithData = UserLibraryState(
+            likedTracks = sampleTracks,
+            likedIds = sampleTracks.mapTo(HashSet()) { it.videoId },
+            playlists = listOf(
+                UserPlaylist(
+                    id = "pl_cloud_1",
+                    name = "Favorites Mix",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 2_000L,
+                    tracks = sampleTracks.take(4)
+                )
+            ),
+            history = sampleTracks.mapIndexed { i, t ->
+                HistoryEntry(track = t, playedAtMs = 10_000L - i, playCount = i + 1)
+            }
+        )
+
+        assertEquals(0L, UserLibraryRepository.estimateUserCloudUsageBytes(null, stateWithData))
+        assertEquals(0L, UserLibraryRepository.estimateUserCloudUsageBytes("", stateWithData))
+
+        val baseUserBytes = UserLibraryRepository.estimateUserCloudUsageBytes("user_a", UserLibraryState())
+        val populatedUserBytes = UserLibraryRepository.estimateUserCloudUsageBytes("user_a", stateWithData)
+        assertTrue("Signed-in user must have positive base cloud usage", baseUserBytes > 0L)
+        assertTrue(
+            "Populated library must increase cloud usage ($populatedUserBytes vs $baseUserBytes)",
+            populatedUserBytes > baseUserBytes
+        )
+
+        var authState by mutableStateOf(AuthUiState(user = null, isRestoring = false))
+        var libraryState by mutableStateOf(stateWithData)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                LibraryScreen(
+                    libraryState = libraryState,
+                    downloadProgress = emptyMap(),
+                    authState = authState,
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onPlayTracks = { _, _ -> },
+                    onOpenTrackMenu = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onRemoveFromPlaylist = { _, _ -> },
+                    onDeleteDownload = {},
+                    onUndoDislike = {},
+                    onClearHistory = {},
+                    onSyncNow = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_cloud_usage_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud storage used").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_cloud_usage_value", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("0 B").assertIsDisplayed()
+
+        val usageBounds = composeRule.onNodeWithTag("library_cloud_usage_row").getUnclippedBoundsInRoot()
+        val syncBounds = composeRule.onNodeWithTag("library_sync_card").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Cloud usage row must sit directly above Cloud Library Sync card",
+            usageBounds.bottom <= syncBounds.top
+        )
+
+        authState = AuthUiState(
+            user = AuthUser(id = "user_a", email = "usera@example.com", fullName = "User A"),
+            isRestoring = false
+        )
+        composeRule.waitForIdle()
+
+        val expectedFormatted = StorageCacheManager.formatSize(populatedUserBytes)
+        assertTrue(
+            "Formatted size should be in KB/MB/GB/B: $expectedFormatted",
+            expectedFormatted.endsWith("KB") || expectedFormatted.endsWith("MB") || expectedFormatted.endsWith("GB")
+        )
+        composeRule.onNodeWithText(expectedFormatted).assertIsDisplayed()
     }
 }

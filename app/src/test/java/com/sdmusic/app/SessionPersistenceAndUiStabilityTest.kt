@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.model.MusicSongDetails
 import com.sdmusic.app.data.model.QueueTrack
@@ -59,6 +60,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h915dp")
@@ -404,6 +407,104 @@ class SessionPersistenceAndUiStabilityTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, cutoutMode)
         }
+    }
+
+    @Test
+    fun seekTo_locksTimelineAtTargetThroughoutBufferingUntilSettledReadyAndPlaying() {
+        val track = QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Seek Lock Track",
+            artist = "Test Artist",
+            thumbnail = "https://lh3.googleusercontent.com/cover1=w544-h544",
+            duration = "04:00",
+            durationSeconds = 240
+        )
+        sessionStore.save(
+            PersistedPlaybackSession(
+                queue = listOf(track),
+                currentTrackIndex = 0,
+                activeTrack = track,
+                positionMs = 20_000L,
+                durationMs = 240_000L,
+                shuffleEnabled = false,
+                repeatMode = RepeatMode.OFF
+            ),
+            commitImmediately = true
+        )
+
+        val controller = MusicPlayerController(
+            context = context,
+            repository = MusicRepository(MusicApiClient(OkHttpClient())),
+            networkMonitor = null,
+            offlineDownloadManager = null,
+            sessionStore = sessionStore
+        )
+        activePlayerController = controller
+
+        // Seek far ahead of buffered region to 150s
+        controller.seekTo(150.0)
+        assertEquals(150.0, controller.progressState.value.currentTimeSec, 0.01)
+
+        // Immediately while buffering (even with fluctuating raw positions), timeline stays locked
+        assertEquals(
+            150.0,
+            controller.resolveEffectivePositionSec(
+                rawPosSec = 25.0,
+                playbackState = Player.STATE_BUFFERING,
+                isPlaying = false,
+                playWhenReady = true
+            ),
+            0.01
+        )
+
+        // Even after > 5s of buffering (past old 2.5s cap), timeline stays locked on 150s
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
+        listOf(148.0, 151.8, 25.0, 149.2).forEach { jitterRaw ->
+            assertEquals(
+                150.0,
+                controller.resolveEffectivePositionSec(
+                    rawPosSec = jitterRaw,
+                    playbackState = Player.STATE_BUFFERING,
+                    isPlaying = false,
+                    playWhenReady = true
+                ),
+                0.01
+            )
+        }
+
+        // Entering STATE_READY before actual playback starts still holds target steady
+        assertEquals(
+            150.0,
+            controller.resolveEffectivePositionSec(
+                rawPosSec = 148.5,
+                playbackState = Player.STATE_READY,
+                isPlaying = false,
+                playWhenReady = true
+            ),
+            0.01
+        )
+
+        // Once settled in STATE_READY + playing, lock releases and follows player position
+        assertEquals(
+            150.4,
+            controller.resolveEffectivePositionSec(
+                rawPosSec = 150.4,
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                playWhenReady = true
+            ),
+            0.01
+        )
+        assertEquals(
+            155.0,
+            controller.resolveEffectivePositionSec(
+                rawPosSec = 155.0,
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                playWhenReady = true
+            ),
+            0.01
+        )
     }
 
     class SessionTestService : SdMusicPlaybackService() {

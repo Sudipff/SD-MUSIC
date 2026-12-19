@@ -1747,30 +1747,59 @@ private fun AppleProgressDeck(
     var scrubFraction by remember(trackId) { mutableFloatStateOf(0f) }
     var barWidthPx by remember { mutableIntStateOf(1) }
 
-    val displayedFraction = if (isScrubbing) scrubFraction else progress.progressPercent.coerceIn(0f, 1f)
+    val targetFraction = if (isScrubbing) scrubFraction else progress.progressPercent.coerceIn(0f, 1f)
     val rawBufferedFraction = progress.bufferedPercent.coerceIn(0f, 1f)
     val targetBufferedFraction = if (isOffline) {
         0f
-    } else if (isScrubbing) {
-        rawBufferedFraction
     } else {
-        maxOf(displayedFraction, rawBufferedFraction)
+        maxOf(targetFraction, rawBufferedFraction)
     }.coerceIn(0f, 1f)
-    val smoothBufferedFraction by animateFloatAsState(
-        targetValue = targetBufferedFraction,
-        animationSpec = if (isScrubbing || targetBufferedFraction == 0f) {
-            snap()
-        } else {
-            tween(durationMillis = 180, easing = LinearEasing)
-        },
-        label = "apple_progress_buffer"
-    )
-    val displayedBufferedFraction = if (kotlin.math.abs(targetBufferedFraction - smoothBufferedFraction) > 0.15f) {
-        targetBufferedFraction
+
+    val progressAnimatable = remember(trackId) { Animatable(targetFraction) }
+    val bufferedAnimatable = remember(trackId) { Animatable(targetBufferedFraction) }
+    var wasScrubbingProgress by remember(trackId) { mutableStateOf(false) }
+    var wasScrubbingBuffer by remember(trackId) { mutableStateOf(false) }
+
+    LaunchedEffect(targetFraction, isScrubbing) {
+        val justReleasedScrub = wasScrubbingProgress && !isScrubbing
+        wasScrubbingProgress = isScrubbing
+        val delta = kotlin.math.abs(targetFraction - progressAnimatable.value)
+        when {
+            isScrubbing || justReleasedScrub || targetFraction == 0f || delta > 0.08f -> {
+                progressAnimatable.snapTo(targetFraction)
+            }
+            else -> {
+                progressAnimatable.animateTo(
+                    targetValue = targetFraction,
+                    animationSpec = tween(durationMillis = 190, easing = LinearEasing)
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(targetBufferedFraction, isScrubbing, isOffline) {
+        val justReleasedScrub = wasScrubbingBuffer && !isScrubbing
+        wasScrubbingBuffer = isScrubbing
+        val delta = kotlin.math.abs(targetBufferedFraction - bufferedAnimatable.value)
+        when {
+            isOffline || targetBufferedFraction <= 0f -> bufferedAnimatable.snapTo(0f)
+            isScrubbing || justReleasedScrub || delta > 0.15f -> bufferedAnimatable.snapTo(targetBufferedFraction)
+            else -> {
+                bufferedAnimatable.animateTo(
+                    targetValue = targetBufferedFraction,
+                    animationSpec = tween(durationMillis = 180, easing = LinearEasing)
+                )
+            }
+        }
+    }
+
+    val displayedFraction = (if (isScrubbing) scrubFraction else progressAnimatable.value).coerceIn(0f, 1f)
+    val displayedBufferedFraction = if (isOffline) {
+        0f
     } else {
-        smoothBufferedFraction
-    }.coerceIn(0f, 1f)
-    val currentSec = displayedFraction * duration
+        maxOf(displayedFraction, bufferedAnimatable.value).coerceIn(0f, 1f)
+    }
+    val currentSec = targetFraction * duration
     val remainingSec = (duration - currentSec).coerceAtLeast(0.0)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1797,12 +1826,14 @@ private fun AppleProgressDeck(
                             scrubFraction = (change.position.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
+                            val finalSec = scrubFraction * duration
                             isScrubbing = false
-                            onSeek(scrubFraction * duration)
+                            onSeek(finalSec)
                         },
                         onDragCancel = { isScrubbing = false }
                     )
-                },
+                }
+                .testTag("now_playing_progress_bar"),
             contentAlignment = Alignment.Center
         ) {
             Box(

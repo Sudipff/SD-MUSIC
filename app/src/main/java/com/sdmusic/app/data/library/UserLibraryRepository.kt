@@ -88,6 +88,161 @@ class UserLibraryRepository(
 
     companion object {
         const val MAX_HISTORY_ENTRIES = 100
+
+        private const val FIRESTORE_DOC_OVERHEAD_BYTES = 32L
+        private const val FIRESTORE_NAME_BASE_OVERHEAD_BYTES = 16L
+        private const val FIRESTORE_TIMESTAMP_VALUE_BYTES = 8L
+        private const val FIRESTORE_INT64_VALUE_BYTES = 8L
+        private const val SETTINGS_PREFS_ESTIMATED_BYTES = 450L
+
+        private fun utf8Length(text: String?): Long {
+            if (text.isNullOrEmpty()) return 0L
+            var count = 0L
+            var i = 0
+            val len = text.length
+            while (i < len) {
+                val c = text[i].code
+                when {
+                    c < 0x80 -> count += 1L
+                    c < 0x800 -> count += 2L
+                    c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                        count += 4L
+                        i++
+                    }
+                    else -> count += 3L
+                }
+                i++
+            }
+            return count
+        }
+
+        private fun firestoreStringFieldBytes(fieldName: String, value: String?): Long {
+            if (value == null) return 0L
+            return (utf8Length(fieldName) + 1L) + (utf8Length(value) + 1L)
+        }
+
+        private fun firestoreIntFieldBytes(fieldName: String): Long =
+            (utf8Length(fieldName) + 1L) + FIRESTORE_INT64_VALUE_BYTES
+
+        private fun firestoreDocNameBytes(vararg segments: String): Long {
+            var total = FIRESTORE_NAME_BASE_OVERHEAD_BYTES
+            for (seg in segments) {
+                total += utf8Length(seg) + 1L
+            }
+            return total
+        }
+
+        private fun firestoreTrackDocBytes(
+            uid: String,
+            collection: String,
+            track: QueueTrack,
+            extraBytes: Long,
+            playlistId: String? = null
+        ): Long {
+            val docPathBytes = if (playlistId != null) {
+                firestoreDocNameBytes("users", uid, "playlists", playlistId, "tracks", track.videoId)
+            } else {
+                firestoreDocNameBytes("users", uid, collection, track.videoId)
+            }
+            var fields = 0L
+            fields += firestoreStringFieldBytes("userId", uid)
+            fields += firestoreStringFieldBytes("videoId", track.videoId)
+            if (playlistId != null) {
+                fields += firestoreStringFieldBytes("playlistId", playlistId)
+            }
+            fields += firestoreStringFieldBytes("title", track.title.take(300))
+            fields += firestoreStringFieldBytes("artist", track.artist.take(300))
+            fields += firestoreStringFieldBytes("thumbnail", track.thumbnail.take(1000))
+            fields += firestoreStringFieldBytes("duration", track.duration?.take(32))
+            if (track.durationSeconds != null) {
+                fields += firestoreIntFieldBytes("durationSeconds")
+            }
+            fields += firestoreStringFieldBytes("albumName", track.album?.name?.take(200))
+            fields += firestoreStringFieldBytes("albumBrowseId", track.album?.browseId?.take(128))
+            fields += firestoreStringFieldBytes("artistBrowseId", track.artists.firstOrNull()?.browseId?.take(128))
+            fields += (utf8Length("createdAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES)
+            fields += (utf8Length("updatedAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES)
+            return docPathBytes + fields + extraBytes + FIRESTORE_DOC_OVERHEAD_BYTES
+        }
+
+        fun estimateUserCloudUsageBytes(
+            userId: String?,
+            state: UserLibraryState
+        ): Long {
+            val uid = userId?.trim().orEmpty()
+            if (uid.isEmpty()) return 0L
+
+            var total = SETTINGS_PREFS_ESTIMATED_BYTES
+            total += firestoreDocNameBytes("users", uid, "settings", "preferences")
+
+            for (track in state.likedTracks) {
+                total += firestoreTrackDocBytes(
+                    uid = uid,
+                    collection = "liked_tracks",
+                    track = track,
+                    extraBytes = firestoreIntFieldBytes("likedAtMs")
+                )
+            }
+            for (track in state.dislikedTracks) {
+                total += firestoreTrackDocBytes(
+                    uid = uid,
+                    collection = "disliked_tracks",
+                    track = track,
+                    extraBytes = firestoreIntFieldBytes("dislikedAtMs")
+                )
+            }
+            for (playlist in state.playlists) {
+                total += firestoreDocNameBytes("users", uid, "playlists", playlist.id) +
+                    firestoreStringFieldBytes("userId", uid) +
+                    firestoreStringFieldBytes("playlistId", playlist.id) +
+                    firestoreStringFieldBytes("name", playlist.name.take(80)) +
+                    firestoreIntFieldBytes("createdAtMs") +
+                    firestoreIntFieldBytes("updatedAtMs") +
+                    (utf8Length("createdAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    (utf8Length("updatedAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    FIRESTORE_DOC_OVERHEAD_BYTES
+
+                val trackExtra = firestoreIntFieldBytes("position") + firestoreIntFieldBytes("addedAtMs")
+                for (track in playlist.tracks) {
+                    total += firestoreTrackDocBytes(
+                        uid = uid,
+                        collection = "playlists",
+                        track = track,
+                        extraBytes = trackExtra,
+                        playlistId = playlist.id
+                    )
+                }
+            }
+            val historyExtra = firestoreIntFieldBytes("playedAtMs") + firestoreIntFieldBytes("playCount")
+            for (entry in state.history) {
+                total += firestoreTrackDocBytes(
+                    uid = uid,
+                    collection = "listening_history",
+                    track = entry.track,
+                    extraBytes = historyExtra
+                )
+            }
+            for (videoId in state.deletedLyricsVideoIds) {
+                total += firestoreDocNameBytes("users", uid, "deleted_lyrics", videoId) +
+                    firestoreStringFieldBytes("userId", uid) +
+                    firestoreStringFieldBytes("videoId", videoId) +
+                    firestoreIntFieldBytes("deletedAtMs") +
+                    (utf8Length("createdAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    (utf8Length("updatedAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    FIRESTORE_DOC_OVERHEAD_BYTES
+            }
+            for (videoId in state.unplayableVideoIds) {
+                total += firestoreDocNameBytes("users", uid, "track_audio_status", videoId) +
+                    firestoreStringFieldBytes("userId", uid) +
+                    firestoreStringFieldBytes("videoId", videoId) +
+                    firestoreStringFieldBytes("status", "unplayable") +
+                    firestoreIntFieldBytes("checkedAtMs") +
+                    (utf8Length("createdAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    (utf8Length("updatedAt") + 1L + FIRESTORE_TIMESTAMP_VALUE_BYTES) +
+                    FIRESTORE_DOC_OVERHEAD_BYTES
+            }
+            return total.coerceAtLeast(0L)
+        }
     }
 
     private fun normalizeHistory(entries: List<HistoryEntry>): List<HistoryEntry> =

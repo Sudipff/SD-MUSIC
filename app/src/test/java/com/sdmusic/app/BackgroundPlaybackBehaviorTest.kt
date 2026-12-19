@@ -24,6 +24,8 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.firestore.UserPreferencesDoc
@@ -825,7 +827,7 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
-    fun exoPlayerUsesExactSeekParametersMp3IndexSeekingAndRestoresVolumeOnPlay() {
+    fun exoPlayerUsesExactSeekParametersDirectMp3OffsetSeekingAndRestoresVolumeOnPlay() {
         val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
         createTestService(delegate)
 
@@ -833,15 +835,37 @@ class BackgroundPlaybackBehaviorTest {
         val rawExoPlayer = SdMusicPlaybackService.unwrapPlayer(player) as ExoPlayer
         assertEquals(SeekParameters.EXACT, rawExoPlayer.seekParameters)
 
+        val extractorsFactory = SdMusicPlaybackService.createExtractorsFactory()
+        val mp3Extractor = extractorsFactory.createExtractors(
+            android.net.Uri.parse("https://example.com/unbuffered_track.mp3"),
+            mapOf("Content-Type" to listOf("audio/mpeg"))
+        ).filterIsInstance<Mp3Extractor>().firstOrNull()
+        assertNotNull("Expected Mp3Extractor for MP3 stream", mp3Extractor)
+
+        // Verify direct CBR byte-offset seeking is enabled without sequential-only FLAG_ENABLE_INDEX_SEEKING
+        val mp3FlagsField = DefaultExtractorsFactory::class.java.getDeclaredField("mp3Flags").apply {
+            isAccessible = true
+        }
+        val mp3Flags = mp3FlagsField.getInt(extractorsFactory)
+        assertEquals(0, mp3Flags and Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+        val cbrEnabledField = DefaultExtractorsFactory::class.java.getDeclaredField("constantBitrateSeekingEnabled").apply {
+            isAccessible = true
+        }
+        val cbrAlwaysField = DefaultExtractorsFactory::class.java.getDeclaredField("constantBitrateSeekingAlwaysEnabled").apply {
+            isAccessible = true
+        }
+        assertTrue(cbrEnabledField.getBoolean(extractorsFactory))
+        assertTrue(cbrAlwaysField.getBoolean(extractorsFactory))
+
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(context),
-            SdMusicPlaybackService.createExtractorsFactory()
+            extractorsFactory
         )
-        assertNotNull(mediaSourceFactory.createMediaSource(MediaItem.fromUri("https://example.com/vbr_track.mp3")))
+        assertNotNull(mediaSourceFactory.createMediaSource(MediaItem.fromUri("https://example.com/unbuffered_track.mp3")))
 
         // Simulate muted transition leftover and verify play() restores volume = 1f when not transitioning
         rawExoPlayer.volume = 0f
-        player.setMediaItem(MediaItem.fromUri("https://example.com/vbr_track.mp3"))
+        player.setMediaItem(MediaItem.fromUri("https://example.com/unbuffered_track.mp3"))
         player.prepare()
         player.play()
         assertEquals(1f, rawExoPlayer.volume, 0.001f)

@@ -1,9 +1,8 @@
 package com.sdmusic.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -267,26 +267,32 @@ private fun MiniPlayerProgressBar(
     val isDark = isSdDarkTheme()
     val progress by progressStateFlow.collectAsStateWithLifecycle()
     val raw = progress.progressPercent.coerceIn(0f, 1f)
-    val smoothProgressState = animateFloatAsState(
-        targetValue = raw,
-        animationSpec = if (isPlaying && raw > 0.005f) {
-            tween(durationMillis = 220, easing = LinearEasing)
+    val progressAnimatable = remember { Animatable(raw) }
+    LaunchedEffect(raw, isPlaying) {
+        val delta = abs(raw - progressAnimatable.value)
+        if (!isPlaying || raw <= 0.005f || delta > 0.12f) {
+            progressAnimatable.snapTo(raw)
         } else {
-            snap()
-        },
-        label = "mini_player_progress_120hz"
-    )
+            progressAnimatable.animateTo(
+                targetValue = raw,
+                animationSpec = tween(durationMillis = 220, easing = LinearEasing)
+            )
+        }
+    }
 
-    val rawBufferedPct = if (isOffline) 0f else progress.bufferedPercent.coerceIn(0f, 1f)
-    val smoothBufferedState = animateFloatAsState(
-        targetValue = rawBufferedPct,
-        animationSpec = if (rawBufferedPct == 0f) {
-            snap()
+    val rawBufferedPct = if (isOffline) 0f else maxOf(raw, progress.bufferedPercent.coerceIn(0f, 1f))
+    val bufferedAnimatable = remember { Animatable(rawBufferedPct) }
+    LaunchedEffect(rawBufferedPct, isOffline) {
+        val delta = abs(rawBufferedPct - bufferedAnimatable.value)
+        if (isOffline || rawBufferedPct <= 0f || delta > 0.15f) {
+            bufferedAnimatable.snapTo(rawBufferedPct)
         } else {
-            tween(durationMillis = 180, easing = LinearEasing)
-        },
-        label = "mini_player_buffer"
-    )
+            bufferedAnimatable.animateTo(
+                targetValue = rawBufferedPct,
+                animationSpec = tween(durationMillis = 180, easing = LinearEasing)
+            )
+        }
+    }
 
     val trackBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
     val bufferedColor = if (isDark) Color.White.copy(alpha = 0.44f) else Color.Black.copy(alpha = 0.30f)
@@ -302,12 +308,8 @@ private fun MiniPlayerProgressBar(
             .fillMaxWidth()
             .height(2.5.dp)
             .drawBehind {
-                val smoothVal = smoothProgressState.value
-                val displayed = (if (abs(raw - smoothVal) > 0.12f) raw else smoothVal).coerceIn(0f, 1f)
-                val smoothBufVal = smoothBufferedState.value
-                val bufferedPct = (if (abs(rawBufferedPct - smoothBufVal) > 0.15f) rawBufferedPct else smoothBufVal)
-                    .coerceIn(0f, 1f)
-                val buffered = if (isOffline) 0f else maxOf(displayed, bufferedPct)
+                val displayed = progressAnimatable.value.coerceIn(0f, 1f)
+                val buffered = if (isOffline) 0f else maxOf(displayed, bufferedAnimatable.value).coerceIn(0f, 1f)
 
                 drawRect(color = trackBg)
                 if (buffered > 0f) {

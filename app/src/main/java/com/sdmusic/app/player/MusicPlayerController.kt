@@ -406,14 +406,31 @@ class MusicPlayerController(
             val posSec = max(0L, newPosition.positionMs) / 1000.0
             val wasSeek = reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            val player = currentPlayer()
+            val inspect = rawPlayer(player) ?: player
+            val playbackState = inspect?.playbackState ?: Player.STATE_IDLE
+            val isPlaying = inspect?.isPlaying == true
+            val playWhenReady = inspect?.playWhenReady == true
             if (wasSeek) {
-                lastSeekTargetSec = null
-                val player = currentPlayer()
-                if (player == null || !player.playWhenReady || player.isPlaying) {
+                if (lastSeekTargetSec == null && playbackState == Player.STATE_BUFFERING) {
+                    lastSeekTargetSec = posSec
+                    lastSeekElapsedMs = SystemClock.elapsedRealtime()
+                }
+                if (inspect == null || !playWhenReady || (playbackState == Player.STATE_READY && isPlaying)) {
                     clearSeekRecoveryPending()
                 }
             }
-            _progressState.update { it.copy(currentTimeSec = posSec) }
+            val effectivePosSec = if (playbackState == Player.STATE_BUFFERING) {
+                lastSeekTargetSec ?: _progressState.value.currentTimeSec
+            } else {
+                resolveEffectivePositionSec(
+                    rawPosSec = posSec,
+                    playbackState = playbackState,
+                    isPlaying = isPlaying,
+                    playWhenReady = playWhenReady
+                )
+            }
+            _progressState.update { it.copy(currentTimeSec = effectivePosSec) }
             if (wasSeek) {
                 persistPlaybackSession(commitImmediately = false)
             }
@@ -1377,20 +1394,36 @@ class MusicPlayerController(
         }
 
         if (!resolvedStreamLoading && (playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)) {
-            val rawPosSec = max(0L, player.currentPosition) / 1000.0
-            val posSec = resolveEffectivePositionSec(rawPosSec)
-            val durMs = player.duration
             val prev = _progressState.value
+            val posSec = if (playbackState == Player.STATE_BUFFERING) {
+                lastSeekTargetSec ?: prev.currentTimeSec
+            } else {
+                val rawPosSec = max(0L, player.currentPosition) / 1000.0
+                resolveEffectivePositionSec(
+                    rawPosSec = rawPosSec,
+                    playbackState = playbackState,
+                    isPlaying = actualPlaying,
+                    playWhenReady = playWhenReady
+                )
+            }
+            val durMs = player.duration
             val durSec = if (durMs > 0L && durMs != C.TIME_UNSET) {
                 durMs / 1000.0
             } else {
                 prev.durationSec
             }
             val bufferedPosMs = max(0L, player.bufferedPosition)
-            val bufPct = when {
+            val rawBufPct = when {
                 durMs > 0L && durMs != C.TIME_UNSET ->
                     (bufferedPosMs.toDouble() / durMs.toDouble()).toFloat().coerceIn(0f, 1f)
                 else -> (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
+            }
+            val effectiveDurSec = max(durSec, 0.0)
+            val bufPct = if (playbackState == Player.STATE_BUFFERING && lastSeekTargetSec != null && effectiveDurSec > 0.0) {
+                val lockedPct = (posSec / effectiveDurSec).toFloat().coerceIn(0f, 1f)
+                maxOf(rawBufPct, lockedPct)
+            } else {
+                rawBufPct
             }
             if (
                 abs(posSec - prev.currentTimeSec) >= 0.04 ||
@@ -1399,7 +1432,7 @@ class MusicPlayerController(
             ) {
                 _progressState.value = PlaybackProgressState(
                     currentTimeSec = posSec,
-                    durationSec = max(durSec, 0.0),
+                    durationSec = effectiveDurSec,
                     bufferedPercent = bufPct
                 )
             }
@@ -1443,9 +1476,24 @@ class MusicPlayerController(
         }
     }
 
-    fun resolveEffectivePositionSec(rawPosSec: Double): Double {
+    fun resolveEffectivePositionSec(
+        rawPosSec: Double,
+        playbackState: Int = Player.STATE_READY,
+        isPlaying: Boolean = true,
+        playWhenReady: Boolean = true
+    ): Double {
         val pendingSeek = lastSeekTargetSec ?: return rawPosSec
+        if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE) {
+            return pendingSeek
+        }
+        val settledInReady = playbackState == Player.STATE_READY && (isPlaying || !playWhenReady)
+        if (!settledInReady) {
+            return pendingSeek
+        }
         val elapsed = SystemClock.elapsedRealtime() - lastSeekElapsedMs
+        if (elapsed < SEEK_SETTLE_MIN_MS) {
+            return pendingSeek
+        }
         return if (abs(rawPosSec - pendingSeek) <= 1.5 || elapsed >= 2_500L) {
             lastSeekTargetSec = null
             rawPosSec
@@ -3225,9 +3273,12 @@ class MusicPlayerController(
             pendingRestoredPositionMs = clampedMs
         }
         _progressState.update {
+            val nextDur = max(displayDur, it.durationSec)
+            val seekPct = if (nextDur > 0.0) (clamped / nextDur).toFloat().coerceIn(0f, 1f) else 0f
             it.copy(
                 currentTimeSec = clamped,
-                durationSec = max(displayDur, it.durationSec)
+                durationSec = nextDur,
+                bufferedPercent = maxOf(it.bufferedPercent, seekPct)
             )
         }
         persistPlaybackSession(commitImmediately = false)
@@ -3809,6 +3860,7 @@ class MusicPlayerController(
         internal const val SEEK_SLOW_NETWORK_EXTRA_WAIT_MS = 10_000L
         internal const val SEEK_SMOOTH_LOCKSCREEN_MS = 6_000L
         internal const val SEEK_RECOVERY_NOTIFICATION_GUARD_MS = 12_000L
+        internal const val SEEK_SETTLE_MIN_MS = 400L
         internal const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
         internal const val MAX_AUTO_PLAY_RECOVERY_ATTEMPTS = 3
         internal const val MAX_SEEK_BUFFERING_WAIT_CYCLES = 2

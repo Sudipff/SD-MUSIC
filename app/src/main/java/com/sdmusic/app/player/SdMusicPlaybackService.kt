@@ -36,7 +36,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -898,7 +897,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         internal fun createExtractorsFactory(): DefaultExtractorsFactory =
             DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
 
         @OptIn(UnstableApi::class)
         internal fun createFastStartLoadControl(): DefaultLoadControl =

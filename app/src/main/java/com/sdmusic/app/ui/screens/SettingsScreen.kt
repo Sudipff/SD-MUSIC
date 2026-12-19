@@ -9,6 +9,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,11 +39,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1637,17 +1641,25 @@ private fun SettingsLiquidGlassRow(
     }
     val previewBlurState = rememberBackdropBlurState()
     val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val dropdownRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "liquid_glass_dropdown_rotation"
+    )
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { expanded = !expanded }
+                .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp)
+                .testTag("settings_liquid_glass_row"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1662,28 +1674,60 @@ private fun SettingsLiquidGlassRow(
                     color = colors.textSecondary
                 )
             }
-            Text(
-                text = "Reset",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .clickable {
-                        isDraggingIntensity = false
-                        isDraggingOpacity = false
-                        localIntensity = defaultIntensity
-                        localOpacity = defaultOpacity
-                        onIntensityChange(defaultIntensity)
-                        onOpacityChange(defaultOpacity)
-                    }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .testTag("settings_liquid_glass_reset")
-            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
+            ) {
+                Text(
+                    text = "Reset",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            isDraggingIntensity = false
+                            isDraggingOpacity = false
+                            localIntensity = defaultIntensity
+                            localOpacity = defaultOpacity
+                            onIntensityChange(defaultIntensity)
+                            onOpacityChange(defaultOpacity)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("settings_liquid_glass_reset")
+                )
+            }
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("settings_liquid_glass_dropdown")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.cd_collapse_liquid_glass else R.string.cd_expand_liquid_glass
+                    ),
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = dropdownRotation }
+                )
+            }
         }
 
-        // Live interactive Liquid Glass preview card over vibrant artwork-style shapes
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(240)) + fadeIn(animationSpec = tween(200)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Live interactive Liquid Glass preview card over vibrant artwork-style shapes
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1914,6 +1958,8 @@ private fun SettingsLiquidGlassRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
+            }
+        }
             }
         }
     }
