@@ -50,10 +50,13 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalLiquidGlassIntensity
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import kotlin.math.roundToInt
 
 private val AUDIO_QUALITY_CHOICES = listOf(64, 128, 192, 256, 320)
 
@@ -119,6 +122,7 @@ fun SettingsScreen(
     onToggleLanguage: (String) -> Unit,
     onResetLanguages: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSetLiquidGlassIntensity: (Float) -> Unit = {},
     onSelectNowPlayingStyle: (NowPlayingStyle) -> Unit,
     onSelectAppIconStyle: (AppIconStyle) -> Unit,
     onSelectLyricsStyle: (LyricsStyle) -> Unit,
@@ -178,12 +182,13 @@ fun SettingsScreen(
     val showAccountGroup = showAccountRow || showSyncRow
 
     val showThemeRow = matches("theme", "dark", "light", "system", "appearance")
+    val showLiquidGlassRow = matches("liquid glass", "glass", "blur", "transparency", "frost", "intensity", "opacity")
     val showNowPlayingRow = matches("now playing", "apple music", "player", "style", "glass")
     val showAppIconRow = matches("app icon", "liquid glass", "icon")
     val showLyricsStyleRow = matches("lyrics style", "apple music", "centered", "compact")
     val showAnimLyricsRow = matches("animated lyrics background", "motion", "blur", "aura")
     val showPulseBeatRow = matches("pulse to the beat", "bass", "swells", "beat")
-    val showInterfaceGroup = showThemeRow || showNowPlayingRow || showAppIconRow ||
+    val showInterfaceGroup = showThemeRow || showLiquidGlassRow || showNowPlayingRow || showAppIconRow ||
         showLyricsStyleRow || showAnimLyricsRow || showPulseBeatRow
 
     val showLanguagesRow = matches("music languages", "language", "bengali", "hindi", "english", "filter")
@@ -413,6 +418,15 @@ fun SettingsScreen(
                                     colors = colors,
                                     onClick = { showThemeDialog = true },
                                     testTag = "settings_theme_row"
+                                )
+                                added = true
+                            }
+                            if (showLiquidGlassRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsLiquidGlassRow(
+                                    intensity = prefs.liquidGlassIntensity,
+                                    colors = colors,
+                                    onIntensityChange = onSetLiquidGlassIntensity
                                 )
                                 added = true
                             }
@@ -1456,6 +1470,218 @@ private fun SettingsSectionBlock(
                 modifier = Modifier.fillMaxWidth(),
                 content = content
             )
+        }
+    }
+}
+
+@Composable
+private fun SettingsLiquidGlassRow(
+    intensity: Float,
+    colors: DarkGlassSettingsColors,
+    onIntensityChange: (Float) -> Unit
+) {
+    var localIntensity by remember { mutableFloatStateOf(intensity.coerceIn(0f, 1.5f)) }
+    var isDragging by remember { mutableStateOf(false) }
+    LaunchedEffect(intensity, isDragging) {
+        if (!isDragging) {
+            localIntensity = intensity.coerceIn(0f, 1.5f)
+        }
+    }
+
+    val percent = (localIntensity * 100f).roundToInt().coerceIn(0, 150)
+    val presetLabel = when {
+        percent == 0 -> "Off"
+        percent < 75 -> "Light"
+        percent <= 115 -> "Standard"
+        else -> "Strong"
+    }
+    val previewBlurState = rememberBackdropBlurState()
+    val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Liquid Glass intensity",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "$presetLabel · Controls blur, translucency & shine",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                modifier = Modifier.testTag("settings_liquid_glass_value")
+            )
+        }
+
+        // Live interactive Liquid Glass preview card over vibrant artwork-style shapes
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(74.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(0.8.dp, colors.cardBorder, RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .backdropBlurSource(previewBlurState)
+                    .background(
+                        Brush.linearGradient(
+                            colors = if (colors.isDark) {
+                                listOf(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0xFFEC4899))
+                            } else {
+                                listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFF472B6))
+                            }
+                        )
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .align(Alignment.TopStart)
+                        .offset(x = 18.dp, y = (-10).dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFDE047).copy(alpha = 0.65f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .align(Alignment.BottomEnd)
+                        .offset(x = (-12).dp, y = 18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2DD4BF).copy(alpha = 0.72f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .align(Alignment.Center)
+                        .offset(x = (-42).dp, y = 12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.45f))
+                )
+            }
+
+            CompositionLocalProvider(LocalLiquidGlassIntensity provides localIntensity) {
+                GlossyGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(44.dp)
+                        .testTag("settings_liquid_glass_preview"),
+                    shape = CircleShape,
+                    shadowElevation = 4.dp,
+                    frostedAlpha = if (colors.isDark) 0.16f else 0.28f,
+                    specularStrength = 0.95f,
+                    backdropBlurState = previewBlurState,
+                    blurRadius = 26.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Live Glass Preview",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = presetLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (colors.isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Slider(
+                value = localIntensity,
+                onValueChange = { updated ->
+                    isDragging = true
+                    localIntensity = updated.coerceIn(0f, 1.5f)
+                },
+                onValueChangeFinished = {
+                    isDragging = false
+                    val snapped = ((localIntensity * 100f).roundToInt().coerceIn(0, 150)) / 100f
+                    localIntensity = snapped
+                    onIntensityChange(snapped)
+                },
+                valueRange = 0f..1.5f,
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_liquid_glass_slider")
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Off",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "100% default",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            isDragging = false
+                            localIntensity = 1.0f
+                            onIntensityChange(1.0f)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("settings_liquid_glass_reset")
+                )
+                Text(
+                    text = "150%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
         }
     }
 }

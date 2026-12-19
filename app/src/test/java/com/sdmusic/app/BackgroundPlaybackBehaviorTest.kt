@@ -21,6 +21,7 @@ import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.PlaybackActionDelegate
 import com.sdmusic.app.player.SdMusicPlaybackService
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -206,10 +207,76 @@ class BackgroundPlaybackBehaviorTest {
         player.playWhenReady = false
 
         service.triggerNotificationRefresh(forceForeground = false)
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
 
         assertEquals(1, service.updateNotificationCalls)
         assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun triggerNotificationRefresh_coalescesRapidBurstsIntoSingleUpdate() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        repeat(5) {
+            service.triggerNotificationRefresh(forceForeground = false)
+        }
+        // Before debounce expires, no redundant notification update has fired yet
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, service.updateNotificationCalls)
+
+        // After debounce window elapses, exactly 1 clean notification update fires
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
+        assertEquals(1, service.updateNotificationCalls)
+    }
+
+    @Test
+    fun startForegroundPlaybackIfPossible_skipsRedundantServiceStartWhenNotificationAlreadyActive() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Playing")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        // Clear any prior started-service intents recorded during setup
+        val shadowApp = Shadows.shadowOf(context as Application)
+        while (shadowApp.nextStartedService != null) { /* drain */ }
+
+        SdMusicPlaybackService.startForegroundPlaybackIfPossible(context, "Song", "Artist")
+        assertTrue(shadowApp.nextStartedService == null)
+
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
+        assertEquals(1, service.updateNotificationCalls)
+    }
+
+    @Test
+    fun liquidGlassIntensity_defaultsToOneNormalizesAndPersistsLocallyWithoutCloudOverwrite() = runBlocking {
+        assertEquals(1.0f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
+        assertEquals(1.0f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(Float.NaN), 0.001f)
+        assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(-0.5f), 0.001f)
+        assertEquals(1.5f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(2.4f), 0.001f)
+
+        prefsRepository.setLiquidGlassIntensity(0.45f)
+        assertEquals(0.45f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
+
+        // Cloud preference sync must NOT reset device-local liquid glass intensity
+        prefsRepository.applyCloudPreferences(MusicUserPreferences(liquidGlassIntensity = 1.0f))
+        assertEquals(0.45f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
     }
 
     @Test

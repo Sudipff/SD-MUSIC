@@ -869,6 +869,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onToggleLanguage = viewModel::toggleLanguage,
         onResetLanguages = viewModel::resetLanguages,
         onSelectThemeMode = viewModel::setThemeMode,
+        onSetLiquidGlassIntensity = viewModel::setLiquidGlassIntensity,
         onSelectNowPlayingStyle = viewModel::setNowPlayingStyle,
         onSelectAppIconStyle = viewModel::setAppIconStyle,
         onSelectLyricsStyle = viewModel::setLyricsStyle,

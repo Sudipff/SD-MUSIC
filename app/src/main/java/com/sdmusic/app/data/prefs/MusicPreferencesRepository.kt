@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -50,7 +51,8 @@ data class MusicUserPreferences(
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
     val keepPlaybackWhenAppClosed: Boolean = true,
-    val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO
+    val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
+    val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
 ) {
     fun sameSettingsAs(other: MusicUserPreferences): Boolean =
         searchSource == other.searchSource &&
@@ -85,6 +87,7 @@ class MusicPreferencesRepository(private val context: Context) {
         val ENDLESS_QUEUE = booleanPreferencesKey("endless_queue_v1")
         val KEEP_PLAYBACK_WHEN_APP_CLOSED = booleanPreferencesKey("keep_playback_when_app_closed_v1")
         val MAIN_LYRICS_PROVIDER = stringPreferencesKey("main_lyrics_provider_v1")
+        val LIQUID_GLASS_INTENSITY = floatPreferencesKey("liquid_glass_intensity_v1")
     }
 
     @Volatile
@@ -118,7 +121,10 @@ class MusicPreferencesRepository(private val context: Context) {
                 pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT] ?: false,
                 endlessQueue = prefs[Keys.ENDLESS_QUEUE] ?: true,
                 keepPlaybackWhenAppClosed = keepPlayback,
-                mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER])
+                mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER]),
+                liquidGlassIntensity = normalizeLiquidGlassIntensity(
+                    prefs[Keys.LIQUID_GLASS_INTENSITY] ?: DEFAULT_LIQUID_GLASS_INTENSITY
+                )
             )
         }
         .distinctUntilChanged()
@@ -211,6 +217,13 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLiquidGlassIntensity(intensity: Float) {
+        val safeValue = normalizeLiquidGlassIntensity(intensity)
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.LIQUID_GLASS_INTENSITY] = safeValue
+        }
+    }
+
     suspend fun toggleFavoriteTrack(videoId: String): Boolean {
         var added = false
         context.musicPrefsDataStore.edit { prefs ->
@@ -262,6 +275,15 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     companion object {
+        const val MIN_LIQUID_GLASS_INTENSITY = 0.0f
+        const val MAX_LIQUID_GLASS_INTENSITY = 1.5f
+        const val DEFAULT_LIQUID_GLASS_INTENSITY = 1.0f
+
+        fun normalizeLiquidGlassIntensity(value: Float): Float {
+            if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_INTENSITY
+            return value.coerceIn(MIN_LIQUID_GLASS_INTENSITY, MAX_LIQUID_GLASS_INTENSITY)
+        }
+
         private const val SERVICE_FLAGS_PREFS = "sd_music_service_flags"
         private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed"
 

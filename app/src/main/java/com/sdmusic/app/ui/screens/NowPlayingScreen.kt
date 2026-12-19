@@ -13,11 +13,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1743,6 +1746,28 @@ private fun AppleProgressDeck(
     var barWidthPx by remember { mutableIntStateOf(1) }
 
     val displayedFraction = if (isScrubbing) scrubFraction else progress.progressPercent.coerceIn(0f, 1f)
+    val rawBufferedFraction = progress.bufferedPercent.coerceIn(0f, 1f)
+    val targetBufferedFraction = if (isOffline) {
+        0f
+    } else if (isScrubbing) {
+        rawBufferedFraction
+    } else {
+        maxOf(displayedFraction, rawBufferedFraction)
+    }.coerceIn(0f, 1f)
+    val smoothBufferedFraction by animateFloatAsState(
+        targetValue = targetBufferedFraction,
+        animationSpec = if (isScrubbing || targetBufferedFraction == 0f) {
+            snap()
+        } else {
+            tween(durationMillis = 180, easing = LinearEasing)
+        },
+        label = "apple_progress_buffer"
+    )
+    val displayedBufferedFraction = if (kotlin.math.abs(targetBufferedFraction - smoothBufferedFraction) > 0.15f) {
+        targetBufferedFraction
+    } else {
+        smoothBufferedFraction
+    }.coerceIn(0f, 1f)
     val currentSec = displayedFraction * duration
     val remainingSec = (duration - currentSec).coerceAtLeast(0.0)
 
@@ -1785,6 +1810,16 @@ private fun AppleProgressDeck(
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.24f))
             ) {
+                if (!isOffline && displayedBufferedFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(displayedBufferedFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.44f))
+                            .testTag("now_playing_buffer_bar")
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(displayedFraction)

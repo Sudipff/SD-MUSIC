@@ -76,6 +76,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var lastLoadingTitle = ""
     @Volatile
     private var lastLoadingArtist = ""
+    internal var notificationRefreshDebounceMs: Long = NOTIFICATION_REFRESH_DEBOUNCE_MS
+    private val debouncedRefreshRunnable = Runnable {
+        dispatchNotificationRefreshNow(forceForeground = false)
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -195,12 +199,23 @@ open class SdMusicPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val bitmapHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(BITMAP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(BITMAP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(BITMAP_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+        val bitmapDataSourceFactory = DefaultDataSource.Factory(
+            this,
+            OkHttpDataSource.Factory(bitmapHttpClient).setUserAgent(defaultUserAgent)
+        )
         val executor = Executors.newFixedThreadPool(3)
         bitmapExecutor = executor
         val bitmapLoader = CacheBitmapLoader(
             DataSourceBitmapLoader(
                 MoreExecutors.listeningDecorator(executor),
-                dataSourceFactory
+                bitmapDataSourceFactory
             )
         )
 
@@ -332,22 +347,38 @@ open class SdMusicPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun triggerNotificationRefresh(forceForeground: Boolean = false) {
         if (stoppedForTaskRemoval) return
-        mainHandler.post {
-            if (stoppedForTaskRemoval) return@post
-            val session = mediaSession ?: return@post
-            val player = session.player
-            val delegate = playbackDelegate()
-            val isTransitioning = delegate?.isTransitioningTrack() == true
-            val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
-            if (!isTransitioning && !hasLoadedActiveTrack && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
-                return@post
+        if (forceForeground) {
+            mainHandler.removeCallbacks(debouncedRefreshRunnable)
+            mainHandler.post {
+                dispatchNotificationRefreshNow(forceForeground = true)
             }
-            runCatching {
-                onUpdateNotification(
-                    session,
-                    forceForeground || player.playWhenReady || isTransitioning || hasLoadedActiveTrack
-                )
-            }
+            return
+        }
+        mainHandler.removeCallbacks(debouncedRefreshRunnable)
+        val delayMs = notificationRefreshDebounceMs
+        if (delayMs <= 0L) {
+            mainHandler.post(debouncedRefreshRunnable)
+        } else {
+            mainHandler.postDelayed(debouncedRefreshRunnable, delayMs)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun dispatchNotificationRefreshNow(forceForeground: Boolean) {
+        if (stoppedForTaskRemoval) return
+        val session = mediaSession ?: return
+        val player = session.player
+        val delegate = playbackDelegate()
+        val isTransitioning = delegate?.isTransitioningTrack() == true
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
+        if (!isTransitioning && !hasLoadedActiveTrack && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
+            return
+        }
+        runCatching {
+            onUpdateNotification(
+                session,
+                forceForeground || player.playWhenReady || isTransitioning || hasLoadedActiveTrack
+            )
         }
     }
 
@@ -424,6 +455,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(debouncedRefreshRunnable)
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (activeService === this) {
             activeService = null
@@ -553,6 +585,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
         const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
+        internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 260L
+        private const val BITMAP_CONNECT_TIMEOUT_SECONDS = 8L
+        private const val BITMAP_READ_TIMEOUT_SECONDS = 10L
+        private const val BITMAP_WRITE_TIMEOUT_SECONDS = 10L
         private const val EXTRA_LOADING_TITLE = "com.sdmusic.app.EXTRA_LOADING_TITLE"
         private const val EXTRA_LOADING_ARTIST = "com.sdmusic.app.EXTRA_LOADING_ARTIST"
 
@@ -599,6 +635,17 @@ open class SdMusicPlaybackService : MediaSessionService() {
             artist: String = ""
         ) {
             val appCtx = context.applicationContext
+            val existingService = activeService
+            if (existingService != null &&
+                !existingService.stoppedForTaskRemoval &&
+                !pendingForegroundRecovery &&
+                hasActivePlaybackNotification(appCtx)
+            ) {
+                if (title.isNotBlank()) existingService.lastLoadingTitle = title
+                if (artist.isNotBlank()) existingService.lastLoadingArtist = artist
+                existingService.triggerNotificationRefresh(forceForeground = false)
+                return
+            }
             val intent = Intent(appCtx, SdMusicPlaybackService::class.java).apply {
                 action = ACTION_START_FOREGROUND_PLAYBACK
                 if (title.isNotBlank()) putExtra(EXTRA_LOADING_TITLE, title)

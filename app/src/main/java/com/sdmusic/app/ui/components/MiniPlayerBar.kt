@@ -223,7 +223,8 @@ fun MiniPlayerBar(
 
             MiniPlayerProgressBar(
                 progressStateFlow = progressStateFlow,
-                isPlaying = playerState.isPlaying
+                isPlaying = playerState.isPlaying,
+                isOffline = playerState.isPlayingOffline
             )
         }
     }
@@ -233,7 +234,8 @@ fun MiniPlayerBar(
 @Composable
 private fun MiniPlayerProgressBar(
     progressStateFlow: StateFlow<PlaybackProgressState>,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    isOffline: Boolean
 ) {
     val isDark = isSdDarkTheme()
     val progress by progressStateFlow.collectAsStateWithLifecycle()
@@ -248,15 +250,25 @@ private fun MiniPlayerProgressBar(
         label = "mini_player_progress_120hz"
     )
 
+    val rawBufferedPct = if (isOffline) 0f else progress.bufferedPercent.coerceIn(0f, 1f)
+    val smoothBufferedState = animateFloatAsState(
+        targetValue = rawBufferedPct,
+        animationSpec = if (rawBufferedPct == 0f) {
+            snap()
+        } else {
+            tween(durationMillis = 180, easing = LinearEasing)
+        },
+        label = "mini_player_buffer"
+    )
+
     val trackBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
-    val bufferedColor = if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.18f)
+    val bufferedColor = if (isDark) Color.White.copy(alpha = 0.44f) else Color.Black.copy(alpha = 0.30f)
     val activeBrush = remember(isDark) {
         Brush.horizontalGradient(
             colors = if (isDark) listOf(Color(0xFF8FD3FE), Color(0xFFFFFFFF))
             else listOf(Color(0xFF0284C7), Color(0xFF4F46E5))
         )
     }
-    val bufferedPct = progress.bufferedPercent.coerceIn(0f, 1f)
 
     Spacer(
         modifier = Modifier
@@ -265,7 +277,10 @@ private fun MiniPlayerProgressBar(
             .drawBehind {
                 val smoothVal = smoothProgressState.value
                 val displayed = (if (abs(raw - smoothVal) > 0.12f) raw else smoothVal).coerceIn(0f, 1f)
-                val buffered = maxOf(displayed, bufferedPct)
+                val smoothBufVal = smoothBufferedState.value
+                val bufferedPct = (if (abs(rawBufferedPct - smoothBufVal) > 0.15f) rawBufferedPct else smoothBufVal)
+                    .coerceIn(0f, 1f)
+                val buffered = if (isOffline) 0f else maxOf(displayed, bufferedPct)
 
                 drawRect(color = trackBg)
                 if (buffered > 0f) {

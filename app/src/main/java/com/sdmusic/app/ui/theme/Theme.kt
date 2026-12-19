@@ -214,11 +214,14 @@ private fun animatedColorScheme(target: ColorScheme): ColorScheme = target.copy(
     outline = animateThemeColor(target.outline, "theme_outline")
 )
 
+val LocalLiquidGlassIntensity = androidx.compose.runtime.compositionLocalOf { 1.0f }
+
 private const val GLOBAL_FONT_SCALE_BOOST = 1.03f
 
 @Composable
 fun SdMusicTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    liquidGlassIntensity: Float = 1.0f,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themeMode) {
@@ -248,7 +251,15 @@ fun SdMusicTheme(
         }
     }
 
-    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    val clampedGlassIntensity = if (liquidGlassIntensity.isFinite()) {
+        liquidGlassIntensity.coerceIn(0f, 1.5f)
+    } else {
+        1.0f
+    }
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalLiquidGlassIntensity provides clampedGlassIntensity
+    ) {
         MaterialTheme(
             colorScheme = animatedColorScheme(targetScheme),
             typography = SdMusicTypography,

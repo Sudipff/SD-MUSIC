@@ -64,7 +64,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by musicViewModel.themeMode.collectAsStateWithLifecycle()
-            SdMusicTheme(themeMode = themeMode) {
+            val liquidGlassIntensity by musicViewModel.liquidGlassIntensity.collectAsStateWithLifecycle()
+            SdMusicTheme(
+                themeMode = themeMode,
+                liquidGlassIntensity = liquidGlassIntensity
+            ) {
                 SdMusicApp(viewModel = musicViewModel)
             }
         }

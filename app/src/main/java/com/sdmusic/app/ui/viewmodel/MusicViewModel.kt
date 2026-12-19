@@ -167,6 +167,15 @@ class MusicViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.DARK)
 
+    val liquidGlassIntensity: StateFlow<Float> = preferences
+        .map { it.liquidGlassIntensity }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+        )
+
     val playerState: StateFlow<MusicPlayerUiState> = playerController.state
 
     val progressState: StateFlow<PlaybackProgressState> = playerController.progressState
@@ -1126,6 +1135,18 @@ class MusicViewModel(
                 throw e
             } catch (_: Exception) {
                 showErrorNotice("Could not save theme preference.")
+            }
+        }
+    }
+
+    fun setLiquidGlassIntensity(intensity: Float) {
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setLiquidGlassIntensity(intensity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Could not save liquid glass preference.")
             }
         }
     }

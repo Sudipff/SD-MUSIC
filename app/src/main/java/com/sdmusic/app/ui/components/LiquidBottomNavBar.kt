@@ -266,7 +266,7 @@ fun LiquidBottomNavBar(
                     contentDescription = "Search",
                     tint = searchTint,
                     modifier = Modifier
-                        .size(if (isNarrow) 23.dp else 26.dp)
+                        .size(if (isNarrow) 21.dp else 23.dp)
                         .graphicsLayer {
                             scaleX = searchIconScale
                             scaleY = searchIconScale
