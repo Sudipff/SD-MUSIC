@@ -345,7 +345,9 @@ class MusicRepository(
 
     suspend fun cacheFullTrackStream(
         videoId: String,
-        option: MusicAudioStreamOption
+        option: MusicAudioStreamOption,
+        priorityStartPositionMs: Long = 0L,
+        trackDurationMs: Long = 0L
     ): Boolean = withContext(Dispatchers.IO) {
         val ctx = cacheContext ?: return@withContext false
         val client = prebufferClient ?: return@withContext false
@@ -362,6 +364,8 @@ class MusicRepository(
             streamHttpClient = client,
             streamUrl = option.url,
             customCacheKey = stableKey,
+            priorityStartPositionMs = priorityStartPositionMs,
+            trackDurationMs = trackDurationMs,
             shouldContinue = { coroutineContext.isActive }
         )
     }

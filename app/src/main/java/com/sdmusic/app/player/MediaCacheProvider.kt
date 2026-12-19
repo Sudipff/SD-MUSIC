@@ -242,6 +242,37 @@ object MediaCacheProvider {
         return prefixEnd
     }
 
+    internal fun estimateSeekByteOffset(
+        contentLength: Long,
+        seekPositionMs: Long,
+        durationMs: Long
+    ): Long {
+        if (contentLength <= 0L || durationMs <= 0L || seekPositionMs <= 0L) return 0L
+        val fraction = (seekPositionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 0.98)
+        val rawOffset = (fraction * contentLength.toDouble()).toLong()
+        // Step back slightly so the audio sync frame immediately preceding the target is included
+        return (rawOffset - SEEK_PRIORITY_BACKSTEP_BYTES).coerceIn(0L, (contentLength - 1L).coerceAtLeast(0L))
+    }
+
+    internal fun getContiguousCachedPrefixBytesFrom(
+        context: Context,
+        cacheKey: String,
+        startOffset: Long
+    ): Long {
+        if (cacheKey.isBlank()) return startOffset.coerceAtLeast(0L)
+        val safeStart = startOffset.coerceAtLeast(0L)
+        val cache = getCache(context)
+        var cursor = safeStart
+        for (span in cache.getCachedSpans(cacheKey)) {
+            if (!span.isCached) continue
+            val spanEnd = span.position + span.length
+            if (spanEnd <= cursor) continue
+            if (span.position > cursor) break
+            cursor = spanEnd
+        }
+        return cursor
+    }
+
     fun isKeyFullyCached(context: Context, cacheKey: String): Boolean {
         if (cacheKey.isBlank()) return false
         val cache = getCache(context)
@@ -250,12 +281,16 @@ object MediaCacheProvider {
         return cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength
     }
 
+    private const val SEEK_PRIORITY_BACKSTEP_BYTES: Long = 64L * 1024L
+
     fun cacheFullStream(
         context: Context,
         streamHttpClient: OkHttpClient,
         streamUrl: String,
         customCacheKey: String? = null,
         maxBytes: Long = FULL_TRACK_CACHE_MAX_BYTES,
+        priorityStartPositionMs: Long = 0L,
+        trackDurationMs: Long = 0L,
         shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted }
     ): Boolean {
         if (streamUrl.isBlank() || !shouldContinue()) return false
@@ -265,27 +300,7 @@ object MediaCacheProvider {
         if (knownLength > 0L && cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength) {
             return true
         }
-        // Resume after the contiguous cached prefix so we do not re-download or contend with
-        // bytes ExoPlayer has already fetched and written to disk.
-        val startPos = getContiguousCachedPrefixBytes(context, cacheKey).coerceAtLeast(0L)
-        if (knownLength > 0L && startPos >= knownLength) {
-            return true
-        }
-        val remainingLength = if (knownLength > 0L) {
-            (knownLength - startPos).coerceAtLeast(1L)
-        } else {
-            (maxBytes - startPos).coerceAtLeast(0L)
-        }
-        if (remainingLength <= 0L) return false
 
-        val dataSpecBuilder = DataSpec.Builder()
-            .setUri(Uri.parse(streamUrl))
-            .setPosition(startPos)
-            .setLength(remainingLength)
-        if (!customCacheKey.isNullOrBlank()) {
-            dataSpecBuilder.setKey(customCacheKey)
-        }
-        val dataSpec = dataSpecBuilder.build()
         val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
         val httpFactory = OkHttpDataSource.Factory(effectiveClient)
             .setUserAgent(DEFAULT_USER_AGENT)
@@ -295,8 +310,53 @@ object MediaCacheProvider {
                 throw CancellationException("Full track cache cancelled")
             }
         }
+
+        fun cacheRange(pos: Long, len: Long) {
+            if (len <= 0L || !shouldContinue()) return
+            val builder = DataSpec.Builder()
+                .setUri(Uri.parse(streamUrl))
+                .setPosition(pos)
+                .setLength(len)
+            if (!customCacheKey.isNullOrBlank()) {
+                builder.setKey(customCacheKey)
+            }
+            CacheWriter(cacheDataSource, builder.build(), null, progressListener).cache()
+        }
+
         return try {
-            CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
+            val priorityOffset = if (priorityStartPositionMs > 0L && knownLength > 0L && trackDurationMs > 0L) {
+                estimateSeekByteOffset(knownLength, priorityStartPositionMs, trackDurationMs)
+            } else {
+                0L
+            }
+
+            if (priorityOffset > 0L && knownLength > 0L) {
+                // Phase 1: prioritize the region starting at the seek point so playback never stalls
+                val tailStart = getContiguousCachedPrefixBytesFrom(context, cacheKey, priorityOffset)
+                if (tailStart < knownLength) {
+                    cacheRange(tailStart, (knownLength - tailStart).coerceAtLeast(1L))
+                }
+                // Phase 2: backfill any uncached prefix before the seek point to finish 100% cache
+                val headStart = getContiguousCachedPrefixBytes(context, cacheKey).coerceAtLeast(0L)
+                if (headStart < priorityOffset) {
+                    cacheRange(headStart, (priorityOffset - headStart).coerceAtLeast(1L))
+                }
+            } else {
+                // Resume after the contiguous cached prefix so we do not re-download or contend with
+                // bytes ExoPlayer has already fetched and written to disk.
+                val startPos = getContiguousCachedPrefixBytes(context, cacheKey).coerceAtLeast(0L)
+                if (knownLength > 0L && startPos >= knownLength) {
+                    return true
+                }
+                val remainingLength = if (knownLength > 0L) {
+                    (knownLength - startPos).coerceAtLeast(1L)
+                } else {
+                    (maxBytes - startPos).coerceAtLeast(0L)
+                }
+                if (remainingLength <= 0L) return false
+                cacheRange(startPos, remainingLength)
+            }
+
             val finalLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
             if (finalLength > 0L) {
                 cache.getCachedBytes(cacheKey, 0L, finalLength) >= finalLength

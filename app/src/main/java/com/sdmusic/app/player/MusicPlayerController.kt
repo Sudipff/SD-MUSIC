@@ -217,6 +217,7 @@ class MusicPlayerController(
     @Volatile
     private var activeTrackListenedMs: Long = 0L
     private var lastListenTickElapsedMs: Long = 0L
+    private var lastSeekCacheTargetMs: Long = -1L
     private var autoSaveJob: Job? = null
     private var hasAttemptedExpiredUrlRefresh = false
     private var lastExpiredUrlRefreshElapsedMs: Long = 0L
@@ -1178,6 +1179,7 @@ class MusicPlayerController(
         activeTrackListenedVideoId = null
         activeTrackListenedMs = 0L
         lastListenTickElapsedMs = 0L
+        lastSeekCacheTargetMs = -1L
         pausedForNetworkDrop = false
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
@@ -1939,6 +1941,72 @@ class MusicPlayerController(
         }
     }
 
+    private fun reprioritizeCacheForSeek(targetMs: Long, durationMs: Long) {
+        val st = _state.value
+        if (st.isPlayingOffline || st.isActiveTrackCached || targetMs <= 0L || durationMs <= 0L) return
+        val cacheKey = activeTrackCachedKey ?: return
+        val option = activeTrackCachedOption ?: return
+        val track = activeTrackCachedItem ?: return
+        if (track.videoId != st.activeTrack?.videoId) return
+        if (lastSeekCacheTargetMs >= 0L &&
+            abs(targetMs - lastSeekCacheTargetMs) < 1_500L &&
+            fullTrackCacheJob?.isActive == true
+        ) {
+            return
+        }
+        val sessionId = playbackSessionCounter.get()
+        lastSeekCacheTargetMs = targetMs
+        fullTrackCacheJob?.cancel()
+        fullTrackCacheJob = scope.launch(Dispatchers.IO) {
+            if (repository.isTrackFullyCached(cacheKey)) {
+                if (sessionId == playbackSessionCounter.get() && _state.value.activeTrack?.videoId == track.videoId) {
+                    _state.update { it.copy(isActiveTrackCached = true) }
+                    maybeTriggerAutoSaveForActiveTrack()
+                }
+                return@launch
+            }
+            var attempt = 0
+            while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
+                if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
+                if (repository.isTrackFullyCached(cacheKey)) {
+                    _state.update { it.copy(isActiveTrackCached = true) }
+                    maybeTriggerAutoSaveForActiveTrack()
+                    return@launch
+                }
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (!onlineNow) {
+                    if (attempt >= FULL_TRACK_CACHE_MAX_RETRIES) return@launch
+                    attempt += 1
+                    delay(FULL_TRACK_CACHE_RETRY_DELAY_MS * attempt)
+                    continue
+                }
+                val completed = try {
+                    repository.cacheFullTrackStream(
+                        videoId = track.videoId,
+                        option = option,
+                        priorityStartPositionMs = targetMs,
+                        trackDurationMs = durationMs
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (completed) {
+                    if (sessionId == playbackSessionCounter.get() && _state.value.activeTrack?.videoId == track.videoId) {
+                        _state.update { it.copy(isActiveTrackCached = true) }
+                        maybeTriggerAutoSaveForActiveTrack()
+                    }
+                    return@launch
+                }
+                attempt += 1
+                if (attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
+                    delay(FULL_TRACK_CACHE_RETRY_DELAY_MS * attempt)
+                }
+            }
+        }
+    }
+
     private fun buildTrackMediaMetadata(
         track: QueueTrack,
         details: MusicSongDetails?
@@ -2428,6 +2496,7 @@ class MusicPlayerController(
                 clearSeekRecoveryPending()
             }
             player!!.seekTo(clampedMs)
+            reprioritizeCacheForSeek(clampedMs, (displayDur * 1000.0).toLong())
         } else if (activeId != null) {
             clearSeekRecoveryPending()
             pendingRestoredPositionMs = clampedMs
@@ -2902,6 +2971,7 @@ class MusicPlayerController(
         activeTrackListenedVideoId = null
         activeTrackListenedMs = 0L
         lastListenTickElapsedMs = 0L
+        lastSeekCacheTargetMs = -1L
         pausedForNetworkDrop = false
         currentPlayer()?.let {
             it.playWhenReady = false
