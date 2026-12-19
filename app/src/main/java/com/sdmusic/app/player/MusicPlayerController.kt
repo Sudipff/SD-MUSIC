@@ -1249,7 +1249,8 @@ class MusicPlayerController(
 
         // Silence and pause previous audio WITHOUT calling stop() or clearMediaItems(), so ExoPlayer
         // never drops to STATE_IDLE / 0 items and the MediaSession + notification never flicker or stop.
-        SdMusicPlaybackService.startForegroundPlaybackIfPossible(context, track.title, track.artist)
+        // Keep CPU WakeLock + WifiLock + foreground pinned across the entire track transition gap.
+        SdMusicPlaybackService.onTrackTransitionStarted(context, track.title, track.artist)
         val activePlayer = currentPlayer()
         if (activePlayer != null) {
             activePlayer.volume = 0f
@@ -1516,6 +1517,24 @@ class MusicPlayerController(
                 SdMusicPlaybackService.refreshNotification()
                 if (!isOfflineSource && shouldHideTrackForException(err, onlineNow)) {
                     onTrackFailed?.invoke(track, playbackErr, null)
+                }
+                if (!isOfflineSource) {
+                    if (!onlineNow || code == PlaybackErrorCode.NETWORK) {
+                        pausedForNetworkDrop = true
+                        scheduleOfflineReconnectCheck(track.videoId, sessionId)
+                    } else if (code == PlaybackErrorCode.TIMEOUT && smartAutoRetryCount < MAX_SMART_AUTO_RETRIES) {
+                        smartAutoRetryCount += 1
+                        scope.launch {
+                            delay(1_200L)
+                            if (sessionId == playbackSessionCounter.get() &&
+                                _state.value.activeTrack?.videoId == track.videoId &&
+                                !_state.value.isPlaying &&
+                                !_state.value.streamLoading
+                            ) {
+                                retryCurrentTrack()
+                            }
+                        }
+                    }
                 }
             }
 

@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
@@ -72,6 +73,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var bitmapExecutor: java.util.concurrent.ExecutorService? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var stoppedForTaskRemoval = false
@@ -79,12 +81,69 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var lastLoadingTitle = ""
     @Volatile
     private var lastLoadingArtist = ""
+    @Volatile
+    private var keepAliveScheduled = false
     internal var notificationRefreshDebounceMs: Long = NOTIFICATION_REFRESH_DEBOUNCE_MS
+    internal var keepAliveIntervalMs: Long = KEEP_ALIVE_INTERVAL_MS
     private val debouncedRefreshRunnable = Runnable {
         dispatchNotificationRefreshNow(forceForeground = false)
     }
+    private val keepAliveRunnable: Runnable = object : Runnable {
+        override fun run() {
+            keepAliveScheduled = false
+            if (stoppedForTaskRemoval) {
+                releaseBackgroundLocksSafe()
+                return
+            }
+            val session = mediaSession ?: return
+            val player = session.player
+            val delegate = playbackDelegate()
+            val isTransitioning = delegate?.isTransitioningTrack() == true
+            val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
+            val shouldStayActive = isTransitioning || (
+                hasLoadedActiveTrack &&
+                    player.playWhenReady &&
+                    player.playbackState != Player.STATE_ENDED
+                )
+            if (!shouldStayActive) {
+                releaseBackgroundLocksSafe()
+                return
+            }
+            acquireBackgroundLocksSafe()
+            if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
+                pendingForegroundRecovery = false
+                dispatchNotificationRefreshNow(forceForeground = true)
+            }
+            scheduleKeepAliveTick()
+        }
+    }
 
-    private fun acquireWifiLockSafe() {
+    private fun scheduleKeepAliveTick() {
+        if (keepAliveScheduled || stoppedForTaskRemoval) return
+        keepAliveScheduled = true
+        mainHandler.postDelayed(keepAliveRunnable, keepAliveIntervalMs)
+    }
+
+    private fun cancelKeepAliveTick() {
+        keepAliveScheduled = false
+        mainHandler.removeCallbacks(keepAliveRunnable)
+    }
+
+    private fun acquireBackgroundLocksSafe() {
+        runCatching {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val wake = cpuWakeLock ?: pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "SDMusic:PlaybackCpuWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }.also { cpuWakeLock = it }
+                if (!wake.isHeld) {
+                    wake.acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            }
+        }
         runCatching {
             val lock = wifiLock ?: run {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -105,7 +164,14 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun releaseWifiLockSafe() {
+    private fun releaseBackgroundLocksSafe() {
+        runCatching {
+            cpuWakeLock?.let { wake ->
+                if (wake.isHeld) {
+                    wake.release()
+                }
+            }
+        }
         runCatching {
             wifiLock?.let { lock ->
                 if (lock.isHeld) {
@@ -220,11 +286,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
             onPlaybackResumed = {
                 stoppedForTaskRemoval = false
                 pendingForegroundRecovery = false
-                acquireWifiLockSafe()
+                acquireBackgroundLocksSafe()
+                scheduleKeepAliveTick()
                 triggerNotificationRefresh(forceForeground = true)
             },
             onPlaybackPaused = {
-                releaseWifiLockSafe()
+                if (playbackDelegate()?.isTransitioningTrack() != true) {
+                    cancelKeepAliveTick()
+                    releaseBackgroundLocksSafe()
+                }
             }
         )
 
@@ -377,9 +447,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             hasLoadedActiveTrack ||
             (player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
         if (keepForeground && (player.playWhenReady || isTransitioning)) {
-            acquireWifiLockSafe()
+            acquireBackgroundLocksSafe()
+            scheduleKeepAliveTick()
         } else if (!player.isPlaying && !isTransitioning) {
-            releaseWifiLockSafe()
+            cancelKeepAliveTick()
+            releaseBackgroundLocksSafe()
         }
         super.onUpdateNotification(session, keepForeground)
     }
@@ -456,7 +528,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (!shouldKeepPlaybackWhenAppClosed()) {
             stoppedForTaskRemoval = true
-            releaseWifiLockSafe()
+            cancelKeepAliveTick()
+            releaseBackgroundLocksSafe()
             playbackDelegate()?.stopPlaybackOnTaskRemoved()
             player?.let {
                 it.playWhenReady = false
@@ -512,7 +585,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
             release()
             mediaSession = null
         }
-        releaseWifiLockSafe()
+        cancelKeepAliveTick()
+        releaseBackgroundLocksSafe()
+        cpuWakeLock = null
         wifiLock = null
         bitmapExecutor?.shutdownNow()
         bitmapExecutor = null
@@ -635,6 +710,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
         const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
         internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 260L
+        internal const val KEEP_ALIVE_INTERVAL_MS = 12_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
         private const val BITMAP_CONNECT_TIMEOUT_SECONDS = 8L
         private const val BITMAP_READ_TIMEOUT_SECONDS = 10L
         private const val BITMAP_WRITE_TIMEOUT_SECONDS = 10L
@@ -676,6 +753,26 @@ open class SdMusicPlaybackService : MediaSessionService() {
             return runCatching {
                 nm.activeNotifications.any { it.id == PLAYBACK_NOTIFICATION_ID }
             }.getOrDefault(false)
+        }
+
+        fun onTrackTransitionStarted(
+            context: Context,
+            title: String = "",
+            artist: String = ""
+        ) {
+            val appCtx = context.applicationContext
+            val existingService = activeService
+            if (existingService != null && !existingService.stoppedForTaskRemoval) {
+                if (title.isNotBlank()) existingService.lastLoadingTitle = title
+                if (artist.isNotBlank()) existingService.lastLoadingArtist = artist
+                existingService.acquireBackgroundLocksSafe()
+                existingService.scheduleKeepAliveTick()
+                existingService.mainHandler.post {
+                    existingService.dispatchNotificationRefreshNow(forceForeground = true)
+                }
+                return
+            }
+            startForegroundPlaybackIfPossible(appCtx, title, artist)
         }
 
         fun startForegroundPlaybackIfPossible(

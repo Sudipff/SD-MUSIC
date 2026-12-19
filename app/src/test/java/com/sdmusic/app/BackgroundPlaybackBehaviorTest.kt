@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Binder
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -436,6 +437,27 @@ class BackgroundPlaybackBehaviorTest {
         // Pause should succeed cleanly and release any acquired Wi-Fi lock safely
         player.pause()
         assertFalse(player.playWhenReady)
+    }
+
+    @Test
+    fun onTrackTransitionStarted_keepsForegroundInProcessAndWatchdogRestoresMissingNotification() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        service.keepAliveIntervalMs = 50L
+        val shadowApp = Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+
+        SdMusicPlaybackService.onTrackTransitionStarted(context, title = "Next Song", artist = "Artist")
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(20L, TimeUnit.MILLISECONDS)
+
+        // Should refresh foreground in-process without calling startForegroundService()
+        assertEquals(0, shadowApp.nextStartedService?.let { 1 } ?: 0)
+        assertTrue(service.updateNotificationCalls >= 1)
+        assertEquals(true, service.lastStartInForegroundRequired)
+
+        // Keep-alive watchdog should fire again when notification is missing during transition
+        val countAfterStart = service.updateNotificationCalls
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(80L, TimeUnit.MILLISECONDS)
+        assertTrue(service.updateNotificationCalls > countAfterStart)
     }
 
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
