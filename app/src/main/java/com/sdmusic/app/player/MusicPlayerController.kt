@@ -237,6 +237,7 @@ class MusicPlayerController(
     private var positionTickerJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
     private var controllerConnectTimeoutJob: Job? = null
+    private var controllerReconnectJob: Job? = null
     @Volatile
     private var pausedForNetworkDrop: Boolean = false
     private var pendingPlaybackAction: (() -> Unit)? = null
@@ -675,6 +676,9 @@ class MusicPlayerController(
                                         playbackError = mapped
                                     )
                                 }
+                                if (!userPausedPlayback && !isListenTogetherGuest) {
+                                    scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId, allowOnlineRetry = true)
+                                }
                                 SdMusicPlaybackService.refreshNotification()
                             }
                         }
@@ -691,10 +695,12 @@ class MusicPlayerController(
                 }
             }
 
-            if (activeTrack != null && !_state.value.isPlayingOffline && !isOnline) {
+            if (activeTrack != null && !_state.value.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest) {
                 val sessionId = playbackSessionCounter.get()
-                pausedForNetworkDrop = true
-                scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId)
+                if (!isOnline) {
+                    pausedForNetworkDrop = true
+                }
+                scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId, allowOnlineRetry = isOnline)
             }
             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
             _state.update {
@@ -829,7 +835,11 @@ class MusicPlayerController(
         }
     }
 
-    private fun scheduleOfflineReconnectCheck(videoId: String, sessionId: Int) {
+    private fun scheduleOfflineReconnectCheck(
+        videoId: String,
+        sessionId: Int,
+        allowOnlineRetry: Boolean = false
+    ) {
         offlineReconnectJob?.cancel()
         offlineReconnectJob = scope.launch {
             for (waitMs in STREAM_RECOVERY_RETRY_DELAYS_MS) {
@@ -839,27 +849,38 @@ class MusicPlayerController(
                 if (st.activeTrack?.videoId != videoId ||
                     st.isPlayingOffline ||
                     st.streamLoading ||
-                    userPausedPlayback
+                    userPausedPlayback ||
+                    isListenTogetherGuest
                 ) {
                     return@launch
                 }
                 if (rawPlayer()?.isPlaying == true) return@launch
-                if (networkMonitor?.checkCurrentConnectivity() == true && pausedForNetworkDrop) {
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (onlineNow && (pausedForNetworkDrop || allowOnlineRetry)) {
                     pausedForNetworkDrop = false
+                    if (allowOnlineRetry && consecutiveAutoSkipCount >= MAX_CONSECUTIVE_AUTO_SKIPS) {
+                        consecutiveAutoSkipCount = 0
+                    }
                     retryCurrentTrack()
                     return@launch
                 }
             }
             if (sessionId == playbackSessionCounter.get() &&
                 !userPausedPlayback &&
+                !isListenTogetherGuest &&
                 _state.value.activeTrack?.videoId == videoId &&
-                rawPlayer()?.isPlaying != true &&
-                canAutoSkipToNextTrack() &&
-                ((networkMonitor?.checkCurrentConnectivity() ?: true) || hasLocallySavedNextTrack())
+                rawPlayer()?.isPlaying != true
             ) {
-                pausedForNetworkDrop = false
-                consecutiveAutoSkipCount += 1
-                playNextTrack(fromAutoEnd = false)
+                val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                if (canAutoSkipToNextTrack() && (onlineNow || hasLocallySavedNextTrack())) {
+                    pausedForNetworkDrop = false
+                    consecutiveAutoSkipCount += 1
+                    playNextTrack(fromAutoEnd = false)
+                } else if (onlineNow && _state.value.endlessQueue && _state.value.queue.isNotEmpty()) {
+                    pausedForNetworkDrop = false
+                    consecutiveAutoSkipCount = 0
+                    playNextTrack(fromAutoEnd = true)
+                }
             }
         }
     }
@@ -1080,6 +1101,15 @@ class MusicPlayerController(
                             )
                         }
                     }
+                    if (!userPausedPlayback && _state.value.activeTrack != null && attachedDirectPlayer == null) {
+                        controllerReconnectJob?.cancel()
+                        controllerReconnectJob = scope.launch {
+                            delay(1_200L)
+                            if (isActive && !userPausedPlayback && _state.value.activeTrack != null && attachedDirectPlayer == null) {
+                                connectToMediaService()
+                            }
+                        }
+                    }
                 }
             })
             .buildAsync()
@@ -1097,6 +1127,7 @@ class MusicPlayerController(
                         }
                         mediaController = controller
                         _mediaControllerFlow.value = controller
+                        controllerReconnectJob?.cancel()
                         if (attachedDirectPlayer == null) {
                             _activePlayerFlow.value = controller
                             controller.removeListener(playerListener)
@@ -1199,6 +1230,11 @@ class MusicPlayerController(
     override fun isInternalPauseInProgress(): Boolean = isInternalPlayerPauseInProgress
 
     override fun isInternalPlayInProgress(): Boolean = isInternalPlayerPlayInProgress
+
+    override fun isUserPaused(): Boolean = userPausedPlayback
+
+    override fun isRecoveryPending(): Boolean =
+        offlineReconnectJob?.isActive == true && !userPausedPlayback && !isListenTogetherGuest
 
     override fun hasActiveListenTogetherRoom(): Boolean =
         hasActiveListenTogetherRoomProvider?.invoke() == true
@@ -1309,8 +1345,12 @@ class MusicPlayerController(
     private fun canAutoSkipToNextTrack(): Boolean {
         if (consecutiveAutoSkipCount >= MAX_CONSECUTIVE_AUTO_SKIPS) return false
         val st = _state.value
-        return st.queue.size > 1 &&
-            (st.repeatMode == RepeatMode.ALL || st.currentTrackIndex < st.queue.lastIndex || st.shuffleEnabled)
+        if (st.queue.size > 1 &&
+            (st.repeatMode == RepeatMode.ALL || st.currentTrackIndex < st.queue.lastIndex || st.shuffleEnabled || st.endlessQueue)
+        ) {
+            return true
+        }
+        return st.endlessQueue && st.queue.size == 1
     }
 
     override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean {
@@ -1873,8 +1913,6 @@ class MusicPlayerController(
             activePlayer.volume = 0f
             if (!shouldDebounceRapidSkip) {
                 updateTransitioningMediaSessionMetadata(track)
-            } else {
-                SdMusicPlaybackService.refreshNotification()
             }
         } else {
             connectToMediaService()
@@ -2092,6 +2130,9 @@ class MusicPlayerController(
                             playbackError = err
                         )
                     }
+                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest) {
+                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = onlineNow)
+                    }
                     SdMusicPlaybackService.refreshNotification()
                 } else {
                     val chosenIdx = 0
@@ -2237,6 +2278,9 @@ class MusicPlayerController(
                                 playbackError = playbackErr
                             )
                         }
+                        if (!userPausedPlayback && !isListenTogetherGuest) {
+                            scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = finalOnline)
+                        }
                         SdMusicPlaybackService.refreshNotification()
                     }
                 } else {
@@ -2255,6 +2299,9 @@ class MusicPlayerController(
                             isBuffering = false,
                             playbackError = playbackErr
                         )
+                    }
+                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest) {
+                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = onlineNow)
                     }
                     SdMusicPlaybackService.refreshNotification()
                 }
@@ -2594,7 +2641,6 @@ class MusicPlayerController(
             bufferingWatchdogJob?.cancel()
             throw t
         }
-        SdMusicPlaybackService.refreshNotification()
         startPositionTicker()
         if (isOnlineProgressive && stableCacheKey != null) {
             scheduleActiveTrackFullCache(track, option, stableCacheKey, sessionId)
@@ -3067,9 +3113,11 @@ class MusicPlayerController(
                 return@launch
             }
 
-            if (!isOnline && !st.isPlayingOffline) {
-                pausedForNetworkDrop = true
-                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get())
+            if (!st.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest) {
+                if (!isOnline) {
+                    pausedForNetworkDrop = true
+                }
+                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get(), allowOnlineRetry = isOnline)
             }
             isPreparingResolvedStream = false
             // Pause (not stop) so ExoPlayer preserves the active MediaItem & pinned notification on timeout.
@@ -3249,9 +3297,11 @@ class MusicPlayerController(
                     return@launch
                 }
             }
-            if (!isOnline && !st.isPlayingOffline) {
-                pausedForNetworkDrop = true
-                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get())
+            if (!st.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest) {
+                if (!isOnline) {
+                    pausedForNetworkDrop = true
+                }
+                scheduleOfflineReconnectCheck(track.videoId, playbackSessionCounter.get(), allowOnlineRetry = isOnline)
             }
             isPreparingResolvedStream = false
             clearSeekRecoveryPending()
@@ -3794,11 +3844,12 @@ class MusicPlayerController(
             return
         }
         if (st.repeatMode == RepeatMode.ONE) {
+            expectingAutoPlay = true
+            userPausedPlayback = false
             seekTo(0.0)
-            currentPlayer()?.apply {
-                volume = 1f
-                playWhenReady = true
-                play()
+            currentPlayer()?.let { active ->
+                active.volume = 1f
+                playPlayerInternally(active, setPlayWhenReady = true)
             }
             SdMusicPlaybackService.refreshNotification()
             emitHostSync(
@@ -3832,21 +3883,40 @@ class MusicPlayerController(
                 val active = st.activeTrack ?: q.last()
                 endlessQueueJob?.cancel()
                 isResolvingEndlessQueue = true
-                SdMusicPlaybackService.refreshNotification()
+                SdMusicPlaybackService.onTrackTransitionStarted(context, active.title, active.artist)
                 endlessQueueJob = scope.launch {
                     try {
-                        val related = runCatching {
-                            withContext(Dispatchers.Default) {
-                                val details = repository.getSongDetails(active.videoId)
-                                val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
-                                details.related.mapNotNull { it.toQueueTrack() }
-                                    .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
-                                    .take(12)
+                        val candidateSeedIds = buildList {
+                            add(active.videoId)
+                            if (q.size > 1) {
+                                add(q[(st.currentTrackIndex - 1 + q.size) % q.size].videoId)
                             }
-                        }.getOrDefault(emptyList())
+                        }.distinct()
+                        var related: List<QueueTrack> = emptyList()
+                        for ((attemptIdx, seedId) in candidateSeedIds.withIndex()) {
+                            if (!isActive || userPausedPlayback) break
+                            if (attemptIdx > 0) delay(900L)
+                            val fetched = runCatching {
+                                withTimeoutOrNull(12_000L) {
+                                    withContext(Dispatchers.Default) {
+                                        val details = repository.getSongDetails(seedId)
+                                        val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
+                                        details.related.mapNotNull { it.toQueueTrack() }
+                                            .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
+                                            .take(12)
+                                    }
+                                }
+                            }.getOrNull().orEmpty()
+                            if (fetched.isNotEmpty()) {
+                                related = fetched
+                                break
+                            }
+                        }
+                        if (!isActive || userPausedPlayback || _state.value.sleepTimerEndOfTrack) return@launch
                         if (related.isNotEmpty()) {
+                            val previousSize = _state.value.queue.size
                             var updatedQueue: List<QueueTrack> = emptyList()
-                            var playIdx = 0
+                            var playIdx = -1
                             _state.update { cur ->
                                 val existing = cur.queue
                                 val existingSet = existing.mapTo(HashSet()) { it.videoId }
@@ -3860,16 +3930,32 @@ class MusicPlayerController(
                                     cur.copy(queue = updatedQueue)
                                 }
                             }
-                            if (playIdx in updatedQueue.indices && updatedQueue.size > q.size) {
+                            if (playIdx in updatedQueue.indices && updatedQueue.size > previousSize) {
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
                                 loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1)
-                            } else if (!fromAutoEnd && updatedQueue.isNotEmpty()) {
-                                pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                loadAndPlayTrack(updatedQueue[0], updatedQueue, 0, transitionDirection = 1)
+                            } else {
+                                val fallbackQueue = _state.value.queue.ifEmpty { updatedQueue }
+                                val fallbackIdx = resolveEndlessQueueFallbackIndex(
+                                    queueSize = fallbackQueue.size,
+                                    currentTrackIndex = _state.value.currentTrackIndex,
+                                    shuffleEnabled = _state.value.shuffleEnabled
+                                )
+                                if (fallbackIdx != null) {
+                                    pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
+                                    loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1)
+                                }
                             }
-                        } else if (!fromAutoEnd) {
-                            pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                            loadAndPlayTrack(q[0], q, 0, transitionDirection = 1)
+                        } else {
+                            val fallbackQueue = _state.value.queue.ifEmpty { q }
+                            val fallbackIdx = resolveEndlessQueueFallbackIndex(
+                                queueSize = fallbackQueue.size,
+                                currentTrackIndex = _state.value.currentTrackIndex,
+                                shuffleEnabled = _state.value.shuffleEnabled
+                            )
+                            if (fallbackIdx != null) {
+                                pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
+                                loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1)
+                            }
                         }
                     } finally {
                         isResolvingEndlessQueue = false
@@ -4034,6 +4120,7 @@ class MusicPlayerController(
         sleepTimerJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()
+        controllerReconnectJob?.cancel()
         pendingPlaybackAction = null
         pendingRestoredPositionMs = 0L
         hasCurrentTrackReachedPlayable = false
@@ -4220,6 +4307,23 @@ class MusicPlayerController(
                 return true
             }
             return isOnline && waitCyclesUsed < maxWaitCycles
+        }
+
+        internal fun resolveEndlessQueueFallbackIndex(
+            queueSize: Int,
+            currentTrackIndex: Int,
+            shuffleEnabled: Boolean
+        ): Int? {
+            if (queueSize <= 0) return null
+            if (queueSize == 1) return 0
+            val safeIdx = currentTrackIndex.coerceIn(0, queueSize - 1)
+            return if (shuffleEnabled) {
+                var candidate = Random.nextInt(queueSize)
+                if (candidate == safeIdx) candidate = (candidate + 1) % queueSize
+                candidate
+            } else {
+                (safeIdx + 1) % queueSize
+            }
         }
 
         internal fun clampSeekSeconds(

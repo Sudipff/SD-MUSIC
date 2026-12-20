@@ -41,6 +41,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1052,6 +1053,198 @@ class BackgroundPlaybackBehaviorTest {
         }
     }
 
+    @Test
+    fun triggerNotificationRefresh_forceForeground_coalescesRapidSongChangesIntoSingleUpdate() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+
+        repeat(5) { idx ->
+            SdMusicPlaybackService.onTrackTransitionStarted(context, "Song $idx", "Artist")
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(10L, TimeUnit.MILLISECONDS)
+
+        assertEquals(1, service.updateNotificationCalls)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun repostPinnedNotificationIfMissing_restoresPinnedFlagsAndSupportsNotifyFallback() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.cancel(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        assertTrue(
+            Shadows.shadowOf(notificationManager)
+                .getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID) == null
+        )
+
+        service.repostPinnedNotificationIfMissing(useNotifyFallbackOnly = false)
+        assertEquals(1, service.directRepostCount)
+        assertFalse(service.lastDirectRepostUsedNotifyFallback)
+        val fgNotification = Shadows.shadowOf(service).lastForegroundNotification
+        assertNotNull(fgNotification)
+        assertTrue((fgNotification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertTrue((fgNotification.flags and Notification.FLAG_NO_CLEAR) != 0)
+
+        service.repostPinnedNotificationIfMissing(useNotifyFallbackOnly = true)
+        assertEquals(2, service.directRepostCount)
+        assertTrue(service.lastDirectRepostUsedNotifyFallback)
+        val fallbackNotification = Shadows.shadowOf(notificationManager)
+            .getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        assertNotNull(fallbackNotification)
+        assertTrue((fallbackNotification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertTrue((fallbackNotification.flags and Notification.FLAG_NO_CLEAR) != 0)
+    }
+
+    @Test
+    fun onTaskRemoved_whenEnabledAndNotificationMissing_repostsPinnedNotificationDirectly() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.cancel(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
+        assertEquals(1, service.updateNotificationCalls)
+        assertEquals(true, service.lastStartInForegroundRequired)
+        assertTrue(service.directRepostCount >= 1)
+        assertNotNull(Shadows.shadowOf(service).lastForegroundNotification)
+    }
+
+    @Test
+    fun notificationVerify_afterUpdate_healsMissingNotificationAutomatically() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        service.notificationVerifyDelayMs = 40L
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.cancel(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        assertEquals(0, service.directRepostCount)
+
+        service.triggerNotificationRefresh(forceForeground = true)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(10L, TimeUnit.MILLISECONDS)
+        assertEquals(1, service.updateNotificationCalls)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(60L, TimeUnit.MILLISECONDS)
+        assertTrue(service.directRepostCount >= 1)
+        assertNotNull(Shadows.shadowOf(service).lastForegroundNotification)
+    }
+
+    @Test
+    fun onTaskRemoved_whenEnabledAndRecoveryPendingWithEmptyPlayer_keepsServiceAliveAndHoldsLocks() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            userPaused = false,
+            recoveryPending = true
+        )
+        val service = createTestService(delegate)
+        service.wakeLockAcquireCount = 0
+
+        val proxyPlayer = SdMusicPlaybackService.activePlayerFlow.value!!
+        proxyPlayer.playWhenReady = false
+        assertEquals(0, proxyPlayer.mediaItemCount)
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
+        assertEquals(0, delegate.stopOnTaskRemovedCount)
+        assertTrue(service.wakeLockAcquireCount >= 1)
+        assertTrue(service.directRepostCount >= 1)
+    }
+
+    @Test
+    fun onTaskRemoved_whenEnabledAndRecoveryPending_keepsKeepAliveRunning() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            recoveryPending = true
+        )
+        val service = createTestService(delegate)
+        service.keepAliveIntervalMs = 40L
+        service.wakeLockAcquireCount = 0
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
+        assertTrue(service.wakeLockAcquireCount >= 1)
+        val countAfterTaskRemoved = service.wakeLockAcquireCount
+
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(70L, TimeUnit.MILLISECONDS)
+        assertTrue(service.wakeLockAcquireCount > countAfterTaskRemoved)
+    }
+
+    @Test
+    fun resolveEndlessQueueFallbackIndex_handlesSingleMultiAndShuffleQueues() {
+        assertNull(
+            com.sdmusic.app.player.MusicPlayerController.resolveEndlessQueueFallbackIndex(
+                queueSize = 0,
+                currentTrackIndex = 0,
+                shuffleEnabled = false
+            )
+        )
+        assertEquals(
+            0,
+            com.sdmusic.app.player.MusicPlayerController.resolveEndlessQueueFallbackIndex(
+                queueSize = 1,
+                currentTrackIndex = 0,
+                shuffleEnabled = false
+            )
+        )
+        assertEquals(
+            1,
+            com.sdmusic.app.player.MusicPlayerController.resolveEndlessQueueFallbackIndex(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                shuffleEnabled = false
+            )
+        )
+        assertEquals(
+            0,
+            com.sdmusic.app.player.MusicPlayerController.resolveEndlessQueueFallbackIndex(
+                queueSize = 3,
+                currentTrackIndex = 2,
+                shuffleEnabled = false
+            )
+        )
+        val shuffled = com.sdmusic.app.player.MusicPlayerController.resolveEndlessQueueFallbackIndex(
+            queueSize = 3,
+            currentTrackIndex = 1,
+            shuffleEnabled = true
+        )
+        assertNotNull(shuffled)
+        assertTrue(shuffled in 0..2 && shuffled != 1)
+    }
+
+    @Test
+    fun playbackActionDelegate_exposesUserPausedAndRecoveryPendingDefaults() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            userPaused = true,
+            recoveryPending = true
+        )
+        assertTrue(delegate.isUserPaused())
+        assertTrue(delegate.isRecoveryPending())
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -1080,7 +1273,9 @@ class BackgroundPlaybackBehaviorTest {
         var maskSeekBufferingAsPlaying: Boolean = false,
         var midSongBufferingRecovering: Boolean = false,
         var maskMidSongBufferingAsPlaying: Boolean = false,
-        var retryOnPlay: Boolean = false
+        var retryOnPlay: Boolean = false,
+        var userPaused: Boolean = false,
+        var recoveryPending: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
@@ -1105,6 +1300,8 @@ class BackgroundPlaybackBehaviorTest {
         override fun shouldMaskMidSongBufferingAsPlaying(): Boolean = maskMidSongBufferingAsPlaying
         override fun isInternalPauseInProgress(): Boolean = internalPause
         override fun isInternalPlayInProgress(): Boolean = internalPlay
+        override fun isUserPaused(): Boolean = userPaused
+        override fun isRecoveryPending(): Boolean = recoveryPending
         override fun onExternalPlayFromSession() {
             externalPlayCount += 1
         }

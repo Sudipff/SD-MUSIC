@@ -103,7 +103,9 @@ class MainActivity : ComponentActivity() {
         musicViewModel.persistPlaybackSession(commitImmediately = false)
         val st = musicViewModel.playerState.value
         val activeTrack = st.activeTrack
-        if (activeTrack != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
+        if (activeTrack != null &&
+            (st.isPlaying || st.isBuffering || st.streamLoading || !musicViewModel.playerController.isUserPaused())
+        ) {
             SdMusicPlaybackService.promoteServiceStartedIfNeeded(this, activeTrack.title, activeTrack.artist)
         }
         super.onPause()
