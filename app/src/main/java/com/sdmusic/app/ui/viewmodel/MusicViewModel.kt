@@ -273,12 +273,15 @@ class MusicViewModel(
 
     private val seenRecVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val seenSpotlightVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val recentHomeShownVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val recentHomeShownArtistIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val failedVideoIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val verifiedPlayableVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val inFlightVerificationIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val activeVerificationJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
+    private var homeRefreshCycle = 0
     private var discoveryJob: Job? = null
     private var searchJob: Job? = null
     private var searchMoreJob: Job? = null
@@ -640,7 +643,7 @@ class MusicViewModel(
             initialLibraryLoadJob.join()
             userLibraryRepository.setCloudSyncStatus(
                 isSyncing = true,
-                statusText = "Syncing library & settings with Firebase..."
+                statusText = "Syncing library & settings with Cloud..."
             )
 
             migrateGuestDataIfPresent(uid)
@@ -764,7 +767,7 @@ class MusicViewModel(
         val rootError = firestoreError ?: error
         userLibraryRepository.setCloudSyncStatus(
             isSyncing = false,
-            statusText = "Saved locally · Firebase sync pending",
+            statusText = "Saved locally · Cloud sync pending",
             syncError = rootError.localizedMessage ?: fallbackMsg
         )
     }
@@ -856,6 +859,10 @@ class MusicViewModel(
 
     fun resumeListenTogetherGuestSync() {
         listenTogetherSessionManager.resumeGuestSync()
+    }
+
+    fun removeListenTogetherParticipant(uid: String, displayName: String) {
+        listenTogetherSessionManager.removeParticipant(uid, displayName)
     }
 
     fun runPlaybackControlOrWarn(actionLabel: String, action: () -> Unit): Boolean {
@@ -1474,6 +1481,9 @@ class MusicViewModel(
     // -------------------------------------------------------------------------
     fun selectMood(moodId: String) {
         if (_uiState.value.selectedMood == moodId) return
+        homeRefreshCycle = 0
+        recentHomeShownVideoIds.clear()
+        recentHomeShownArtistIds.clear()
         _uiState.update { it.copy(selectedMood = moodId) }
         loadInitialDiscovery(bypassCache = false)
     }
@@ -2196,71 +2206,202 @@ class MusicViewModel(
                     is MusicScreen.Home -> {
                         val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                         val tasteShifted = tasteProfile.signature != lastLoadedTasteSignature
-                        if (st.songMixes.isEmpty() || tasteShifted) {
+                        if ((st.songMixes.isEmpty() && st.homeSections.isEmpty()) || tasteShifted) {
+                            homeRefreshCycle = 0
+                            recentHomeShownVideoIds.clear()
+                            recentHomeShownArtistIds.clear()
                             loadInitialDiscovery(bypassCache = true)
                             return@launch
                         }
-                        val existingIds = withContext(Dispatchers.Default) {
-                            st.songMixes.mapNotNull { it.videoId }.toSet()
-                        }
-                        var pageToFetch = maxOf(pullRefreshPage, st.recNextPage ?: 1)
-                        if (pageToFetch > 40) pageToFetch = 1
-                        pullRefreshPage = if (pageToFetch >= 40) 1 else pageToFetch + 1
 
-                        val hiddenIds = effectiveHiddenIds()
-                        val firstResp = repository.getDiscoveryFeed(
+                        discoveryJob?.cancel()
+                        spotlightMetadataJob?.cancel()
+
+                        homeRefreshCycle += 1
+                        val cycle = homeRefreshCycle
+                        val mood = st.selectedMood
+                        val feedKey = "${prefs.searchSource.apiValue}|$mood|${prefs.selectedLanguages.joinToString(",")}"
+                        lastLoadedFeedKey = feedKey
+                        lastLoadedTasteSignature = tasteProfile.signature
+                        lastLoadedHadPersonalization = tasteProfile.hasPersonalization
+
+                        val previousVideoIds = withContext(Dispatchers.Default) {
+                            buildSet {
+                                st.songMixes.mapNotNullTo(this) { it.videoId }
+                                st.homeSections.forEach { shelf ->
+                                    shelf.items.forEach { item ->
+                                        (item.videoId ?: item.playlistId ?: item.browseId)?.let(::add)
+                                    }
+                                }
+                                st.spotlightTracks.mapNotNullTo(this) { it.videoId }
+                                st.recBatches.forEach { batch -> batch.items.mapNotNullTo(this) { it.videoId } }
+                                st.discoverSpotlight?.track?.videoId?.let(::add)
+                            }
+                        }
+                        if (recentHomeShownVideoIds.size > 160) {
+                            recentHomeShownVideoIds.clear()
+                        }
+                        recentHomeShownVideoIds.addAll(previousVideoIds)
+                        val excludeVideoIdsSnapshot = recentHomeShownVideoIds.toSet()
+
+                        val previousArtistIds = withContext(Dispatchers.Default) {
+                            st.featuredArtists.mapNotNullTo(HashSet()) { it.browseId?.lowercase() }
+                        }
+                        if (recentHomeShownArtistIds.size > 80) {
+                            recentHomeShownArtistIds.clear()
+                        }
+                        recentHomeShownArtistIds.addAll(previousArtistIds)
+                        val excludeArtistIdsSnapshot = recentHomeShownArtistIds.toSet()
+
+                        val seen = HashSet<String>()
+                        val refreshedShelves = mutableListOf<MusicHomeShelf>()
+                        val seedId = if (mood == "all") {
+                            val pool = tasteProfile.seedVideoIds
+                            if (pool.isNotEmpty()) {
+                                pool[cycle % pool.size]
+                            } else {
+                                playerState.value.activeTrack?.videoId
+                            }
+                        } else null
+
+                        repository.loadDiscoveryFeedProgressive(
                             source = prefs.searchSource,
-                            page = pageToFetch,
-                            mood = st.selectedMood,
+                            seedVideoId = seedId,
+                            mood = mood,
                             languages = prefs.selectedLanguages,
                             tasteProfile = tasteProfile,
-                            bypassCache = true
-                        )
-                        var fresh = withContext(Dispatchers.Default) {
-                            firstResp.recommendations.filter {
-                                it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds
-                            }
-                        }
+                            bypassCache = true,
+                            refreshIteration = cycle,
+                            excludeVideoIds = excludeVideoIdsSnapshot,
+                            excludeArtistIds = excludeArtistIdsSnapshot
+                        ) { chunk ->
+                            when (chunk) {
+                                is MusicDiscoverSectionChunk.CachedFull -> Unit
 
-                        if (fresh.isEmpty()) {
-                            val fallbackPage = if (pageToFetch >= 40) 1 else pageToFetch + 1
-                            pullRefreshPage = if (fallbackPage >= 40) 1 else fallbackPage + 1
-                            val secondResp = repository.getDiscoveryFeed(
-                                source = prefs.searchSource,
-                                page = fallbackPage,
-                                mood = st.selectedMood,
-                                languages = prefs.selectedLanguages,
-                                tasteProfile = tasteProfile,
-                                bypassCache = true
-                            )
-                            fresh = withContext(Dispatchers.Default) {
-                                secondResp.recommendations.filter {
-                                    it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds
+                                is MusicDiscoverSectionChunk.SongMixesReady -> {
+                                    val hiddenIds = effectiveHiddenIds()
+                                    val cleanMixes = withContext(Dispatchers.Default) {
+                                        chunk.songMixes.filter { item ->
+                                            val vid = item.videoId
+                                            vid != null && vid !in hiddenIds && seen.add(vid)
+                                        }
+                                    }
+                                    seenRecVideoIds.clear()
+                                    seenRecVideoIds.addAll(seen)
+                                    spotlightHasUserLoadedMore = false
+                                    if (cleanMixes.isNotEmpty()) {
+                                        _uiState.update { cur ->
+                                            cur.copy(
+                                                songMixes = cleanMixes,
+                                                recBatches = emptyList(),
+                                                recNextPage = chunk.nextPage,
+                                                recHasMore = chunk.hasMore,
+                                                recError = null,
+                                                recLoadMoreError = null,
+                                                spotlightLoadMoreError = null,
+                                                tasteSummary = tasteProfile.summarySubtitle
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            pageToFetch = fallbackPage
-                        }
 
-                        val toPrepend = fresh.take(8)
-                        if (toPrepend.isNotEmpty()) {
-                            toPrepend.mapNotNullTo(seenRecVideoIds) { it.videoId }
-                            _uiState.update { s ->
-                                val currIds = s.songMixes.mapNotNull { it.videoId }.toSet()
-                                val deduped = toPrepend.filter { it.videoId != null && it.videoId !in currIds }
-                                val nextCand = pageToFetch + 1
-                                s.copy(
-                                    songMixes = deduped + s.songMixes,
-                                    recNextPage = if (nextCand > 40) null else maxOf(s.recNextPage ?: 1, nextCand)
-                                )
-                            }
-                            val currentUi = _uiState.value
-                            val feedKey = "${prefs.searchSource.apiValue}|${currentUi.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
-                            repository.updateCachedHomeFeed(feedKey) { existing ->
-                                existing.copy(
-                                    discover = existing.discover.copy(songMixes = currentUi.songMixes),
-                                    recNextPage = currentUi.recNextPage,
-                                    cachedAtMs = System.currentTimeMillis()
-                                )
+                                is MusicDiscoverSectionChunk.FeaturedArtistsReady -> {
+                                    if (chunk.featuredArtists.isNotEmpty()) {
+                                        _uiState.update { cur ->
+                                            cur.copy(featuredArtists = chunk.featuredArtists)
+                                        }
+                                    }
+                                }
+
+                                is MusicDiscoverSectionChunk.HomeShelfReady -> {
+                                    val hiddenIds = effectiveHiddenIds()
+                                    val cleanItems = withContext(Dispatchers.Default) {
+                                        chunk.shelf.items.filter { item ->
+                                            val vid = item.videoId
+                                            if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                        }
+                                    }
+                                    seenRecVideoIds.addAll(seen)
+                                    if (cleanItems.isNotEmpty()) {
+                                        val cleanShelf = chunk.shelf.copy(items = cleanItems)
+                                        refreshedShelves.removeAll { it.id == cleanShelf.id }
+                                        refreshedShelves.add(cleanShelf)
+                                        _uiState.update { cur ->
+                                            val merged = cur.homeSections.toMutableList()
+                                            val existingIdx = merged.indexOfFirst { it.id == cleanShelf.id }
+                                            if (existingIdx >= 0) {
+                                                merged[existingIdx] = cleanShelf
+                                            } else {
+                                                merged.add(cleanShelf)
+                                            }
+                                            val nextSpotlight = if (refreshedShelves.size == 1) {
+                                                val playable = cleanItems.filter { it.videoId != null }.take(8)
+                                                if (playable.isNotEmpty()) {
+                                                    seenSpotlightVideoIds.clear()
+                                                    playable.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                                                    playable
+                                                } else {
+                                                    cur.spotlightTracks
+                                                }
+                                            } else {
+                                                cur.spotlightTracks
+                                            }
+                                            cur.copy(
+                                                homeSections = merged,
+                                                spotlightTracks = nextSpotlight
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is MusicDiscoverSectionChunk.SpotlightReady -> {
+                                    val hiddenIds = effectiveHiddenIds()
+                                    val safeSpotlight = chunk.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                                    _uiState.update { cur ->
+                                        val nextSpotlight = (
+                                            refreshedShelves.firstOrNull()?.items?.filter { it.videoId != null }?.take(8)
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?: cur.songMixes.drop(6).take(8).ifEmpty { cur.songMixes.take(8) }
+                                            )
+                                        if (nextSpotlight.isNotEmpty()) {
+                                            seenSpotlightVideoIds.clear()
+                                            nextSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+                                        }
+                                        cur.copy(
+                                            homeSections = if (refreshedShelves.isNotEmpty()) refreshedShelves.toList() else cur.homeSections,
+                                            discoverSpotlight = safeSpotlight ?: cur.discoverSpotlight,
+                                            spotlightTracks = nextSpotlight.ifEmpty { cur.spotlightTracks },
+                                            spotlightNextPage = chunk.completedResponse.nextPage ?: 1,
+                                            spotlightHasMore = chunk.completedResponse.hasMore,
+                                            spotlightLoadingMore = false,
+                                            spotlightLoadMoreError = null
+                                        )
+                                    }
+                                    val currentUi = _uiState.value
+                                    pullRefreshPage = currentUi.recNextPage ?: 1
+                                    repository.saveCachedHomeFeed(
+                                        CachedHomeFeedSnapshot(
+                                            feedKey = feedKey,
+                                            discover = chunk.completedResponse.copy(
+                                                songMixes = currentUi.songMixes,
+                                                homeSections = currentUi.homeSections,
+                                                featuredArtists = currentUi.featuredArtists,
+                                                spotlight = currentUi.discoverSpotlight
+                                            ),
+                                            spotlightTracks = currentUi.spotlightTracks,
+                                            spotlightNextPage = currentUi.spotlightNextPage,
+                                            spotlightHasMore = currentUi.spotlightHasMore,
+                                            recBatches = currentUi.recBatches,
+                                            recNextPage = currentUi.recNextPage,
+                                            recHasMore = currentUi.recHasMore,
+                                            tasteSummary = currentUi.tasteSummary
+                                        )
+                                    )
+                                    val spotlightTrack = currentUi.discoverSpotlight?.track ?: currentUi.songMixes.firstOrNull()
+                                    if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
+                                        loadSpotlightMetadata(spotlightTrack, bypassCache = true, feedKeyForCache = feedKey)
+                                    }
+                                }
                             }
                         }
                     }
@@ -2840,7 +2981,7 @@ class MusicViewModel(
                     )
                 }.onFailure { err ->
                     showErrorNotice(
-                        "Saved locally, Firebase sync failed: ${err.localizedMessage ?: "Try again"}"
+                        "Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}"
                     )
                 }
             } else {
@@ -2914,7 +3055,7 @@ class MusicViewModel(
                 firestoreUserDataRepository.savePlaylistFull(uid, created)
                     .onSuccess { showNotice("Created playlist \"${created.name}\"") }
                     .onFailure { err ->
-                        showErrorNotice("Saved locally, Firebase sync failed: ${err.localizedMessage ?: "Try again"}")
+                        showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
                     }
             } else {
                 showNotice("Created playlist \"${created.name}\"")
@@ -2956,7 +3097,7 @@ class MusicViewModel(
                 if (uid != null && pl != null) {
                     firestoreUserDataRepository.addTrackToPlaylist(uid, pl, track, addRes.position)
                         .onFailure { err ->
-                            showErrorNotice("Saved locally, Firebase sync failed: ${err.localizedMessage ?: "Try again"}")
+                            showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
                             return@launch
                         }
                 }
@@ -2993,14 +3134,14 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val user = authClient.currentUser()
             if (user == null || user.id.isBlank()) {
-                showNotice("Sign in with Google to sync library & settings with Firebase")
+                showNotice("Sign in with Google to sync library & settings with Cloud")
                 openLogin()
                 return@launch
             }
             val uid = user.id
             userLibraryRepository.setCloudSyncStatus(
                 isSyncing = true,
-                statusText = "Syncing library & settings with Firebase..."
+                statusText = "Syncing library & settings with Cloud..."
             )
             migrateGuestDataIfPresent(uid)
             val result = firestoreUserDataRepository.fetchAllAccountDataOnce(uid)
@@ -3035,10 +3176,10 @@ class MusicViewModel(
                     "Synced · ${snapshot.likedTracks.size} likes, ${snapshot.playlists.size} playlists & settings"
                 )
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Firebase sync failed"
+                val msg = err.localizedMessage ?: "Cloud sync failed"
                 userLibraryRepository.setCloudSyncStatus(
                     isSyncing = false,
-                    statusText = "Saved locally · Firebase sync failed",
+                    statusText = "Saved locally · Cloud sync failed",
                     syncError = msg
                 )
                 showErrorNotice(msg)

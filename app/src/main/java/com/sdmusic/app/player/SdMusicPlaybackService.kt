@@ -508,11 +508,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
             player = exoPlayer,
             delegateProvider = { playbackDelegate() },
             onPlaybackResumed = {
+                val wasPendingRecovery = pendingForegroundRecovery
                 stoppedForTaskRemoval = false
                 pendingForegroundRecovery = false
                 acquireBackgroundLocksSafe()
                 scheduleKeepAliveTick()
-                triggerNotificationRefresh(forceForeground = true)
+                val needsForegroundRecovery = wasPendingRecovery || !hasActivePlaybackNotification(applicationContext)
+                if (needsForegroundRecovery || playbackDelegate()?.isInternalPlayInProgress() != true) {
+                    triggerNotificationRefresh(forceForeground = needsForegroundRecovery)
+                }
             },
             onPlaybackPaused = {
                 val delegate = playbackDelegate()
@@ -735,9 +739,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             mainHandler.removeCallbacks(seekSettleRefreshRunnable)
         }
         val notificationAlreadyActive = hasActivePlaybackNotification(applicationContext)
-        // Avoid building a blank/broken MediaStyle notification if player items briefly empty mid-transition.
+        // Avoid building a blank/broken MediaStyle notification if player items briefly empty
+        // or transiently hit STATE_IDLE mid-transition (which makes lock-screen SystemUI tear down
+        // and recreate the media card).
         if (isTransitioning &&
-            rawPlayer.mediaItemCount == 0 &&
+            (rawPlayer.mediaItemCount == 0 || rawPlayer.playbackState == Player.STATE_IDLE) &&
             lastPostedMediaNotification != null &&
             notificationAlreadyActive &&
             !pendingForegroundRecovery
@@ -984,12 +990,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
         private fun isSmoothTransitionMaskActive(): Boolean {
             val delegate = delegateProvider() ?: return false
             return delegate.isTransitioningTrack() &&
+                delegate.hasActiveTrack() &&
                 !delegate.isUserPaused() &&
-                super.getMediaItemCount() > 0 &&
-                super.getPlayWhenReady() &&
-                super.getPlayerError() == null &&
-                super.getPlaybackState() != STATE_ENDED &&
-                super.getPlaybackState() != STATE_IDLE
+                super.getPlayerError() == null
         }
 
         override fun getAvailableCommands(): Player.Commands {
@@ -1096,10 +1099,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun getPlayWhenReady(): Boolean {
-            val delegate = delegateProvider()
-            if ((delegate?.isTransitioningTrack() == true || isSmoothBufferingMaskActive()) &&
-                super.getMediaItemCount() > 0
-            ) {
+            if (isSmoothTransitionMaskActive() || (isSmoothBufferingMaskActive() && super.getMediaItemCount() > 0)) {
                 return true
             }
             return super.getPlayWhenReady()
@@ -1154,8 +1154,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
         const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
-        internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 260L
-        internal const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 320L
+        internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 280L
+        internal const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 600L
         internal const val NOTIFICATION_VERIFY_DELAY_MS = 350L
         internal const val SEEK_NOTIFICATION_SETTLE_MS = 2_200L
         internal const val KEEP_ALIVE_INTERVAL_MS = 5_000L
@@ -1285,6 +1285,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             if (existingService != null && !existingService.stoppedForTaskRemoval) {
                 if (title.isNotBlank()) existingService.lastLoadingTitle = title
                 if (artist.isNotBlank()) existingService.lastLoadingArtist = artist
+                // Immediately invalidate any in-flight async artwork callback from earlier skipped songs.
+                existingService.notificationBuildGeneration.incrementAndGet()
                 existingService.acquireBackgroundLocksSafe()
                 existingService.scheduleKeepAliveTick()
                 val notificationActive = hasActivePlaybackNotification(appCtx)

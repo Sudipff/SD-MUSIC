@@ -297,7 +297,7 @@ class UserLibraryRepository(
                     deletedLyricsVideoIds = deletedLyrics,
                     unplayableVideoIds = unplayableIds,
                     lastSyncedAtMs = lastSynced,
-                    syncStatusText = if (lastSynced != null) "Synced with Firebase" else "Saved on device"
+                    syncStatusText = if (lastSynced != null) "Synced with Cloud" else "Saved on device"
                 )
             }.onFailure { err ->
                 Log.w("SdLibrary", "Failed to read local library cache", err)
@@ -388,7 +388,7 @@ class UserLibraryRepository(
                 dislikedIds = nextDisliked.mapTo(HashSet()) { it.videoId },
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -405,7 +405,7 @@ class UserLibraryRepository(
                 dislikedIds = filtered.mapTo(HashSet()) { it.videoId },
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -420,7 +420,7 @@ class UserLibraryRepository(
                 playlists = playlists,
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -436,7 +436,7 @@ class UserLibraryRepository(
                 history = normalizedHistory,
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -451,7 +451,7 @@ class UserLibraryRepository(
                 deletedLyricsVideoIds = deletedIds,
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -474,7 +474,7 @@ class UserLibraryRepository(
                 unplayableVideoIds = merged,
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -524,7 +524,7 @@ class UserLibraryRepository(
                 deletedLyricsVideoIds = deletedLyricsVideoIds,
                 isSyncing = false,
                 lastSyncedAtMs = now,
-                syncStatusText = "Synced with Firebase",
+                syncStatusText = "Synced with Cloud",
                 syncError = null
             )
         }
@@ -545,7 +545,7 @@ class UserLibraryRepository(
                 unplayableVideoIds = emptySet(),
                 isSyncing = false,
                 lastSyncedAtMs = null,
-                syncStatusText = "Not signed in · Sign in to sync with Firebase",
+                syncStatusText = "Not signed in · Sign in to sync with Cloud",
                 syncError = null
             )
         }

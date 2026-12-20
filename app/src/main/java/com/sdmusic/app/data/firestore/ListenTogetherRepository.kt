@@ -338,4 +338,62 @@ class ListenTogetherRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun removeParticipant(roomCode: String, targetUid: String): Result<Unit> {
+        val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(roomCode)
+        val cleanTargetUid = targetUid.trim()
+        val docPath = "listen_together_rooms/$cleanCode"
+        return try {
+            val uid = requireUid()
+            if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) {
+                return Result.failure(IllegalArgumentException("Invalid room code."))
+            }
+            if (cleanTargetUid.isBlank()) {
+                return Result.failure(IllegalArgumentException("Invalid listener."))
+            }
+            val docRef = roomsCollection().document(cleanCode)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) return@runTransaction
+                val room = snap.toObject(
+                    ListenTogetherRoomDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                if (room.status != "active") return@runTransaction
+                if (room.hostUid != uid) {
+                    throw IllegalStateException("Only the host can remove listeners.")
+                }
+                if (cleanTargetUid == room.hostUid) {
+                    throw IllegalStateException("The host cannot be removed.")
+                }
+                val remaining = room.parsedParticipants().filterNot { it.uid == cleanTargetUid }
+                val ensured = if (remaining.any { it.uid == room.hostUid }) {
+                    remaining
+                } else {
+                    listOf(
+                        ListenTogetherParticipant(
+                            uid = room.hostUid,
+                            displayName = room.hostName.ifBlank { "Host" },
+                            role = "admin",
+                            joinedAtMs = room.syncEpochMs
+                        )
+                    ) + remaining
+                }
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "participantUids" to ensured.map { it.uid }.distinct(),
+                        "participants" to ensured.map { it.toFirestoreMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
 }

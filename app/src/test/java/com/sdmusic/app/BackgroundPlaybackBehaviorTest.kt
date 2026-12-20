@@ -1559,6 +1559,80 @@ class BackgroundPlaybackBehaviorTest {
         }
     }
 
+    @Test
+    fun forwardingPlayer_masksEmptyTimelineAndIdleStateDuringActiveTrackTransition() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true, userPaused = false)
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player)!!
+        player.clearMediaItems()
+        assertEquals(0, rawPlayer.mediaItemCount)
+        assertEquals(Player.STATE_IDLE, rawPlayer.playbackState)
+
+        // Lock-screen MediaSession must keep seeing READY/playing across brief empty/IDLE swaps.
+        assertEquals(Player.STATE_READY, player.playbackState)
+        assertTrue(player.isPlaying)
+        assertTrue(player.playWhenReady)
+
+        // Pausing immediately disables transition masking.
+        delegate.userPaused = true
+        assertFalse(player.isPlaying)
+        assertFalse(player.playWhenReady)
+        assertEquals(Player.STATE_IDLE, player.playbackState)
+    }
+
+    @Test
+    fun onUpdateNotification_skipsIdleStateRebuildWhileTransitioningWithActiveNotification() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        val seed = Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle("Active Track")
+            .setOngoing(true)
+            .build()
+        notificationManager.notify(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID, seed)
+
+        val lastNotifField = SdMusicPlaybackService::class.java.getDeclaredField("lastPostedMediaNotification")
+            .apply { isAccessible = true }
+        lastNotifField.set(service, seed)
+        val lastDispatchField = SdMusicPlaybackService::class.java.getDeclaredField("lastNotificationDispatchElapsedMs")
+            .apply { isAccessible = true }
+        lastDispatchField.setLong(service, 0L)
+
+        val sessionField = SdMusicPlaybackService::class.java.getDeclaredField("mediaSession").apply { isAccessible = true }
+        val session = sessionField.get(service) as MediaSession
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song.mp3"))
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player)!!
+        assertEquals(1, rawPlayer.mediaItemCount)
+        assertEquals(Player.STATE_IDLE, rawPlayer.playbackState)
+
+        service.onUpdateNotification(session, true)
+        assertEquals(0L, lastDispatchField.getLong(service))
+        assertNotNull(
+            Shadows.shadowOf(notificationManager).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        )
+    }
+
+    @Test
+    fun onTrackTransitionStarted_invalidatesStaleAsyncArtworkCallbacksImmediately() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        val genField = SdMusicPlaybackService::class.java.getDeclaredField("notificationBuildGeneration")
+            .apply { isAccessible = true }
+        val gen = genField.get(service) as java.util.concurrent.atomic.AtomicLong
+        val initialGen = gen.get()
+
+        SdMusicPlaybackService.onTrackTransitionStarted(context, "Song 2", "Artist 2")
+        val afterSkip2 = gen.get()
+        SdMusicPlaybackService.onTrackTransitionStarted(context, "Song 3", "Artist 3")
+        val afterSkip3 = gen.get()
+
+        assertTrue(afterSkip2 > initialGen)
+        assertTrue(afterSkip3 > afterSkip2)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller

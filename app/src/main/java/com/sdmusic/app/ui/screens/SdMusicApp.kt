@@ -977,6 +977,7 @@ private fun ListenTogetherScreenRoute(viewModel: MusicViewModel) {
         onResyncGuest = viewModel::resyncListenTogetherGuest,
         onPauseGuestSync = viewModel::pauseListenTogetherGuestSync,
         onResumeGuestSync = viewModel::resumeListenTogetherGuestSync,
+        onRemoveParticipant = viewModel::removeListenTogetherParticipant,
         onOpenNowPlaying = viewModel::openNowPlaying,
         onBrowseMusic = onBrowseMusic,
         onCopyCodeNotice = viewModel::showNotice

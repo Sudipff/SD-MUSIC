@@ -26,7 +26,7 @@
     <string name="listen_together_scan_qr">Scan QR code</string>
     <string name="listen_together_join_room">Join room</string>
     <string name="listen_together_leave_warning">You stay connected in the background until you tap Leave or End room.</string>
-    <string name="listen_together_server_subtitle">SD Music Cloud · Firebase</string>
+    <string name="listen_together_server_subtitle">SD Music Cloud</string>
     <string name="listen_together_leave_room">Leave room</string>
     <string name="listen_together_end_room">End room</string>
     <string name="listen_together_guest_lock_title">Only the host can control playback</string>
@@ -37,5 +37,4 @@
     <string name="cd_close_mini_player">Close player</string>
     <string name="cd_expand_liquid_glass">Expand Liquid Glass options</string>
     <string name="cd_collapse_liquid_glass">Collapse Liquid Glass options</string>
-    <string name="library_cloud_usage_label">Cloud storage used</string>
 </resources>

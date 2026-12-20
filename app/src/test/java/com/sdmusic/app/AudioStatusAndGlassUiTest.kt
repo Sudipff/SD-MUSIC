@@ -682,17 +682,22 @@ class AudioStatusAndGlassUiTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("library_cloud_usage_row").assertIsDisplayed()
-        composeRule.onNodeWithText("Cloud storage used").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_cloud_usage_row").assertDoesNotExist()
+        composeRule.onNodeWithText("Cloud storage used").assertDoesNotExist()
         composeRule.onNodeWithTag("library_cloud_usage_value", useUnmergedTree = true)
             .assertIsDisplayed()
         composeRule.onNodeWithText("0 B").assertIsDisplayed()
 
-        val usageBounds = composeRule.onNodeWithTag("library_cloud_usage_row").getUnclippedBoundsInRoot()
-        val syncBounds = composeRule.onNodeWithTag("library_sync_card").getUnclippedBoundsInRoot()
+        val usageBounds = composeRule.onNodeWithTag("library_cloud_usage_value", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val actionBounds = composeRule.onNodeWithTag("library_sync_action_text", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val syncCardBounds = composeRule.onNodeWithTag("library_sync_card").getUnclippedBoundsInRoot()
         assertTrue(
-            "Cloud usage row must sit directly above Cloud Library Sync card",
-            usageBounds.bottom <= syncBounds.top
+            "Cloud usage value must sit inside the Cloud Library Sync card to the left of Sign in / Sync",
+            usageBounds.top >= syncCardBounds.top &&
+                usageBounds.bottom <= syncCardBounds.bottom &&
+                usageBounds.right <= actionBounds.left
         )
 
         authState = AuthUiState(
@@ -707,6 +712,14 @@ class AudioStatusAndGlassUiTest {
             expectedFormatted.endsWith("KB") || expectedFormatted.endsWith("MB") || expectedFormatted.endsWith("GB")
         )
         composeRule.onNodeWithText(expectedFormatted).assertIsDisplayed()
+        val signedInUsageBounds = composeRule.onNodeWithTag("library_cloud_usage_value", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val syncTextBounds = composeRule.onNodeWithTag("library_sync_action_text", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Cloud usage value must sit to the left of Sync",
+            signedInUsageBounds.right <= syncTextBounds.left
+        )
     }
 
     @Test

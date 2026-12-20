@@ -75,12 +75,13 @@ object QrCodeGenerator {
         content: String,
         sizePx: Int = 512,
         foregroundColor: Int = AndroidColor.parseColor("#0A0D10"),
-        backgroundColor: Int = AndroidColor.WHITE
+        backgroundColor: Int = AndroidColor.WHITE,
+        margin: Int = 1
     ): Bitmap? {
         if (content.isBlank() || sizePx <= 0) return null
         return runCatching {
             val hints = mapOf(
-                EncodeHintType.MARGIN to 1,
+                EncodeHintType.MARGIN to margin.coerceAtLeast(0),
                 EncodeHintType.CHARACTER_SET to "UTF-8"
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)

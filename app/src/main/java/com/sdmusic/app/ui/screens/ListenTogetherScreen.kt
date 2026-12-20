@@ -1,9 +1,16 @@
 package com.sdmusic.app.ui.screens
 
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -36,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -58,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.firestore.ListenTogetherParticipant
@@ -67,9 +78,15 @@ import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ListenTogetherQrImage
+import com.sdmusic.app.ui.components.QrCodeGenerator
 import com.sdmusic.app.ui.components.QrCodeScannerDialog
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.max
 
 private val LT_BG_TOP = Color(0xFF1A2C35)
@@ -116,12 +133,15 @@ fun ListenTogetherScreen(
     onResyncGuest: () -> Unit,
     onPauseGuestSync: () -> Unit = {},
     onResumeGuestSync: () -> Unit = {},
+    onRemoveParticipant: (String, String) -> Unit = { _, _ -> },
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
     onCopyCodeNotice: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    var showListenersDialog by remember { mutableStateOf(false) }
     val backdropBrush = remember {
         Brush.verticalGradient(
             0.0f to LT_BG_TOP,
@@ -193,13 +213,46 @@ fun ListenTogetherScreen(
                             Text(
                                 text = stringResource(R.string.listen_together_title),
                                 color = LT_TEXT_PRIMARY,
-                                fontSize = 26.sp,
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.4).sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+
+                            if (uiState.isInRoom) {
+                                OutlinedButton(
+                                    onClick = onLeaveRoom,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.2.dp, Color(0xFF6B3139)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Color(0xFF211216),
+                                        contentColor = Color(0xFFFCA5A5)
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("listen_together_leave_room_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (uiState.isHost) {
+                                            stringResource(R.string.listen_together_end_room)
+                                        } else {
+                                            stringResource(R.string.listen_together_leave_room)
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(Modifier.height(18.dp))
@@ -208,7 +261,7 @@ fun ListenTogetherScreen(
                             uiState = uiState,
                             authState = authState,
                             onConnect = onConnect,
-                            onLeaveRoom = onLeaveRoom
+                            onShowListeners = { showListenersDialog = true }
                         )
 
                         uiState.errorMessage?.let { err ->
@@ -270,19 +323,20 @@ fun ListenTogetherScreen(
                                     onResyncGuest = onResyncGuest,
                                     onPauseGuestSync = onPauseGuestSync,
                                     onResumeGuestSync = onResumeGuestSync,
+                                    onRemoveParticipant = onRemoveParticipant,
                                     onOpenNowPlaying = onOpenNowPlaying,
                                     onBrowseMusic = onBrowseMusic,
-                                    onLeaveRoom = onLeaveRoom,
                                     onCopyCode = { copiedCode ->
                                         onCopyCodeNotice("Room code $copiedCode copied")
                                     },
                                     onShareRoom = { sharePayload, code ->
-                                        val shareText = "Join my Listen Together room on SD Music!\nRoom Code: $code\n$sharePayload"
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        scope.launch {
+                                            shareListenTogetherQrInvite(
+                                                context = context,
+                                                sharePayload = sharePayload,
+                                                roomCode = code
+                                            )
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "Share Listen Together Room"))
                                     }
                                 )
                             } else {
@@ -327,6 +381,16 @@ fun ListenTogetherScreen(
             onDismiss = onDismissQrScanner
         )
     }
+
+    if (showListenersDialog && uiState.isInRoom) {
+        ListenersPopupDialog(
+            participants = uiState.participants,
+            currentUid = authState.user?.id,
+            isHostViewer = uiState.isHost,
+            onRemoveParticipant = onRemoveParticipant,
+            onDismiss = { showListenersDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -334,7 +398,7 @@ private fun ConnectionStatusRow(
     uiState: ListenTogetherUiState,
     authState: AuthUiState,
     onConnect: () -> Unit,
-    onLeaveRoom: () -> Unit
+    onShowListeners: () -> Unit
 ) {
     val user = authState.user
     val isSignedIn = user != null && user.id.isNotBlank()
@@ -395,18 +459,33 @@ private fun ConnectionStatusRow(
         }
 
         if (uiState.isInRoom) {
-            TextButton(
-                onClick = onLeaveRoom,
+            Surface(
+                onClick = onShowListeners,
+                shape = CircleShape,
+                color = LT_PILL_BG,
+                border = BorderStroke(1.dp, LT_FIELD_BORDER),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .testTag("listen_together_header_leave_button")
+                    .testTag("listen_together_listeners_button")
             ) {
-                Text(
-                    text = if (uiState.isHost) "End" else "Leave",
-                    color = Color(0xFFFCA5A5),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = "View listeners",
+                        tint = LT_SKY_ACCENT,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = uiState.participants.size.toString(),
+                        color = LT_TEXT_PRIMARY,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         } else {
             TextButton(
@@ -757,9 +836,9 @@ private fun ActiveRoomContent(
     onResyncGuest: () -> Unit,
     onPauseGuestSync: () -> Unit = {},
     onResumeGuestSync: () -> Unit = {},
+    onRemoveParticipant: (String, String) -> Unit = { _, _ -> },
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
-    onLeaveRoom: () -> Unit,
     onCopyCode: (String) -> Unit,
     onShareRoom: (String, String) -> Unit
 ) {
@@ -769,6 +848,11 @@ private fun ActiveRoomContent(
         if (roomCode.length == 8) "${roomCode.substring(0, 4)} ${roomCode.substring(4)}" else roomCode
     }
     val sharePayload = remember(roomCode) { ListenTogetherRoomDoc.buildSharePayload(roomCode) }
+    var isRoomCardExpanded by remember(roomCode) { mutableStateOf(false) }
+    val roomCardArrowRotation by animateFloatAsState(
+        targetValue = if (isRoomCardExpanded) 180f else 0f,
+        label = "room_card_arrow_rotation"
+    )
     val participants = uiState.participants
     val hostTrack = room.toTrackOrNull()
     val syncedTrack = playerState.activeTrack ?: hostTrack
@@ -779,7 +863,7 @@ private fun ActiveRoomContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Room Code + QR Card
+        // Room Code + QR Card (collapsible via dropdown icon)
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = LT_CARD_BG,
@@ -792,119 +876,150 @@ private fun ActiveRoomContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(cardPadding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { isRoomCardExpanded = !isRoomCardExpanded }
+                        .testTag("listen_together_room_card_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Room code",
-                        color = LT_TEXT_MUTED,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = LT_SKY_ACCENT.copy(alpha = 0.14f)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = when {
-                                uiState.isHost -> "You are Host"
-                                isGuestSyncPaused -> "Sync paused"
-                                else -> "Synced with ${room.hostName}"
-                            },
-                            color = LT_SKY_ACCENT,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = "Room code",
+                            color = LT_TEXT_MUTED,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (!isRoomCardExpanded) {
+                            Text(
+                                text = formattedCode,
+                                color = LT_TEXT_PRIMARY,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.5.sp
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { isRoomCardExpanded = !isRoomCardExpanded },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (isRoomCardExpanded) "Hide room QR card" else "Show room QR card",
+                            tint = LT_SKY_ACCENT,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .rotate(roomCardArrowRotation)
                         )
                     }
                 }
 
-                Text(
-                    text = formattedCode,
-                    color = LT_TEXT_PRIMARY,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 3.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("listen_together_active_code_text")
-                )
-
-                ListenTogetherQrImage(
-                    payload = sharePayload,
-                    size = 172.dp
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                AnimatedVisibility(
+                    visible = isRoomCardExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
-                    Surface(
-                        onClick = {
-                            clipboardManager.setText(AnnotatedString(roomCode))
-                            onCopyCode(roomCode)
-                        },
-                        shape = CircleShape,
-                        color = LT_PILL_BG,
-                        border = BorderStroke(1.dp, LT_FIELD_BORDER),
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("listen_together_copy_code_button")
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = null,
-                                tint = LT_SKY_ACCENT,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Copy code",
-                                color = LT_TEXT_PRIMARY,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
+                        Text(
+                            text = formattedCode,
+                            color = LT_TEXT_PRIMARY,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 3.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("listen_together_active_code_text")
+                        )
 
-                    Surface(
-                        onClick = { onShareRoom(sharePayload, roomCode) },
-                        shape = CircleShape,
-                        color = LT_SKY_ACCENT,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("listen_together_share_room_button")
-                    ) {
+                        ListenTogetherQrImage(
+                            payload = sharePayload,
+                            size = 172.dp
+                        )
+
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = null,
-                                tint = LT_SKY_DARK_TEXT,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Share invite",
-                                color = LT_SKY_DARK_TEXT,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Surface(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(roomCode))
+                                    onCopyCode(roomCode)
+                                },
+                                shape = CircleShape,
+                                color = LT_PILL_BG,
+                                border = BorderStroke(1.dp, LT_FIELD_BORDER),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("listen_together_copy_code_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = LT_SKY_ACCENT,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Copy code",
+                                        color = LT_TEXT_PRIMARY,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { onShareRoom(sharePayload, roomCode) },
+                                shape = CircleShape,
+                                color = LT_SKY_ACCENT,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("listen_together_share_room_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        tint = LT_SKY_DARK_TEXT,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Share invite",
+                                        color = LT_SKY_DARK_TEXT,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -927,7 +1042,9 @@ private fun ActiveRoomContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1016,23 +1133,43 @@ private fun ActiveRoomContent(
                         }
                     }
 
-                    val totalSec = max(
+                    val rawTotalSec = max(
                         progressState.durationSec,
                         (syncedTrack.durationSeconds ?: 0).toDouble()
                     )
-                    val curSec = progressState.currentTimeSec.coerceIn(0.0, max(totalSec, 1.0))
+                    var stableTotalSec by remember(syncedTrack.videoId) {
+                        mutableDoubleStateOf(rawTotalSec)
+                    }
+                    if (rawTotalSec > 0.0) {
+                        stableTotalSec = rawTotalSec
+                    }
+                    var isDraggingSlider by remember(syncedTrack.videoId) { mutableStateOf(false) }
+                    var sliderDragSec by remember(syncedTrack.videoId) { mutableFloatStateOf(0f) }
+                    val safeMaxSec = max(stableTotalSec, 1.0)
+                    val curSec = if (isDraggingSlider && canControlPlayback) {
+                        sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
+                    } else {
+                        progressState.currentTimeSec.coerceIn(0.0, safeMaxSec)
+                    }
 
-                    if (totalSec > 0.0) {
+                    if (stableTotalSec > 0.0) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Slider(
                                 value = curSec.toFloat(),
                                 onValueChange = { nextSec ->
                                     if (canControlPlayback) {
-                                        onSeekToSeconds(nextSec.toDouble())
+                                        isDraggingSlider = true
+                                        sliderDragSec = nextSec
                                     }
                                 },
+                                onValueChangeFinished = {
+                                    if (canControlPlayback && isDraggingSlider) {
+                                        onSeekToSeconds(sliderDragSec.toDouble())
+                                    }
+                                    isDraggingSlider = false
+                                },
                                 enabled = canControlPlayback,
-                                valueRange = 0f..totalSec.toFloat().coerceAtLeast(1f),
+                                valueRange = 0f..stableTotalSec.toFloat().coerceAtLeast(1f),
                                 colors = SliderDefaults.colors(
                                     thumbColor = LT_SKY_ACCENT,
                                     activeTrackColor = LT_SKY_ACCENT,
@@ -1050,12 +1187,14 @@ private fun ActiveRoomContent(
                                 Text(
                                     text = formatDurationMmSs(curSec),
                                     color = LT_TEXT_MUTED,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                                 Text(
-                                    text = formatDurationMmSs(totalSec),
+                                    text = formatDurationMmSs(stableTotalSec),
                                     color = LT_TEXT_MUTED,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
                         }
@@ -1144,15 +1283,19 @@ private fun ActiveRoomContent(
                         }
                     } else {
                         Text(
-                            text = if (playerState.streamLoading || playerState.isBuffering) {
-                                "Buffering Host's track..."
+                            text = if (playerState.streamLoading) {
+                                "Loading Host's track..."
                             } else {
-                                "Only the Host controls playback in this room."
+                                "Only the Host controls playback."
                             },
                             color = LT_TEXT_MUTED,
                             fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 20.dp)
                         )
                     }
                 } else {
@@ -1286,49 +1429,145 @@ private fun ActiveRoomContent(
                 participants.forEach { member ->
                     ParticipantRow(
                         participant = member,
-                        isYou = currentUid != null && member.uid == currentUid
+                        isYou = currentUid != null && member.uid == currentUid,
+                        isHostViewer = uiState.isHost,
+                        onRemove = { onRemoveParticipant(member.uid, member.displayName) }
                     )
                 }
             }
-        }
-
-        // Leave / End room button
-        OutlinedButton(
-            onClick = onLeaveRoom,
-            shape = CircleShape,
-            border = BorderStroke(1.2.dp, Color(0xFF6B3139)),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color(0xFF211216),
-                contentColor = Color(0xFFFCA5A5)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("listen_together_leave_room_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (uiState.isHost) {
-                    stringResource(R.string.listen_together_end_room)
-                } else {
-                    stringResource(R.string.listen_together_leave_room)
-                },
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
-            )
         }
     }
 }
 
 @Composable
+private fun ListenersPopupDialog(
+    participants: List<ListenTogetherParticipant>,
+    currentUid: String?,
+    isHostViewer: Boolean,
+    onRemoveParticipant: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LT_CARD_BG,
+        titleContentColor = LT_TEXT_PRIMARY,
+        textContentColor = LT_TEXT_SECONDARY,
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.testTag("listen_together_listeners_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = LT_SKY_ACCENT,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Listeners (${participants.size})",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        text = {
+            if (participants.isEmpty()) {
+                Text(
+                    text = "No listeners in this room yet.",
+                    color = LT_TEXT_MUTED,
+                    fontSize = 14.sp
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    participants.forEach { member ->
+                        ParticipantRow(
+                            participant = member,
+                            isYou = currentUid != null && member.uid == currentUid,
+                            isHostViewer = isHostViewer,
+                            onRemove = { onRemoveParticipant(member.uid, member.displayName) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(
+                    text = "Close",
+                    color = LT_SKY_ACCENT,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
+}
+
+internal suspend fun shareListenTogetherQrInvite(
+    context: Context,
+    sharePayload: String,
+    roomCode: String
+) {
+    val shareText = "Join my Listen Together room on SD Music!\nRoom Code: $roomCode\n$sharePayload"
+    val qrUri = withContext(Dispatchers.IO) {
+        runCatching {
+            val bitmap = QrCodeGenerator.generateBitmap(
+                content = sharePayload,
+                sizePx = 640,
+                margin = 3
+            ) ?: return@runCatching null
+            val dir = File(context.cacheDir, "shared_qr").apply { mkdirs() }
+            val safeCode = roomCode.filter { it.isLetterOrDigit() }.ifBlank { "room" }
+            val outFile = File(dir, "listen_together_$safeCode.png")
+            FileOutputStream(outFile).use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            bitmap.recycle()
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile
+            )
+        }.getOrNull()
+    }
+
+    val intent = if (qrUri != null) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, qrUri)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+            clipData = ClipData.newRawUri("Listen Together QR Code", qrUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+    }
+    val chooser = Intent.createChooser(intent, "Share Listen Together Invite")
+    if (qrUri != null) {
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(chooser) }
+}
+
+@Composable
 private fun ParticipantRow(
     participant: ListenTogetherParticipant,
-    isYou: Boolean
+    isYou: Boolean,
+    isHostViewer: Boolean = false,
+    onRemove: () -> Unit = {}
 ) {
     val isAdmin = participant.role == "admin"
     val initial = participant.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "L"
@@ -1367,17 +1606,42 @@ private fun ParticipantRow(
             )
         }
 
-        Surface(
-            shape = CircleShape,
-            color = if (isAdmin) LT_SKY_ACCENT.copy(alpha = 0.16f) else LT_PILL_BG
-        ) {
-            Text(
-                text = if (isAdmin) "Host" else "Listener",
-                color = if (isAdmin) LT_SKY_ACCENT else LT_TEXT_MUTED,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
+        if (!isAdmin && isHostViewer) {
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = Color(0xFF2D161A),
+                border = BorderStroke(1.dp, Color(0xFF6B3139)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .padding(start = 8.dp)
+                    .testTag("listen_together_remove_participant_${participant.uid}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Remove",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = if (isAdmin) LT_SKY_ACCENT.copy(alpha = 0.16f) else LT_PILL_BG
+            ) {
+                Text(
+                    text = if (isAdmin) "Host" else "Listener",
+                    color = if (isAdmin) LT_SKY_ACCENT else LT_TEXT_MUTED,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
         }
     }
 }

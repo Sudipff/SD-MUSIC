@@ -104,20 +104,20 @@ class FirebaseAuthClient(
                 rawDetail.contains("16:")
             if (looksLikeConfigOrBlocked) {
                 throw AppException.AuthException(
-                    message = "Google Sign-In blocked ($rawDetail). Verify SHA-1 for ${appContext.packageName} in Firebase Console.",
+                    message = "Google Sign-In blocked ($rawDetail). Verify SHA-1 for ${appContext.packageName} in Cloud Console.",
                     isCancelled = false,
                     cause = e
                 )
             }
             throw AppException.AuthException(
-                message = "Google sign-in didn't complete. If it returned right after tapping your Gmail, verify SHA-1 for ${appContext.packageName} in Firebase Console.",
+                message = "Google sign-in didn't complete. If it returned right after tapping your Gmail, verify SHA-1 for ${appContext.packageName} in Cloud Console.",
                 isCancelled = true,
                 cause = e
             )
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google credential available: ${e.message}", e)
             throw AppException.AuthException(
-                message = "No Google account available for sign-in on this device. Please ensure a Google account is signed in and this app's SHA-1 is added in Firebase Console.",
+                message = "No Google account available for sign-in on this device. Please ensure a Google account is signed in and this app's SHA-1 is added in Cloud Console.",
                 cause = e
             )
         } catch (e: GetCredentialException) {
@@ -132,14 +132,14 @@ class FirebaseAuthClient(
             Log.e(TAG, "Firebase signInWithCredential failed [${e.errorCode}]: ${e.message}", e)
             val msg = when (e.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Google Sign-In is not enabled in Firebase Console (Authentication → Sign-in method → Google)."
+                    "Google Sign-In is not enabled in Cloud Console (Authentication → Sign-in method → Google)."
                 "ERROR_INVALID_CREDENTIAL" ->
-                    "Invalid Google credential. Please verify the SHA-1 fingerprint and Web Client ID in Firebase Console."
+                    "Invalid Google credential. Please verify the SHA-1 fingerprint and Web Client ID in Cloud Console."
                 "ERROR_USER_DISABLED" ->
                     "This account has been disabled."
                 "ERROR_NETWORK_REQUEST_FAILED" ->
                     "No internet connection. Connect to the internet and try again."
-                else -> e.localizedMessage ?: "Firebase authentication failed."
+                else -> e.localizedMessage ?: "Cloud authentication failed."
             }
             throw AppException.AuthException(message = msg, cause = e)
         } catch (e: AppException) {

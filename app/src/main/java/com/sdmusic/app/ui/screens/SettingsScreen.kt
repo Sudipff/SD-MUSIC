@@ -209,7 +209,7 @@ fun SettingsScreen(
 
     // Visibility per row based on live search filter
     val showAccountRow = matches("account", "sign in", "profile", "sd music", "device", "login")
-    val showSyncRow = matches("library sync", "cloud", "firebase", "backup", "likes", "playlists", "history", "settings", "preferences")
+    val showSyncRow = matches("library sync", "cloud", "sync", "backup", "likes", "playlists", "history", "settings", "preferences")
     val showAccountGroup = showAccountRow || showSyncRow
 
     val showThemeRow = matches("theme", "dark", "light", "system", "appearance")
@@ -266,7 +266,7 @@ fun SettingsScreen(
         if (!isSignedIn) {
             "Not signed in · Sync likes, playlists, history and settings"
         } else if (libraryState.isSyncing) {
-            "Syncing library & settings with Firebase..."
+            "Syncing library & settings with Cloud..."
         } else if (!libraryState.syncError.isNullOrBlank()) {
             "Saved locally · Tap to retry cloud sync"
         } else {

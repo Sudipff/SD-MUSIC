@@ -814,7 +814,7 @@ private fun HomeFloatingLiquidHeader(
         // Smoothly animated "All" pill
         GlossyGlassSurface(
             modifier = Modifier
-                .height(44.dp)
+                .height(38.dp)
                 .graphicsLayer {
                     scaleX = allPillScale
                     scaleY = allPillScale
@@ -832,12 +832,12 @@ private fun HomeFloatingLiquidHeader(
                     .fillMaxHeight()
                     .background(allPillBg)
                     .clickable(onClick = onSelectAll)
-                    .padding(horizontal = if (allSelected) 20.dp else 18.dp),
+                    .padding(horizontal = if (allSelected) 15.dp else 13.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "All",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (allSelected) FontWeight.Bold else FontWeight.SemiBold,
                     color = allPillTextColor
                 )
@@ -870,7 +870,7 @@ private fun HomeFloatingLiquidHeader(
                 ) {
                     GlossyGlassSurface(
                         modifier = Modifier
-                            .height(44.dp)
+                            .height(38.dp)
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
                         shadowElevation = 4.dp,
@@ -883,12 +883,12 @@ private fun HomeFloatingLiquidHeader(
                                 .minimumInteractiveComponentSize()
                                 .fillMaxHeight()
                                 .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = 18.dp),
+                                .padding(horizontal = 13.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Mood",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isDark) Color.White else Color(0xFF0F172A)
                             )
@@ -944,7 +944,7 @@ private fun HomeFloatingLiquidHeader(
                 GlossyGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(38.dp)
                         .testTag("home_expanded_mood_rail"),
                     shape = CircleShape,
                     shadowElevation = 5.dp,
@@ -963,16 +963,16 @@ private fun HomeFloatingLiquidHeader(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .height(38.dp)
+                                    .height(32.dp)
                                     .clip(CircleShape)
                                     .background(HOME_SKY_PILL)
                                     .clickable(onClick = onToggleMoodRail)
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Mood",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = HOME_SKY_TEXT
                                 )
@@ -1012,7 +1012,7 @@ private fun HomeFloatingLiquidHeader(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .height(38.dp)
+                                    .height(32.dp)
                                     .graphicsLayer {
                                         scaleX = chipScale
                                         scaleY = chipScale
@@ -1021,13 +1021,13 @@ private fun HomeFloatingLiquidHeader(
                                     .background(chipBg)
                                     .border(0.9.dp, chipBorder, CircleShape)
                                     .clickable { onSelectMood(mood.id) }
-                                    .padding(horizontal = 14.dp)
+                                    .padding(horizontal = 11.dp)
                                     .testTag("home_mood_chip_${mood.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = mood.label,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                                     color = chipText,
                                     maxLines = 1

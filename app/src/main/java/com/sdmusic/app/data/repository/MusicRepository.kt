@@ -129,6 +129,9 @@ class MusicRepository(
         languages: List<String> = emptyList(),
         tasteProfile: UserTasteProfile? = null,
         bypassCache: Boolean = false,
+        refreshIteration: Int = 0,
+        excludeVideoIds: Set<String> = emptySet(),
+        excludeArtistIds: Set<String> = emptySet(),
         onSection: suspend (MusicDiscoverSectionChunk) -> Unit
     ) = withContext(Dispatchers.IO) {
         api.loadMusicDiscoveryFeedProgressive(
@@ -139,6 +142,9 @@ class MusicRepository(
             languages = languages,
             tasteProfile = tasteProfile,
             bypassCache = bypassCache,
+            refreshIteration = refreshIteration,
+            excludeVideoIds = excludeVideoIds,
+            excludeArtistIds = excludeArtistIds,
             onSection = onSection
         )
     }

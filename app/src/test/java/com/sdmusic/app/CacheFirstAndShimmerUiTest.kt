@@ -213,6 +213,128 @@ class CacheFirstAndShimmerUiTest {
     }
 
     @Test
+    fun pullToRefreshPrepend_onHome_refreshesAllHomeSectionsAndPersistsCache(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(
+            ComponentName(context, SdMusicPlaybackService::class.java),
+            Binder()
+        )
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+
+        val tempCacheDir = File(context.cacheDir, "test_pull_refresh_all_${System.nanoTime()}")
+        if (tempCacheDir.exists()) tempCacheDir.deleteRecursively()
+        val diskCacheStore = DiscoveryDiskCacheStore(tempCacheDir)
+
+        val prefsRepo = MusicPreferencesRepository(context)
+        prefsRepo.resetToDefaults()
+
+        val generation = AtomicInteger(1)
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val bodyStr = requestBodyString(req)
+            val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull()
+            val query = bodyJson?.optString("query", "").orEmpty()
+            val gen = generation.get()
+            val json = when {
+                url.contains("music.youtube.com/youtubei/v1/search") -> {
+                    val tag = Integer.toHexString(query.hashCode()).take(4)
+                    val tracks = (1..12).map { idx ->
+                        ytmListItemJson(
+                            videoId = "g${gen}_${tag}_${idx.toString().padStart(2, '0')}",
+                            title = "Gen$gen $query Song $idx",
+                            artist = "Gen$gen Artist $idx"
+                        )
+                    }
+                    ytmInitialSearchResponseJson(tracks, nextToken = null)
+                }
+                url.contains("music.youtube.com/youtubei/v1/next") -> """{"contents":{}}"""
+                else -> "{}"
+            }
+            jsonResponse(req, json)
+        }
+
+        val mockHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val api = MusicApiClient(
+            httpClient = mockHttpClient,
+            apiBaseUrl = "",
+            diskCacheStore = diskCacheStore
+        )
+        val repository = MusicRepository(api)
+        val libraryRepo = UserLibraryRepository(context, mockHttpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, mockHttpClient, repository, libraryRepo)
+        val playerController = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+        val auth = FirebaseAuth.getInstance()
+        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+
+        val vm = MusicViewModel(
+            authClient = FirebaseAuthClient(context),
+            repository = repository,
+            preferencesRepository = prefsRepo,
+            playerController = playerController,
+            networkMonitor = networkMonitor,
+            appUpdateManager = AppUpdateManager(mockHttpClient, versionFileUrl = ""),
+            userLibraryRepository = libraryRepo,
+            offlineDownloadManager = offlineDownloadManager,
+            firestoreLikedTracksRepository = FirestoreLikedTracksRepository(db, auth),
+            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth),
+            listenTogetherRepository = ListenTogetherRepository(db, auth)
+        )
+
+        waitUntil("initial home feed populates all sections with Gen1") {
+            val st = vm.uiState.value
+            !st.recLoadingInitial &&
+                st.loadingNextSectionLabel == null &&
+                st.songMixes.isNotEmpty() &&
+                st.homeSections.size >= 3 &&
+                st.spotlightTracks.isNotEmpty() &&
+                st.discoverSpotlight != null
+        }
+        val gen1SongIds = vm.uiState.value.songMixes.mapNotNull { it.videoId }.toSet()
+        val gen1ShelfIds = vm.uiState.value.homeSections.flatMap { it.items }.mapNotNull { it.videoId }.toSet()
+        assertTrue(vm.uiState.value.songMixes.all { it.title.startsWith("Gen1") })
+        assertTrue(vm.uiState.value.homeSections.all { shelf -> shelf.items.all { it.title.startsWith("Gen1") } })
+
+        // Switch server generation and pull-to-refresh Home
+        generation.set(2)
+        vm.pullToRefreshPrepend()
+
+        waitUntil("pullToRefreshPrepend refreshes all Home sections with Gen2") {
+            val st = vm.uiState.value
+            !st.isPullRefreshing &&
+                st.songMixes.isNotEmpty() &&
+                st.songMixes.first().title.startsWith("Gen2") &&
+                st.homeSections.size >= 3 &&
+                st.homeSections.all { shelf -> shelf.items.isNotEmpty() && shelf.items.first().title.startsWith("Gen2") } &&
+                st.spotlightTracks.isNotEmpty() &&
+                st.spotlightTracks.first().title.startsWith("Gen2") &&
+                st.discoverSpotlight?.headline?.startsWith("Gen2") == true
+        }
+
+        val refreshed = vm.uiState.value
+        assertTrue(
+            "Top song mixes should contain new Gen2 IDs",
+            refreshed.songMixes.none { it.videoId in gen1SongIds }
+        )
+        assertTrue(
+            "Home shelves below should also be refreshed with new Gen2 IDs",
+            refreshed.homeSections.flatMap { it.items }.none { it.videoId in gen1ShelfIds }
+        )
+        val cachedAfterRefresh = diskCacheStore.loadHomeFeed("ytmusic|all|")
+        assertTrue(
+            "Disk cache snapshot should persist refreshed Gen2 shelves",
+            cachedAfterRefresh?.discover?.homeSections?.all { shelf ->
+                shelf.items.firstOrNull()?.title?.startsWith("Gen2") == true
+            } == true
+        )
+
+        tempCacheDir.deleteRecursively()
+    }
+
+    @Test
     fun homeDiscoverScreen_hidesOfflineError_andCentersSmallPersonalizingTextAboveShimmer() {
         val offlineState = MusicBrowserUiState(
             isOffline = true,

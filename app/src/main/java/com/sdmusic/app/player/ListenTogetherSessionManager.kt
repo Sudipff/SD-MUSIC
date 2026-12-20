@@ -463,6 +463,26 @@ class ListenTogetherSessionManager(
         }
     }
 
+    fun removeParticipant(targetUid: String, targetName: String) {
+        val st = _state.value
+        val code = st.roomCode ?: return
+        val cleanUid = targetUid.trim()
+        if (!st.isHost || cleanUid.isBlank() || cleanUid == st.roomDoc?.hostUid) return
+        scope.launch(errorHandler) {
+            val result = listenTogetherRepository.removeParticipant(code, cleanUid)
+            result.onSuccess {
+                onNotice?.invoke("Removed ${targetName.ifBlank { "listener" }} from the room.")
+            }.onFailure { err ->
+                val msg = ErrorMapper.toUserMessage(
+                    throwable = err,
+                    fallbackMessage = "Could not remove listener.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                onErrorNotice?.invoke(msg)
+            }
+        }
+    }
+
     fun resyncGuest() {
         val st = _state.value
         if (!st.isGuest) return
@@ -776,6 +796,19 @@ class ListenTogetherSessionManager(
                         if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
                     }
                     if (role == ListenTogetherRole.GUEST) {
+                        val currentUid = authClient.currentUser()?.id
+                        if (!currentUid.isNullOrBlank() &&
+                            updatedRoom.participantUids.isNotEmpty() &&
+                            currentUid !in updatedRoom.participantUids
+                        ) {
+                            val removedMsg = "You were removed from this room by the host."
+                            resetLocalState(
+                                clearPersistedSession = true,
+                                statusNote = removedMsg
+                            )
+                            onNotice?.invoke(removedMsg)
+                            return@collect
+                        }
                         updateGuestClockOffsetIfNeeded(updatedRoom.toPlaybackSnapshot(), System.currentTimeMillis())
                         if (!_state.value.isGuestSyncPaused) {
                             applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
