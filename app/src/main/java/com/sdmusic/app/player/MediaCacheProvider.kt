@@ -16,11 +16,13 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.WeakHashMap
 import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Provides a shared process-wide Media3 [SimpleCache] and [CacheDataSource.Factory]
@@ -149,7 +151,7 @@ object MediaCacheProvider {
         val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, upstreamHttpFactory)
         val writeSinkFactory = CacheDataSink.Factory()
             .setCache(cache)
-            .setFragmentSize(CacheDataSink.DEFAULT_FRAGMENT_SIZE)
+            .setFragmentSize(CACHE_FRAGMENT_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstreamFactory)
@@ -157,6 +159,7 @@ object MediaCacheProvider {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    internal const val CACHE_FRAGMENT_BYTES: Long = 512L * 1024L
     internal const val FULL_TRACK_CACHE_MAX_BYTES: Long = 32L * 1024L * 1024L
 
     fun buildStableCacheKey(
@@ -186,13 +189,27 @@ object MediaCacheProvider {
             mime.contains("ms-sstr")
     }
 
+    private fun createCancellableCallFactory(
+        client: OkHttpClient,
+        activeCallRef: AtomicReference<Call?>,
+        shouldContinue: () -> Boolean
+    ): Call.Factory = Call.Factory { request ->
+        val call = client.newCall(request)
+        activeCallRef.set(call)
+        if (!shouldContinue()) {
+            call.cancel()
+        }
+        call
+    }
+
     fun prebufferStream(
         context: Context,
         streamHttpClient: OkHttpClient,
         streamUrl: String,
         bytesToPreload: Long,
         shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted },
-        customCacheKey: String? = null
+        customCacheKey: String? = null,
+        registerAbortHook: ((() -> Unit) -> Unit)? = null
     ): Boolean {
         if (streamUrl.isBlank() || bytesToPreload <= 0L || !shouldContinue()) return false
         val cache = getCache(context)
@@ -209,11 +226,19 @@ object MediaCacheProvider {
             return true
         }
         val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
-        val httpFactory = OkHttpDataSource.Factory(effectiveClient)
+        val activeCallRef = AtomicReference<Call?>(null)
+        registerAbortHook?.invoke { activeCallRef.getAndSet(null)?.cancel() }
+        if (!shouldContinue()) {
+            activeCallRef.getAndSet(null)?.cancel()
+            return false
+        }
+        val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
+        val httpFactory = OkHttpDataSource.Factory(callFactory)
             .setUserAgent(DEFAULT_USER_AGENT)
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
+                activeCallRef.getAndSet(null)?.cancel()
                 throw CancellationException("Prebuffer cancelled")
             }
         }
@@ -221,11 +246,17 @@ object MediaCacheProvider {
             CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
             true
         } catch (e: CancellationException) {
+            activeCallRef.getAndSet(null)?.cancel()
             throw e
         } catch (err: Throwable) {
-            if (!shouldContinue()) throw CancellationException("Prebuffer cancelled").apply { initCause(err) }
+            if (!shouldContinue()) {
+                activeCallRef.getAndSet(null)?.cancel()
+                throw CancellationException("Prebuffer cancelled").apply { initCause(err) }
+            }
             Log.d(TAG, "Stream pre-buffer skipped: ${err.message}")
             false
+        } finally {
+            activeCallRef.set(null)
         }
     }
 
@@ -291,7 +322,8 @@ object MediaCacheProvider {
         maxBytes: Long = FULL_TRACK_CACHE_MAX_BYTES,
         priorityStartPositionMs: Long = 0L,
         trackDurationMs: Long = 0L,
-        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted }
+        shouldContinue: () -> Boolean = { !Thread.currentThread().isInterrupted },
+        registerAbortHook: ((() -> Unit) -> Unit)? = null
     ): Boolean {
         if (streamUrl.isBlank() || !shouldContinue()) return false
         val cache = getCache(context)
@@ -300,13 +332,26 @@ object MediaCacheProvider {
         if (knownLength > 0L && cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength) {
             return true
         }
+        if (priorityStartPositionMs > 0L && knownLength <= 0L) {
+            // Wait until ExoPlayer persists ContentLength from the active seek response before
+            // background caching; never fall back to byte 0 during an unbuffered seek.
+            return false
+        }
 
         val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
-        val httpFactory = OkHttpDataSource.Factory(effectiveClient)
+        val activeCallRef = AtomicReference<Call?>(null)
+        registerAbortHook?.invoke { activeCallRef.getAndSet(null)?.cancel() }
+        if (!shouldContinue()) {
+            activeCallRef.getAndSet(null)?.cancel()
+            return false
+        }
+        val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
+        val httpFactory = OkHttpDataSource.Factory(callFactory)
             .setUserAgent(DEFAULT_USER_AGENT)
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
+                activeCallRef.getAndSet(null)?.cancel()
                 throw CancellationException("Full track cache cancelled")
             }
         }
@@ -364,11 +409,17 @@ object MediaCacheProvider {
                 cache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) > 0L
             }
         } catch (e: CancellationException) {
+            activeCallRef.getAndSet(null)?.cancel()
             throw e
         } catch (err: Throwable) {
-            if (!shouldContinue()) throw CancellationException("Full track cache cancelled").apply { initCause(err) }
+            if (!shouldContinue()) {
+                activeCallRef.getAndSet(null)?.cancel()
+                throw CancellationException("Full track cache cancelled").apply { initCause(err) }
+            }
             Log.d(TAG, "Full track cache skipped: ${err.message}")
             false
+        } finally {
+            activeCallRef.set(null)
         }
     }
 

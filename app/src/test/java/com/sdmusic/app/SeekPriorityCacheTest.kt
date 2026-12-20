@@ -7,8 +7,10 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.player.MediaCacheProvider
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -60,6 +62,27 @@ class SeekPriorityCacheTest {
         assertEquals(3_000L, MediaCacheProvider.getContiguousCachedPrefixBytesFrom(context, key, 3_000L))
         // Starting at 5_500 skips through contiguous spans [5000..7000] and [7000..8000]
         assertEquals(8_000L, MediaCacheProvider.getContiguousCachedPrefixBytesFrom(context, key, 5_500L))
+    }
+
+    @Test
+    fun cacheFullStream_skipsByteZeroFallbackDuringSeekWhenContentLengthUnknown() {
+        var requestsMade = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                requestsMade += 1
+                chain.proceed(chain.request())
+            }
+            .build()
+        val result = MediaCacheProvider.cacheFullStream(
+            context = context,
+            streamHttpClient = client,
+            streamUrl = "https://example.com/unknown_len_seek.mp3",
+            customCacheKey = "sdmusic:seek_unknown_len:itag_140",
+            priorityStartPositionMs = 45_000L,
+            trackDurationMs = 180_000L
+        )
+        assertFalse(result)
+        assertEquals(0, requestsMade)
     }
 
     private fun writeSpan(cache: SimpleCache, key: String, position: Long, length: Long) {

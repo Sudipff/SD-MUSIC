@@ -333,14 +333,24 @@ class MusicRepository(
         } else {
             null
         }
-        MediaCacheProvider.prebufferStream(
-            context = ctx,
-            streamHttpClient = client,
-            streamUrl = progressiveOption.url,
-            bytesToPreload = preloadBytesPerTrack,
-            shouldContinue = { coroutineContext.isActive },
-            customCacheKey = customKey
-        )
+        var abortHook: (() -> Unit)? = null
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { abortHook?.invoke() }
+        try {
+            MediaCacheProvider.prebufferStream(
+                context = ctx,
+                streamHttpClient = client,
+                streamUrl = progressiveOption.url,
+                bytesToPreload = preloadBytesPerTrack,
+                shouldContinue = { coroutineContext.isActive },
+                customCacheKey = customKey,
+                registerAbortHook = { hook ->
+                    abortHook = hook
+                    if (!coroutineContext.isActive) hook()
+                }
+            )
+        } finally {
+            completionHandle?.dispose()
+        }
     }
 
     suspend fun cacheFullTrackStream(
@@ -359,15 +369,25 @@ class MusicRepository(
             itag = option.itag,
             mimeType = option.mimeType
         )
-        MediaCacheProvider.cacheFullStream(
-            context = ctx,
-            streamHttpClient = client,
-            streamUrl = option.url,
-            customCacheKey = stableKey,
-            priorityStartPositionMs = priorityStartPositionMs,
-            trackDurationMs = trackDurationMs,
-            shouldContinue = { coroutineContext.isActive }
-        )
+        var abortHook: (() -> Unit)? = null
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { abortHook?.invoke() }
+        try {
+            MediaCacheProvider.cacheFullStream(
+                context = ctx,
+                streamHttpClient = client,
+                streamUrl = option.url,
+                customCacheKey = stableKey,
+                priorityStartPositionMs = priorityStartPositionMs,
+                trackDurationMs = trackDurationMs,
+                shouldContinue = { coroutineContext.isActive },
+                registerAbortHook = { hook ->
+                    abortHook = hook
+                    if (!coroutineContext.isActive) hook()
+                }
+            )
+        } finally {
+            completionHandle?.dispose()
+        }
     }
 
     fun isTrackFullyCached(cacheKey: String): Boolean {

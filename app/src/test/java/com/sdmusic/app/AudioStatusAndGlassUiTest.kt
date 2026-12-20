@@ -29,6 +29,9 @@ import androidx.compose.runtime.setValue
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.AuthUser
 import com.sdmusic.app.data.cache.StorageCacheManager
+import com.sdmusic.app.data.firestore.ListenTogetherParticipant
+import com.sdmusic.app.data.firestore.ListenTogetherRole
+import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.HistoryEntry
@@ -42,9 +45,11 @@ import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.screens.LibraryScreen
+import com.sdmusic.app.ui.screens.ListenTogetherScreen
 import com.sdmusic.app.ui.screens.LoginScreen
 import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.screens.SettingsScreen
+import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -701,5 +706,98 @@ class AudioStatusAndGlassUiTest {
             expectedFormatted.endsWith("KB") || expectedFormatted.endsWith("MB") || expectedFormatted.endsWith("GB")
         )
         composeRule.onNodeWithText(expectedFormatted).assertIsDisplayed()
+    }
+
+    @Test
+    fun listenTogetherScreen_roomCardTopRightConnectIconOpensListenersPopup() {
+        val participants = listOf(
+            ListenTogetherParticipant(uid = "host_1", displayName = "Sayan", role = "admin", joinedAtMs = 1_000L),
+            ListenTogetherParticipant(uid = "guest_2", displayName = "Aritra", role = "guest", joinedAtMs = 2_000L)
+        )
+        val roomDoc = ListenTogetherRoomDoc(
+            id = "AB3K9M2P",
+            roomCode = "AB3K9M2P",
+            hostUid = "host_1",
+            hostName = "Sayan",
+            status = "active",
+            playing = true,
+            positionMs = 12_000L,
+            syncEpochMs = 100_000L,
+            playbackSpeed = 1.0,
+            syncSeq = 2L,
+            lastAction = "play",
+            participantUids = listOf("host_1", "guest_2"),
+            participants = participants.map { it.toFirestoreMap() }
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "Sayan",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = roomDoc
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(id = "host_1", email = "sayan@example.com", fullName = "Sayan"),
+                        isRestoring = false
+                    ),
+                    playerState = MusicPlayerUiState(),
+                    progressState = PlaybackProgressState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = {},
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val roomCard = composeRule.onNodeWithTag("listen_together_room_card")
+        val connectIcon = composeRule.onNodeWithTag("listen_together_room_connect_icon")
+        roomCard.assertIsDisplayed()
+        connectIcon.assertIsDisplayed()
+
+        // Verify the Connect icon sits on the top-right inside the Room Code card
+        val roomBounds = roomCard.getUnclippedBoundsInRoot()
+        val iconBounds = connectIcon.getUnclippedBoundsInRoot()
+        val roomMidX = (roomBounds.left + roomBounds.right).value / 2f
+        val iconMidX = (iconBounds.left + iconBounds.right).value / 2f
+        assertTrue("Connect icon must sit on the right half of Room Code card", iconMidX > roomMidX)
+        assertTrue("Connect icon must sit near top of Room Code card", iconBounds.top.value <= roomBounds.top.value + 40f)
+
+        // Popup starts closed and no inline bottom participants card exists
+        composeRule.onNodeWithTag("listen_together_connect_popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
+
+        connectIcon.performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("listen_together_connect_popup").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected Listeners").assertIsDisplayed()
+        composeRule.onNodeWithText("Listeners (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Sayan (You)").assertIsDisplayed()
+        composeRule.onNodeWithText("Aritra").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("listen_together_connect_popup_close").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("listen_together_connect_popup").assertDoesNotExist()
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -30,8 +31,11 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -753,6 +757,7 @@ private fun ActiveRoomContent(
     val sharePayload = remember(roomCode) { ListenTogetherRoomDoc.buildSharePayload(roomCode) }
     val participants = uiState.participants
     val syncedTrack = playerState.activeTrack ?: room.toTrackOrNull()
+    var showConnectPopup by rememberSaveable(roomCode) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -779,23 +784,64 @@ private fun ActiveRoomContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Room code",
-                        color = LT_TEXT_MUTED,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = LT_SKY_ACCENT.copy(alpha = 0.14f)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (uiState.isHost) "You are Host" else "Synced with ${room.hostName}",
-                            color = LT_SKY_ACCENT,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = "Room code",
+                            color = LT_TEXT_MUTED,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
+                        Surface(
+                            shape = CircleShape,
+                            color = LT_SKY_ACCENT.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (uiState.isHost) "You are Host" else "Synced with ${room.hostName}",
+                                color = LT_SKY_ACCENT,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showConnectPopup = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("listen_together_room_connect_icon")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(LT_PILL_BG)
+                                    .border(1.dp, LT_SKY_ACCENT.copy(alpha = 0.38f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WifiTethering,
+                                    contentDescription = stringResource(R.string.cd_listen_together_connect_popup),
+                                    tint = LT_SKY_ACCENT,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(LT_DOT_GREEN)
+                                    .border(1.5.dp, LT_CARD_BG, CircleShape)
+                            )
+                        }
                     }
                 }
 
@@ -1173,36 +1219,6 @@ private fun ActiveRoomContent(
             }
         }
 
-        // Participants List Card
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = LT_CARD_BG,
-            border = BorderStroke(1.dp, LT_CARD_BORDER),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("listen_together_participants_card")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Listeners (${participants.size})",
-                    color = LT_TEXT_PRIMARY,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                participants.forEach { member ->
-                    ParticipantRow(
-                        participant = member,
-                        isYou = currentUid != null && member.uid == currentUid
-                    )
-                }
-            }
-        }
-
         // Leave / End room button
         OutlinedButton(
             onClick = onLeaveRoom,
@@ -1232,6 +1248,142 @@ private fun ActiveRoomContent(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
+        }
+    }
+
+    if (showConnectPopup) {
+        ListenTogetherConnectPopup(
+            room = room,
+            formattedCode = formattedCode,
+            isHost = uiState.isHost,
+            participants = participants,
+            currentUid = currentUid,
+            onDismiss = { showConnectPopup = false }
+        )
+    }
+}
+
+@Composable
+private fun ListenTogetherConnectPopup(
+    room: ListenTogetherRoomDoc,
+    formattedCode: String,
+    isHost: Boolean,
+    participants: List<ListenTogetherParticipant>,
+    currentUid: String?,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = LT_CARD_BG,
+            border = BorderStroke(1.dp, LT_CARD_BORDER),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("listen_together_connect_popup")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(LT_SKY_ACCENT.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiTethering,
+                                contentDescription = null,
+                                tint = LT_SKY_ACCENT,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.listen_together_connected_listeners_title),
+                                color = LT_TEXT_PRIMARY,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(LT_DOT_GREEN)
+                                )
+                                Text(
+                                    text = if (isHost) {
+                                        "Connected · Host · $formattedCode"
+                                    } else {
+                                        "Synced with ${room.hostName} · $formattedCode"
+                                    },
+                                    color = LT_TEXT_MUTED,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("listen_together_connect_popup_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            tint = LT_TEXT_MUTED,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = LT_DIVIDER)
+
+                Text(
+                    text = "Listeners (${participants.size})",
+                    color = LT_TEXT_PRIMARY,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    participants.forEach { member ->
+                        ParticipantRow(
+                            participant = member,
+                            isYou = currentUid != null && member.uid == currentUid
+                        )
+                    }
+                }
+            }
         }
     }
 }

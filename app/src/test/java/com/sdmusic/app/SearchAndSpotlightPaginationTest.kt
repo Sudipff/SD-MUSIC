@@ -123,6 +123,70 @@ class SearchAndSpotlightPaginationTest {
     }
 
     @Test
+    fun mergeRankedWithRelatedSongs_placesRelatedSongsAfterDirectMatchAheadOfVariantsAndPlaylists() {
+        val rankedDirect = listOf(
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_exact001",
+                title = "Tum Hi Ho",
+                subtitle = "Arijit Singh",
+                artists = listOf(MusicArtistRef("Arijit Singh"))
+            ),
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_slowed01",
+                title = "Tum Hi Ho (Slowed Reverb)",
+                subtitle = "Lofi Mix"
+            ),
+            MusicSearchItem(
+                type = MusicItemType.PLAYLIST,
+                playlistId = "PL_AASH2",
+                title = "Tum Hi Ho Playlist",
+                subtitle = "Playlist"
+            )
+        )
+        val related = (1..14).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_rel_${idx.toString().padStart(2, '0')}",
+                title = "Related Song $idx",
+                subtitle = "Arijit Singh",
+                artists = listOf(MusicArtistRef("Arijit Singh"))
+            )
+        } + listOf(
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_exact001",
+                title = "Tum Hi Ho",
+                subtitle = "Duplicate"
+            ),
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "vid_hidden01",
+                title = "Hidden Track",
+                subtitle = "Blocked Artist"
+            )
+        )
+
+        val merged = MusicViewModel.mergeRankedWithRelatedSongs(
+            rankedDirect = rankedDirect,
+            relatedSongs = related,
+            hiddenIds = setOf("vid_hidden01")
+        )
+
+        assertEquals("vid_exact001", merged.first().videoId)
+        val firstTwelve = merged.take(12)
+        assertEquals(12, firstTwelve.size)
+        assertTrue(firstTwelve.all { it.type == MusicItemType.SONG && it.videoId != "vid_slowed01" })
+        assertTrue(merged.none { it.videoId == "vid_hidden01" })
+        assertEquals(merged.size, merged.map { MusicViewModel.searchItemKey(it) }.distinct().size)
+        assertTrue(
+            merged.indexOfFirst { it.videoId == "vid_rel_11" } <
+                merged.indexOfFirst { it.videoId == "vid_slowed01" }
+        )
+    }
+
+    @Test
     fun musicApiClient_parsesContinuationTokensAndLoadsMoreWithout40Cap() = runBlocking {
         val page1Tracks = (1..25).map { idx ->
             ytmListItemJson(
@@ -285,13 +349,20 @@ class SearchAndSpotlightPaginationTest {
             !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.isNotEmpty()
         }
         assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
-        assertEquals(20, viewModel.uiState.value.searchResults.size)
+        assertEquals(12, viewModel.uiState.value.searchResults.size)
         assertTrue(viewModel.uiState.value.searchHasMore)
 
         // Clicking Search 'See More' appends next songs without duplicates
         viewModel.loadMoreSearchResults()
-        waitUntil("search loadMore") {
-            !viewModel.uiState.value.searchLoadingMore && viewModel.uiState.value.searchResults.size > 20
+        waitUntil("search loadMore 1") {
+            !viewModel.uiState.value.searchLoadingMore && viewModel.uiState.value.searchResults.size > 12
+        }
+        assertEquals(24, viewModel.uiState.value.searchResults.size)
+        assertTrue(viewModel.uiState.value.searchHasMore)
+
+        viewModel.loadMoreSearchResults()
+        waitUntil("search loadMore 2") {
+            !viewModel.uiState.value.searchLoadingMore && viewModel.uiState.value.searchResults.size > 24
         }
         assertEquals(35, viewModel.uiState.value.searchResults.size)
         assertEquals(35, viewModel.uiState.value.searchResults.mapNotNull { it.videoId }.distinct().size)

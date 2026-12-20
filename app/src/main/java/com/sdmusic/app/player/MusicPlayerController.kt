@@ -137,6 +137,7 @@ class MusicPlayerController(
     var onTrackStarted: ((QueueTrack) -> Unit)? = null
     var onTrackFailed: ((QueueTrack, PlaybackError, String?) -> Unit)? = null
     var onHostPlaybackEvent: ((HostPlaybackSyncEvent) -> Unit)? = null
+    var onGuestTrackReadyForSync: ((String) -> Unit)? = null
     var onTaskRemovedListener: (() -> Unit)? = null
     @Volatile
     var isListenTogetherGuest: Boolean = false
@@ -146,6 +147,8 @@ class MusicPlayerController(
     private var pendingTrackSyncAction: ListenTogetherSyncAction? = null
     @Volatile
     private var awaitingInitialPlaySyncTrackId: String? = null
+    @Volatile
+    private var guestReadySyncNotifiedTrackId: String? = null
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
     var checkDatabaseTrackPlayable: (suspend (String) -> Boolean)? = null
@@ -161,6 +164,7 @@ class MusicPlayerController(
         onTrackStarted = null
         onTrackFailed = null
         onHostPlaybackEvent = null
+        onGuestTrackReadyForSync = null
         onTaskRemovedListener = null
         isLyricsDeleted = null
         isTrackHidden = null
@@ -1211,6 +1215,7 @@ class MusicPlayerController(
         seekRecoveryTargetMs = clampedMs
         seekRecoveryStartedElapsedMs = SystemClock.elapsedRealtime()
         midSongBufferingStartedElapsedMs = 0L
+        fullTrackCacheJob?.cancel()
         startSeekBufferingWatchdog(activeTrack, clampedMs, playbackSessionCounter.get())
         reprioritizeCacheForSeek(clampedMs, trackDurMs)
         _progressState.update {
@@ -1285,6 +1290,13 @@ class MusicPlayerController(
         val rawPosMs = max(0L, player.currentPosition)
         if (actualPlaying || playbackState == Player.STATE_READY) {
             hasCurrentTrackReachedPlayable = true
+            if (isListenTogetherGuest &&
+                !suppressingHostSyncEmission &&
+                guestReadySyncNotifiedTrackId != activeId
+            ) {
+                guestReadySyncNotifiedTrackId = activeId
+                onGuestTrackReadyForSync?.invoke(activeId)
+            }
             if (actualPlaying) {
                 midSongBufferingStartedElapsedMs = 0L
                 expectingAutoPlay = false
@@ -1556,7 +1568,7 @@ class MusicPlayerController(
         return st.isPlaying || (expectingAutoPlay && !userPausedPlayback && (st.streamLoading || st.isBuffering))
     }
 
-    fun setPlayingFromRemoteSync(shouldPlay: Boolean) {
+    fun setPlayingFromRemoteSync(shouldPlay: Boolean, targetPosMs: Long? = null) {
         val st = _state.value
         if (st.activeTrack == null) return
         suppressingHostSyncEmission = true
@@ -1568,6 +1580,9 @@ class MusicPlayerController(
                     autoPlayRecoveryJob?.cancel()
                 }
                 return
+            }
+            if (targetPosMs != null && shouldPlay && abs(currentPlaybackPositionMs() - targetPosMs) > 250L) {
+                seekTo(targetPosMs.coerceAtLeast(0L) / 1000.0)
             }
             val currentlyPlaying = isPlayingOrStartingPlayback()
             if (currentlyPlaying != shouldPlay) {
@@ -1664,6 +1679,7 @@ class MusicPlayerController(
         expectingAutoPlay = autoPlay
         autoPlayRecoveryAttempts = 0
         awaitingInitialPlaySyncTrackId = if (autoPlay && !suppressHostSync && !isListenTogetherGuest) track.videoId else null
+        guestReadySyncNotifiedTrackId = null
         autoPlayRecoveryJob?.cancel()
         offlineReconnectJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -2541,6 +2557,30 @@ class MusicPlayerController(
                 return@launch
             }
             delay(FULL_TRACK_CACHE_START_DELAY_MS)
+            // Yield bandwidth and SimpleCache span locks to ExoPlayer until 0:00 startup or
+            // seek recovery settles cleanly into playable audio.
+            var startupWaitedMs = 0L
+            while (isActive && sessionId == playbackSessionCounter.get()) {
+                val stNow = _state.value
+                if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
+                if (hasCurrentTrackReachedPlayable &&
+                    !stNow.streamLoading &&
+                    !isPreparingResolvedStream &&
+                    !isSeekRecoveryPending &&
+                    !stNow.isBuffering
+                ) {
+                    break
+                }
+                if (startupWaitedMs >= CACHE_STARTUP_YIELD_MAX_WAIT_MS &&
+                    hasCurrentTrackReachedPlayable &&
+                    !stNow.streamLoading &&
+                    !isSeekRecoveryPending
+                ) {
+                    break
+                }
+                delay(CACHE_YIELD_POLL_INTERVAL_MS)
+                startupWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
+            }
             var attempt = 0
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
@@ -2602,6 +2642,34 @@ class MusicPlayerController(
                 }
                 return@launch
             }
+            // Let ExoPlayer exclusively fetch and decode the seek target first without any
+            // background CacheWriter competing on SimpleCache spans or HTTP bandwidth.
+            var seekWaitedMs = 0L
+            while (isActive && sessionId == playbackSessionCounter.get()) {
+                val stNow = _state.value
+                if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
+                if (hasCurrentTrackReachedPlayable &&
+                    !stNow.streamLoading &&
+                    !isSeekRecoveryPending &&
+                    !stNow.isBuffering
+                ) {
+                    break
+                }
+                if (seekWaitedMs >= CACHE_STARTUP_YIELD_MAX_WAIT_MS &&
+                    hasCurrentTrackReachedPlayable &&
+                    !stNow.streamLoading &&
+                    !isSeekRecoveryPending
+                ) {
+                    break
+                }
+                delay(CACHE_YIELD_POLL_INTERVAL_MS)
+                seekWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
+            }
+            val frontierMs = (_progressState.value.bufferedPercent.toDouble() * durationMs.toDouble())
+                .toLong()
+                .coerceIn(0L, durationMs)
+            val cacheAheadMs = (maxOf(targetMs, frontierMs.coerceAtMost(targetMs + 30_000L)) + 2_000L)
+                .coerceAtMost((durationMs - 500L).coerceAtLeast(targetMs))
             var attempt = 0
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
@@ -2621,7 +2689,7 @@ class MusicPlayerController(
                     repository.cacheFullTrackStream(
                         videoId = track.videoId,
                         option = option,
-                        priorityStartPositionMs = targetMs,
+                        priorityStartPositionMs = cacheAheadMs,
                         trackDurationMs = durationMs
                     )
                 } catch (e: CancellationException) {
@@ -2731,7 +2799,10 @@ class MusicPlayerController(
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
-            var lastBufferedPositionMs = max(0L, rawPlayer()?.bufferedPosition ?: startPositionMs)
+            var lastBufferedPositionMs = initialWatchdogBufferedPositionMs(
+                targetPositionMs = startPositionMs,
+                rawBufferedPositionMs = rawPlayer()?.bufferedPosition
+            )
             var waitCyclesUsed = 0
             var progressExtensionsUsed = 0
             delay(NEW_TRACK_BUFFERING_WATCHDOG_TIMEOUT_MS)
@@ -2893,7 +2964,10 @@ class MusicPlayerController(
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
-            var lastBufferedPositionMs = max(0L, rawPlayer()?.bufferedPosition ?: targetPositionMs)
+            var lastBufferedPositionMs = initialWatchdogBufferedPositionMs(
+                targetPositionMs = targetPositionMs,
+                rawBufferedPositionMs = rawPlayer()?.bufferedPosition
+            )
             var waitCyclesUsed = 0
             var progressExtensionsUsed = 0
             // After the 6s smooth lock-screen seek window, refresh notification if still buffering.
@@ -2903,7 +2977,31 @@ class MusicPlayerController(
             if (postMaskPlayer != null && postMaskPlayer.playbackState == Player.STATE_BUFFERING && postMaskPlayer.playWhenReady) {
                 SdMusicPlaybackService.refreshNotification()
             }
-            val remainingInitialWaitMs = (SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS - SEEK_SMOOTH_LOCKSCREEN_MS).coerceAtLeast(0L)
+            // Wait slightly longer; if 0 bytes arrived at the target seek offset, issue a gentle
+            // Range re-kick before waiting the remaining initial watchdog window.
+            delay(SEEK_STALL_REKICK_DELAY_MS)
+            if (sessionId != playbackSessionCounter.get()) return@launch
+            val midPlayer = currentPlayer()
+            val midInspect = rawPlayer(midPlayer) ?: midPlayer
+            val onlineMid = networkMonitor?.checkCurrentConnectivity() ?: true
+            if (midPlayer != null &&
+                midInspect != null &&
+                onlineMid &&
+                midInspect.playbackState == Player.STATE_BUFFERING &&
+                midInspect.playWhenReady &&
+                max(0L, midInspect.bufferedPosition) <= targetPositionMs + 512L &&
+                _state.value.activeTrack?.videoId == track.videoId
+            ) {
+                suppressNextExternalSeekCallback = true
+                try {
+                    midPlayer.seekTo(targetPositionMs)
+                } finally {
+                    suppressNextExternalSeekCallback = false
+                }
+            }
+            val remainingInitialWaitMs = (
+                SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS - SEEK_SMOOTH_LOCKSCREEN_MS - SEEK_STALL_REKICK_DELAY_MS
+                ).coerceAtLeast(0L)
             if (remainingInitialWaitMs > 0L) {
                 delay(remainingInitialWaitMs)
             }
@@ -3047,10 +3145,18 @@ class MusicPlayerController(
         if (targetQueue.size <= 1 || targetIndex !in targetQueue.indices) return
         val repeatAll = _state.value.repeatMode == RepeatMode.ALL
         val offsets = listOf(1, -1)
+        val sessionId = playbackSessionCounter.get()
         prefetchJob = scope.launch(Dispatchers.IO) {
-            delay(450L)
+            delay(600L)
+            var prefetchWaitedMs = 0L
+            while (isActive && sessionId == playbackSessionCounter.get() && prefetchWaitedMs < 5_000L) {
+                val stNow = _state.value
+                if (hasCurrentTrackReachedPlayable && !stNow.streamLoading && !isSeekRecoveryPending) break
+                delay(CACHE_YIELD_POLL_INTERVAL_MS)
+                prefetchWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
+            }
             for (offset in offsets) {
-                if (!isActive) break
+                if (!isActive || sessionId != playbackSessionCounter.get()) break
                 val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
                 if (!onlineNow) break
                 var idx = targetIndex + offset
@@ -3248,6 +3354,7 @@ class MusicPlayerController(
         lastSeekTargetSec = clamped
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
         if (playerMatchesActive) {
+            fullTrackCacheJob?.cancel()
             val activeTrack = st.activeTrack
             if (activeTrack != null && inspectPlayer!!.playWhenReady) {
                 isSeekRecoveryPending = true
@@ -3859,6 +3966,7 @@ class MusicPlayerController(
         internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 15_000L
         internal const val SEEK_SLOW_NETWORK_EXTRA_WAIT_MS = 10_000L
         internal const val SEEK_SMOOTH_LOCKSCREEN_MS = 6_000L
+        internal const val SEEK_STALL_REKICK_DELAY_MS = 2_500L
         internal const val SEEK_RECOVERY_NOTIFICATION_GUARD_MS = 12_000L
         internal const val SEEK_SETTLE_MIN_MS = 400L
         internal const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
@@ -3869,11 +3977,18 @@ class MusicPlayerController(
         internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
         internal const val MAX_SMART_AUTO_RETRIES = 1
         internal const val FULL_TRACK_CACHE_START_DELAY_MS = 500L
+        internal const val CACHE_YIELD_POLL_INTERVAL_MS = 350L
+        internal const val CACHE_STARTUP_YIELD_MAX_WAIT_MS = 8_000L
         internal const val FULL_TRACK_CACHE_MAX_RETRIES = 2
         internal const val FULL_TRACK_CACHE_RETRY_DELAY_MS = 2_500L
         internal const val OFFLINE_RECHECK_DELAY_MS = 2_000L
         internal val STREAM_RECOVERY_RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         internal const val AUTO_SAVE_MIN_LISTEN_MS = 30_000L
+
+        internal fun initialWatchdogBufferedPositionMs(
+            targetPositionMs: Long,
+            rawBufferedPositionMs: Long?
+        ): Long = maxOf(targetPositionMs.coerceAtLeast(0L), (rawBufferedPositionMs ?: 0L).coerceAtLeast(0L))
 
         internal fun shouldRecoverAutoPlay(
             expectingAutoPlay: Boolean,

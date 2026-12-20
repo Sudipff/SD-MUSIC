@@ -45,6 +45,19 @@ data class ListenTogetherParticipant(
     }
 }
 
+enum class GuestSyncCorrectionMode {
+    NONE,
+    MICRO_SPEED,
+    HARD_SEEK
+}
+
+data class GuestSyncCorrection(
+    val mode: GuestSyncCorrectionMode,
+    val targetPositionMs: Long,
+    val effectiveSpeed: Float,
+    val driftMs: Long
+)
+
 data class ListenTogetherPlaybackSnapshot(
     val track: QueueTrack?,
     val playing: Boolean,
@@ -59,6 +72,98 @@ data class ListenTogetherPlaybackSnapshot(
         val deltaMs = (nowEpochMs - syncEpochMs).coerceIn(0L, 60_000L)
         val speed = playbackSpeed.coerceIn(0.25, 3.0)
         return (positionMs + (deltaMs * speed).toLong()).coerceAtLeast(0L)
+    }
+
+    fun estimateLivePositionMsWithClockOffset(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        guestMinusHostClockMs: Long = 0L
+    ): Long = estimateLivePositionMs(nowEpochMs - guestMinusHostClockMs)
+
+    fun computeGuestSyncCorrection(
+        localPositionMs: Long,
+        targetPositionMs: Long,
+        baseSpeed: Float,
+        fromExplicitSeekOrReady: Boolean
+    ): GuestSyncCorrection {
+        val safeBaseSpeed = baseSpeed.coerceIn(0.5f, 2.0f)
+        val signedDriftMs = localPositionMs - targetPositionMs
+        val absDriftMs = kotlin.math.abs(signedDriftMs)
+        if (!playing) {
+            return if (absDriftMs > PAUSED_SEEK_DRIFT_THRESHOLD_MS) {
+                GuestSyncCorrection(
+                    mode = GuestSyncCorrectionMode.HARD_SEEK,
+                    targetPositionMs = targetPositionMs.coerceAtLeast(0L),
+                    effectiveSpeed = safeBaseSpeed,
+                    driftMs = signedDriftMs
+                )
+            } else {
+                GuestSyncCorrection(
+                    mode = GuestSyncCorrectionMode.NONE,
+                    targetPositionMs = targetPositionMs.coerceAtLeast(0L),
+                    effectiveSpeed = safeBaseSpeed,
+                    driftMs = signedDriftMs
+                )
+            }
+        }
+        return when {
+            (fromExplicitSeekOrReady && absDriftMs > READY_OR_SEEK_HARD_THRESHOLD_MS) ||
+                absDriftMs > PLAYING_HARD_SEEK_THRESHOLD_MS -> GuestSyncCorrection(
+                mode = GuestSyncCorrectionMode.HARD_SEEK,
+                targetPositionMs = targetPositionMs.coerceAtLeast(0L),
+                effectiveSpeed = safeBaseSpeed,
+                driftMs = signedDriftMs
+            )
+            absDriftMs > MICRO_SPEED_DRIFT_THRESHOLD_MS -> {
+                val factor = if (signedDriftMs < 0L) 1.06f else 0.94f
+                GuestSyncCorrection(
+                    mode = GuestSyncCorrectionMode.MICRO_SPEED,
+                    targetPositionMs = targetPositionMs.coerceAtLeast(0L),
+                    effectiveSpeed = (safeBaseSpeed * factor).coerceIn(0.5f, 2.0f),
+                    driftMs = signedDriftMs
+                )
+            }
+            else -> GuestSyncCorrection(
+                mode = GuestSyncCorrectionMode.NONE,
+                targetPositionMs = targetPositionMs.coerceAtLeast(0L),
+                effectiveSpeed = safeBaseSpeed,
+                driftMs = signedDriftMs
+            )
+        }
+    }
+
+    companion object {
+        internal const val PAUSED_SEEK_DRIFT_THRESHOLD_MS = 300L
+        internal const val READY_OR_SEEK_HARD_THRESHOLD_MS = 240L
+        internal const val PLAYING_HARD_SEEK_THRESHOLD_MS = 750L
+        internal const val MICRO_SPEED_DRIFT_THRESHOLD_MS = 100L
+        private const val TYPICAL_ONE_WAY_SYNC_LATENCY_MS = 80L
+        private const val NORMAL_DELIVERY_MAX_MS = 450L
+        private const val MAX_CLOCK_SKEW_CLAMP_MS = 30_000L
+
+        fun updateObservedClockOffsetMs(
+            previousMinSampleMs: Long?,
+            syncEpochMs: Long,
+            localArrivalMs: Long
+        ): Pair<Long?, Long> {
+            val sampleMs = localArrivalMs - syncEpochMs
+            if (sampleMs !in -MAX_CLOCK_SKEW_CLAMP_MS..MAX_CLOCK_SKEW_CLAMP_MS) {
+                val prevEff = previousMinSampleMs?.let { effectiveOffsetFromSample(it) } ?: 0L
+                return previousMinSampleMs to prevEff
+            }
+            val nextMin = if (previousMinSampleMs == null) sampleMs else minOf(previousMinSampleMs, sampleMs)
+            return nextMin to effectiveOffsetFromSample(nextMin)
+        }
+
+        private fun effectiveOffsetFromSample(minSampleMs: Long): Long {
+            return if (minSampleMs < 0L || minSampleMs > NORMAL_DELIVERY_MAX_MS) {
+                (minSampleMs - TYPICAL_ONE_WAY_SYNC_LATENCY_MS).coerceIn(
+                    -MAX_CLOCK_SKEW_CLAMP_MS,
+                    MAX_CLOCK_SKEW_CLAMP_MS
+                )
+            } else {
+                0L
+            }
+        }
     }
 }
 

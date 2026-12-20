@@ -34,4 +34,7 @@
     <string name="cd_expand_liquid_glass">Expand Liquid Glass options</string>
     <string name="cd_collapse_liquid_glass">Collapse Liquid Glass options</string>
     <string name="library_cloud_usage_label">Cloud storage used</string>
+    <string name="cd_listen_together_connect_popup">Connected listeners</string>
+    <string name="listen_together_connected_listeners_title">Connected Listeners</string>
+    <string name="common_close">Close</string>
 </resources>

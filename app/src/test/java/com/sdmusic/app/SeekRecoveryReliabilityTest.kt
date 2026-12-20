@@ -201,4 +201,24 @@ class SeekRecoveryReliabilityTest {
             )
         )
     }
+
+    @Test
+    fun watchdogInitialBufferedPosition_preventsStalePreSeekProgressExtensions() {
+        // Stale pre-seek bufferedPosition (30s) when seeking forward to 120s must start baseline at 120s
+        assertEquals(
+            120_000L,
+            MusicPlayerController.initialWatchdogBufferedPositionMs(
+                targetPositionMs = 120_000L,
+                rawBufferedPositionMs = 30_000L
+            )
+        )
+        // If ExoPlayer already cached beyond target (145s), baseline uses 145s
+        assertEquals(
+            145_000L,
+            MusicPlayerController.initialWatchdogBufferedPositionMs(
+                targetPositionMs = 120_000L,
+                rawBufferedPositionMs = 145_000L
+            )
+        )
+    }
 }

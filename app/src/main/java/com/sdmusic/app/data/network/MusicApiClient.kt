@@ -1330,6 +1330,7 @@ class MusicApiClient(
             ytmSearchCache.get(cacheKey)?.let { return it.copy(query = cleanQuery) }
         }
 
+        var partialWorkerItems: List<MusicSearchItem> = emptyList()
         if (allowWorker && (cleanFilter.isEmpty() || cleanFilter == "songs" || cleanFilter == "videos")) {
             val filterQuery = if (cleanFilter.isNotEmpty()) "&filter=${encodeUrl(cleanFilter)}" else ""
             val workerJson = fetchWorkerJson("/api/search?q=${encodeUrl(cleanQuery)}$filterQuery")
@@ -1337,7 +1338,7 @@ class MusicApiClient(
                 workerJson?.optJSONArray("results"),
                 if (cleanFilter == "videos") MusicItemType.VIDEO else MusicItemType.SONG
             )
-            if (workerItems.isNotEmpty()) {
+            if (workerItems.size >= 15) {
                 val workerResponse = MusicSearchResponse(
                     query = cleanQuery,
                     filter = cleanFilter.ifEmpty { "all" },
@@ -1349,6 +1350,7 @@ class MusicApiClient(
                 ytmSearchCache.put(cacheKey, workerResponse)
                 return workerResponse
             }
+            partialWorkerItems = workerItems
         }
 
         val payload = JSONObject().apply {
@@ -1356,7 +1358,23 @@ class MusicApiClient(
             YTM_FILTER_PARAMS[cleanFilter]?.let { put("params", it) }
         }
 
-        val data = postYtmInnertube("search", payload)
+        val data = try {
+            postYtmInnertube("search", payload)
+        } catch (e: Exception) {
+            if (partialWorkerItems.isNotEmpty()) {
+                val workerFallback = MusicSearchResponse(
+                    query = cleanQuery,
+                    filter = cleanFilter.ifEmpty { "all" },
+                    source = MusicSearchSource.YTMUSIC,
+                    results = partialWorkerItems,
+                    continuationToken = null,
+                    hasMore = true
+                )
+                ytmSearchCache.put(cacheKey, workerFallback)
+                return workerFallback
+            }
+            throw e
+        }
         val results = mutableListOf<MusicSearchItem>()
         val seen = HashSet<String>()
         var continuationToken: String? = null
@@ -1368,6 +1386,7 @@ class MusicApiClient(
                 results.add(item)
             }
         }
+        partialWorkerItems.forEach(::pushUnique)
 
         val tabs = jsonArrayToObjectList(
             data.optJSONObject("contents")
@@ -1569,13 +1588,14 @@ class MusicApiClient(
             ytSearchCache.get(cacheKey)?.let { return it.copy(query = cleanQuery) }
         }
 
+        var partialWorkerItems: List<MusicSearchItem> = emptyList()
         if (allowWorker && (cleanFilter.isEmpty() || cleanFilter == "videos")) {
             val workerJson = fetchWorkerJson("/api/yt_search?q=${encodeUrl(cleanQuery)}")
             val workerItems = parseWorkerTrackItems(
                 workerJson?.optJSONArray("results"),
                 MusicItemType.VIDEO
             )
-            if (workerItems.isNotEmpty()) {
+            if (workerItems.size >= 15) {
                 val workerResponse = MusicSearchResponse(
                     query = cleanQuery,
                     filter = cleanFilter.ifEmpty { "all" },
@@ -1587,6 +1607,7 @@ class MusicApiClient(
                 ytSearchCache.put(cacheKey, workerResponse)
                 return workerResponse
             }
+            partialWorkerItems = workerItems
         }
 
         val payload = JSONObject().apply {
@@ -1594,10 +1615,32 @@ class MusicApiClient(
             YT_FILTER_PARAMS[cleanFilter]?.let { put("params", it) }
         }
 
-        val data = postYtInnertube("search", payload)
+        val data = try {
+            postYtInnertube("search", payload)
+        } catch (e: Exception) {
+            if (partialWorkerItems.isNotEmpty()) {
+                val workerFallback = MusicSearchResponse(
+                    query = cleanQuery,
+                    filter = cleanFilter.ifEmpty { "all" },
+                    source = MusicSearchSource.YOUTUBE,
+                    results = partialWorkerItems,
+                    continuationToken = null,
+                    hasMore = true
+                )
+                ytSearchCache.put(cacheKey, workerFallback)
+                return workerFallback
+            }
+            throw e
+        }
         val results = mutableListOf<MusicSearchItem>()
         val seen = HashSet<String>()
         var continuationToken: String? = null
+        partialWorkerItems.forEach { item ->
+            val key = "${item.type}:${item.videoId ?: item.browseId ?: item.playlistId ?: item.title}"
+            if (seen.add(key)) {
+                results.add(item)
+            }
+        }
 
         val sections = jsonArrayToObjectList(
             data.optJSONObject("contents")

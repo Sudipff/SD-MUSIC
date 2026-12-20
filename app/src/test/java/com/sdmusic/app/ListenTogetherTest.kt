@@ -1,6 +1,7 @@
 package com.sdmusic.app
 
 import com.google.firebase.firestore.FieldValue
+import com.sdmusic.app.data.firestore.GuestSyncCorrectionMode
 import com.sdmusic.app.data.firestore.ListenTogetherPlaybackSnapshot
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.model.QueueTrack
@@ -118,5 +119,76 @@ class ListenTogetherTest {
         assertNotNull(bmp)
         assertEquals(256, bmp!!.width)
         assertEquals(256, bmp.height)
+    }
+
+    @Test
+    fun guestSyncCorrectionAndClockOffsetEliminateOneSecondDrift() {
+        val track = QueueTrack(
+            videoId = "abc12345678",
+            title = "Sync Track",
+            artist = "Sync Artist",
+            thumbnail = ""
+        )
+        val snap = ListenTogetherPlaybackSnapshot(
+            track = track,
+            playing = true,
+            positionMs = 30_000L,
+            syncEpochMs = 100_000L,
+            playbackSpeed = 1.0,
+            syncSeq = 4L,
+            lastAction = "heartbeat"
+        )
+
+        // Small drift (150ms..700ms) during steady playback uses smooth micro-speed catch-up
+        val behindCorrection = snap.computeGuestSyncCorrection(
+            localPositionMs = 29_600L,
+            targetPositionMs = 30_000L,
+            baseSpeed = 1.0f,
+            fromExplicitSeekOrReady = false
+        )
+        assertEquals(GuestSyncCorrectionMode.MICRO_SPEED, behindCorrection.mode)
+        assertEquals(1.06f, behindCorrection.effectiveSpeed, 0.001f)
+
+        val aheadCorrection = snap.computeGuestSyncCorrection(
+            localPositionMs = 30_350L,
+            targetPositionMs = 30_000L,
+            baseSpeed = 1.0f,
+            fromExplicitSeekOrReady = false
+        )
+        assertEquals(GuestSyncCorrectionMode.MICRO_SPEED, aheadCorrection.mode)
+        assertEquals(0.94f, aheadCorrection.effectiveSpeed, 0.001f)
+
+        // Post-buffering READY transition (>240ms drift) or large (>750ms) drift triggers hard seek immediately
+        val readyDrift = snap.computeGuestSyncCorrection(
+            localPositionMs = 29_100L,
+            targetPositionMs = 30_000L,
+            baseSpeed = 1.0f,
+            fromExplicitSeekOrReady = true
+        )
+        assertEquals(GuestSyncCorrectionMode.HARD_SEEK, readyDrift.mode)
+        assertEquals(30_000L, readyDrift.targetPositionMs)
+
+        // Normal delivery latency (120ms) keeps clock offset at 0ms
+        val (minNormal, offsetNormal) = ListenTogetherPlaybackSnapshot.updateObservedClockOffsetMs(
+            previousMinSampleMs = null,
+            syncEpochMs = 100_000L,
+            localArrivalMs = 100_120L
+        )
+        assertEquals(120L, minNormal)
+        assertEquals(0L, offsetNormal)
+
+        // If Guest clock lags Host by 1000ms (arrival reads 99_100 when real delivery is +100ms),
+        // clock offset estimation neutralizes the 1-second lag cleanly.
+        val (_, offsetLaggingGuest) = ListenTogetherPlaybackSnapshot.updateObservedClockOffsetMs(
+            previousMinSampleMs = null,
+            syncEpochMs = 100_000L,
+            localArrivalMs = 99_100L
+        )
+        assertEquals(-980L, offsetLaggingGuest)
+        val estimatedPos = snap.estimateLivePositionMsWithClockOffset(
+            nowEpochMs = 99_100L,
+            guestMinusHostClockMs = offsetLaggingGuest
+        )
+        assertEquals(30_080L, estimatedPos)
     }
 }

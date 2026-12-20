@@ -46,6 +46,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -290,14 +291,22 @@ class MusicViewModel(
     private val initialLibraryLoadJob: Job
     private var listenTogetherObserverJob: Job? = null
     private var hostHeartbeatJob: Job? = null
+    private var guestDriftMonitorJob: Job? = null
     private var backgroundDisconnectJob: Job? = null
     private val listenTogetherWriteMutex = Mutex()
     private var hostSyncSeq: Long = 1L
+    @Volatile
+    private var latestHostPublishGeneration: Long = 0L
     private var lastPublishedHostKey: String? = null
+    @Volatile
     private var lastPublishedHostElapsedMs: Long = 0L
     private var lastAppliedGuestSyncSeq: Long = -1L
     private var lastAppliedGuestTrackId: String? = null
     private var lastAppliedGuestPlaying: Boolean? = null
+    private var lastObservedGuestSnapshotSeq: Long = -1L
+    private var guestMinClockSampleMs: Long? = null
+    @Volatile
+    private var guestClockOffsetMs: Long = 0L
 
     init {
         playerController.onTrackStarted = { startedTrack ->
@@ -769,6 +778,7 @@ class MusicViewModel(
         cancelBackgroundTrackVerification()
         listenTogetherObserverJob?.cancel()
         hostHeartbeatJob?.cancel()
+        guestDriftMonitorJob?.cancel()
         backgroundDisconnectJob?.cancel()
         super.onCleared()
         authStateUnsubscribe?.invoke()
@@ -892,8 +902,10 @@ class MusicViewModel(
             result.onSuccess { room ->
                 val resolvedCode = room.resolvedRoomCode()
                 hostSyncSeq = room.syncSeq.coerceAtLeast(1L)
+                latestHostPublishGeneration = 0L
                 lastPublishedHostKey = null
                 playerController.isListenTogetherGuest = false
+                playerController.onGuestTrackReadyForSync = null
                 attachHostPlaybackSyncCallback()
                 _listenTogetherState.update {
                     it.copy(
@@ -963,16 +975,23 @@ class MusicViewModel(
                 lastAppliedGuestSyncSeq = -1L
                 lastAppliedGuestTrackId = null
                 lastAppliedGuestPlaying = null
+                lastObservedGuestSnapshotSeq = -1L
+                guestMinClockSampleMs = null
+                guestClockOffsetMs = 0L
 
                 if (resolvedRole == ListenTogetherRole.ADMIN) {
                     hostSyncSeq = room.syncSeq.coerceAtLeast(1L)
+                    latestHostPublishGeneration = 0L
                     lastPublishedHostKey = null
                     playerController.isListenTogetherGuest = false
+                    playerController.onGuestTrackReadyForSync = null
                     attachHostPlaybackSyncCallback()
                     startHostHeartbeatLoop(cleanCode)
                 } else {
                     playerController.onHostPlaybackEvent = null
                     playerController.isListenTogetherGuest = true
+                    attachGuestReadySyncCallback()
+                    startGuestDriftMonitorLoop()
                 }
 
                 _listenTogetherState.update {
@@ -992,7 +1011,7 @@ class MusicViewModel(
                     )
                 }
                 if (resolvedRole == ListenTogetherRole.GUEST) {
-                    applyGuestPlaybackSync(room)
+                    applyGuestPlaybackSync(room, fromReadyTransition = false)
                 }
                 startObservingListenTogetherRoom(cleanCode, resolvedRole)
                 showNotice("Connected to room $cleanCode")
@@ -1026,7 +1045,7 @@ class MusicViewModel(
         val doc = st.roomDoc ?: return
         if (!st.isGuest) return
         lastAppliedGuestSyncSeq = -1L
-        applyGuestPlaybackSync(doc)
+        applyGuestPlaybackSync(doc, fromReadyTransition = true)
         showNotice("Resynced with ${doc.hostName}")
     }
 
@@ -1130,24 +1149,38 @@ class MusicViewModel(
         }
     }
 
+    private fun attachGuestReadySyncCallback() {
+        playerController.onGuestTrackReadyForSync = { readyVideoId ->
+            val st = _listenTogetherState.value
+            val doc = st.roomDoc
+            if (st.isGuest && doc != null && doc.trackVideoId == readyVideoId) {
+                applyGuestPlaybackSync(doc, fromReadyTransition = true)
+            }
+        }
+    }
+
     private fun publishHostPlaybackEvent(event: HostPlaybackSyncEvent) {
         val st = _listenTogetherState.value
         val code = st.roomCode ?: return
         if (!st.isHost) return
 
-        val fingerprint = "${event.action.wireValue}|${event.track?.videoId}|${event.playing}|${event.positionMs / 400}|${event.playbackSpeed}"
+        val fingerprint = "${event.action.wireValue}|${event.track?.videoId}|${event.playing}|${event.positionMs / 250}|${event.playbackSpeed}"
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        if (fingerprint == lastPublishedHostKey && nowElapsed - lastPublishedHostElapsedMs < 350L) {
+        if (fingerprint == lastPublishedHostKey && nowElapsed - lastPublishedHostElapsedMs < 80L) {
             return
         }
         lastPublishedHostKey = fingerprint
         lastPublishedHostElapsedMs = nowElapsed
+        val generation = ++latestHostPublishGeneration
 
         viewModelScope.launch(vmErrorHandler) {
             listenTogetherWriteMutex.withLock {
+                // Skip superseded intermediate writes when user rapidly skips or toggles play/pause.
+                if (generation != latestHostPublishGeneration) return@withLock
                 val latest = _listenTogetherState.value
                 if (!latest.isHost || latest.roomCode != code) return@withLock
                 hostSyncSeq += 1L
+                lastPublishedHostElapsedMs = android.os.SystemClock.elapsedRealtime()
                 listenTogetherRepository.syncHostPlayback(
                     roomCode = code,
                     track = event.track,
@@ -1165,16 +1198,21 @@ class MusicViewModel(
         hostHeartbeatJob?.cancel()
         hostHeartbeatJob = viewModelScope.launch(vmErrorHandler) {
             while (true) {
-                delay(10_000L)
+                delay(4_000L)
                 val st = _listenTogetherState.value
                 if (!st.isHost || st.roomCode != roomCode) break
+                val elapsedSinceWrite = android.os.SystemClock.elapsedRealtime() - lastPublishedHostElapsedMs
+                if (elapsedSinceWrite < 2_500L) continue
                 if (playerController.isPlayingOrStartingPlayback()) {
                     val active = playerController.state.value.activeTrack
                     if (active != null) {
+                        val beatGen = ++latestHostPublishGeneration
                         listenTogetherWriteMutex.withLock {
+                            if (beatGen != latestHostPublishGeneration) return@withLock
                             val current = _listenTogetherState.value
                             if (!current.isHost || current.roomCode != roomCode) return@withLock
                             hostSyncSeq += 1L
+                            lastPublishedHostElapsedMs = android.os.SystemClock.elapsedRealtime()
                             listenTogetherRepository.syncHostPlayback(
                                 roomCode = roomCode,
                                 track = active,
@@ -1185,6 +1223,56 @@ class MusicViewModel(
                                 action = "heartbeat"
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startGuestDriftMonitorLoop() {
+        guestDriftMonitorJob?.cancel()
+        guestDriftMonitorJob = viewModelScope.launch(vmErrorHandler) {
+            while (true) {
+                delay(350L)
+                val st = _listenTogetherState.value
+                if (!st.isGuest) break
+                val room = st.roomDoc ?: continue
+                val snapshot = room.toPlaybackSnapshot()
+                val remoteTrack = snapshot.track ?: continue
+                val playerUi = playerController.state.value
+                if (playerUi.activeTrack?.videoId != remoteTrack.videoId ||
+                    playerUi.streamLoading ||
+                    playerUi.isBuffering ||
+                    !playerUi.isPlayableReady
+                ) {
+                    continue
+                }
+                val baseSpeed = snapshot.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
+                if (!snapshot.playing) {
+                    playerController.setPlaybackSpeedFromRemoteSync(baseSpeed)
+                    continue
+                }
+                val targetPosMs = snapshot.estimateLivePositionMsWithClockOffset(
+                    nowEpochMs = System.currentTimeMillis(),
+                    guestMinusHostClockMs = guestClockOffsetMs
+                )
+                val localPosMs = playerController.currentPlaybackPositionMs()
+                val correction = snapshot.computeGuestSyncCorrection(
+                    localPositionMs = localPosMs,
+                    targetPositionMs = targetPosMs,
+                    baseSpeed = baseSpeed,
+                    fromExplicitSeekOrReady = false
+                )
+                when (correction.mode) {
+                    com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.HARD_SEEK -> {
+                        playerController.setPlaybackSpeedFromRemoteSync(baseSpeed)
+                        playerController.seekFromRemoteSync(correction.targetPositionMs)
+                    }
+                    com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.MICRO_SPEED -> {
+                        playerController.setPlaybackSpeedFromRemoteSync(correction.effectiveSpeed)
+                    }
+                    com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.NONE -> {
+                        playerController.setPlaybackSpeedFromRemoteSync(baseSpeed)
                     }
                 }
             }
@@ -1224,21 +1312,38 @@ class MusicViewModel(
                         if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
                     }
                     if (role == ListenTogetherRole.GUEST) {
-                        applyGuestPlaybackSync(updatedRoom)
+                        applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
                     }
                 }
         }
     }
 
-    private fun applyGuestPlaybackSync(room: ListenTogetherRoomDoc) {
+    private fun applyGuestPlaybackSync(
+        room: ListenTogetherRoomDoc,
+        fromReadyTransition: Boolean = false
+    ) {
         val snapshot = room.toPlaybackSnapshot()
         val remoteTrack = snapshot.track ?: return
-        val targetPosMs = snapshot.estimateLivePositionMs()
-        val targetSpeed = snapshot.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
-
-        if (abs(playerController.state.value.playbackSpeed - targetSpeed) >= 0.02f) {
-            playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
+        val arrivalNowMs = System.currentTimeMillis()
+        if (!fromReadyTransition) {
+            if (lastObservedGuestSnapshotSeq >= 0L && snapshot.syncSeq > lastObservedGuestSnapshotSeq) {
+                val (nextMin, nextOffset) = com.sdmusic.app.data.firestore.ListenTogetherPlaybackSnapshot
+                    .updateObservedClockOffsetMs(
+                        previousMinSampleMs = guestMinClockSampleMs,
+                        syncEpochMs = snapshot.syncEpochMs,
+                        localArrivalMs = arrivalNowMs
+                    )
+                guestMinClockSampleMs = nextMin
+                guestClockOffsetMs = nextOffset
+            }
+            lastObservedGuestSnapshotSeq = max(lastObservedGuestSnapshotSeq, snapshot.syncSeq)
         }
+
+        val targetPosMs = snapshot.estimateLivePositionMsWithClockOffset(
+            nowEpochMs = arrivalNowMs,
+            guestMinusHostClockMs = guestClockOffsetMs
+        )
+        val targetSpeed = snapshot.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
 
         val currentState = playerController.state.value
         val localTrackId = currentState.activeTrack?.videoId
@@ -1248,6 +1353,7 @@ class MusicViewModel(
             lastAppliedGuestTrackId = remoteTrack.videoId
             lastAppliedGuestSyncSeq = snapshot.syncSeq
             lastAppliedGuestPlaying = snapshot.playing
+            playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
             playerController.loadAndPlayTrack(
                 track = remoteTrack,
                 nextQueue = listOf(remoteTrack),
@@ -1263,15 +1369,38 @@ class MusicViewModel(
         val localPlaying = playerController.isPlayingOrStartingPlayback()
         if (snapshot.playing != localPlaying || lastAppliedGuestPlaying != snapshot.playing) {
             lastAppliedGuestPlaying = snapshot.playing
-            playerController.setPlayingFromRemoteSync(snapshot.playing)
+            playerController.setPlayingFromRemoteSync(
+                shouldPlay = snapshot.playing,
+                targetPosMs = targetPosMs
+            )
         }
 
         val localPosMs = playerController.currentPlaybackPositionMs()
-        val driftMs = abs(localPosMs - targetPosMs)
-        val explicitNewSeek = snapshot.syncSeq > lastAppliedGuestSyncSeq &&
-            (snapshot.lastAction == "seek" || isTrackSwitchAction)
-        if (!currentState.streamLoading && ((explicitNewSeek && driftMs > 900L) || driftMs > 2_800L)) {
-            playerController.seekFromRemoteSync(targetPosMs)
+        val explicitNewSeek = fromReadyTransition || (
+            snapshot.syncSeq > lastAppliedGuestSyncSeq &&
+                (snapshot.lastAction == "seek" || isTrackSwitchAction || snapshot.lastAction == "play")
+            )
+        val correction = snapshot.computeGuestSyncCorrection(
+            localPositionMs = localPosMs,
+            targetPositionMs = targetPosMs,
+            baseSpeed = targetSpeed,
+            fromExplicitSeekOrReady = explicitNewSeek
+        )
+        if (!currentState.streamLoading) {
+            when (correction.mode) {
+                com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.HARD_SEEK -> {
+                    playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
+                    playerController.seekFromRemoteSync(correction.targetPositionMs)
+                }
+                com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.MICRO_SPEED -> {
+                    playerController.setPlaybackSpeedFromRemoteSync(correction.effectiveSpeed)
+                }
+                com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.NONE -> {
+                    playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
+                }
+            }
+        } else {
+            playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
         }
         lastAppliedGuestSyncSeq = max(lastAppliedGuestSyncSeq, snapshot.syncSeq)
     }
@@ -1284,13 +1413,20 @@ class MusicViewModel(
         listenTogetherObserverJob = null
         hostHeartbeatJob?.cancel()
         hostHeartbeatJob = null
+        guestDriftMonitorJob?.cancel()
+        guestDriftMonitorJob = null
         backgroundDisconnectJob?.cancel()
         backgroundDisconnectJob = null
         playerController.onHostPlaybackEvent = null
+        playerController.onGuestTrackReadyForSync = null
         playerController.isListenTogetherGuest = false
         lastAppliedGuestSyncSeq = -1L
         lastAppliedGuestTrackId = null
         lastAppliedGuestPlaying = null
+        lastObservedGuestSnapshotSeq = -1L
+        guestMinClockSampleMs = null
+        guestClockOffsetMs = 0L
+        latestHostPublishGeneration = 0L
         lastPublishedHostKey = null
         _listenTogetherState.update {
             it.copy(
@@ -2851,11 +2987,66 @@ class MusicViewModel(
 
         searchJob = viewModelScope.launch(vmErrorHandler) {
             try {
-                val res = repository.search(cleanQ, source, filter, bypassCache)
+                val isAllYtmFilter = source == MusicSearchSource.YTMUSIC &&
+                    (filter.isEmpty() || filter.equals("all", ignoreCase = true))
+                var res: MusicSearchResponse
+                var songsSupplement: MusicSearchResponse? = null
+                if (isAllYtmFilter) {
+                    coroutineScope {
+                        val allDeferred = async { repository.search(cleanQ, source, filter, bypassCache) }
+                        val songsDeferred = async {
+                            runCatching { repository.search(cleanQ, source, "songs", bypassCache) }.getOrNull()
+                        }
+                        res = allDeferred.await()
+                        songsSupplement = songsDeferred.await()
+                    }
+                } else {
+                    res = repository.search(cleanQ, source, filter, bypassCache)
+                }
+
                 val hiddenIds = effectiveHiddenIds()
-                val ranked = withContext(Dispatchers.Default) {
-                    val visible = res.results.filter { it.videoId == null || it.videoId !in hiddenIds }
+                val combinedResults = buildList {
+                    addAll(res.results)
+                    songsSupplement?.results?.let(::addAll)
+                }
+                val rankedDirect = withContext(Dispatchers.Default) {
+                    val visible = combinedResults.filter { it.videoId == null || it.videoId !in hiddenIds }
                     rankSearchResults(visible, cleanQ, filter)
+                }
+
+                val supportsSongRelated = filter.isEmpty() ||
+                    filter.equals("all", ignoreCase = true) ||
+                    filter.equals("songs", ignoreCase = true) ||
+                    filter.equals("videos", ignoreCase = true)
+                val ranked = if (supportsSongRelated) {
+                    val cleanPlayableCount = rankedDirect.count { item ->
+                        (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
+                            !isSearchCompilationOrVariant(item.title)
+                    }
+                    if (cleanPlayableCount < SEARCH_PAGE_SIZE) {
+                        val seedVideoId = rankedDirect.firstOrNull {
+                            (it.type == MusicItemType.SONG || it.type == MusicItemType.VIDEO) &&
+                                !it.videoId.isNullOrBlank()
+                        }?.videoId
+                        val related = if (!seedVideoId.isNullOrBlank()) {
+                            withTimeoutOrNull(2_800L) {
+                                runCatching { repository.getSongDetails(seedVideoId).related }.getOrNull()
+                            }.orEmpty()
+                        } else {
+                            emptyList()
+                        }
+                        mergeRankedWithRelatedSongs(rankedDirect, related, hiddenIds)
+                    } else {
+                        rankedDirect
+                    }
+                } else {
+                    rankedDirect
+                }
+
+                val effectiveContinuation = res.continuationToken?.takeIf { it.isNotBlank() }
+                    ?: songsSupplement?.continuationToken?.takeIf { it.isNotBlank() }
+                if (songsSupplement != null && effectiveContinuation == null) {
+                    searchUsedContinuation = true
                 }
                 val initialPage = ranked.take(SEARCH_PAGE_SIZE)
                 searchOverflowBuffer = if (ranked.size > SEARCH_PAGE_SIZE) {
@@ -2865,14 +3056,15 @@ class MusicViewModel(
                 }
                 val canLoadMore = searchOverflowBuffer.isNotEmpty() ||
                     res.hasMore ||
-                    !res.continuationToken.isNullOrBlank()
+                    (songsSupplement?.hasMore == true) ||
+                    !effectiveContinuation.isNullOrBlank()
                 _uiState.update {
                     it.copy(
                         searchResults = initialPage,
                         searchLoading = false,
                         searchLoadingMore = false,
                         searchHasMore = canLoadMore,
-                        searchContinuationToken = res.continuationToken,
+                        searchContinuationToken = effectiveContinuation,
                         searchError = null,
                         searchLoadMoreError = null
                     )
@@ -3581,7 +3773,7 @@ class MusicViewModel(
     companion object {
         private const val LISTEN_TOGETHER_PAUSED_BACKGROUND_TIMEOUT_MS = 90_000L
         private const val LISTEN_TOGETHER_MAX_BACKGROUND_TIMEOUT_MS = 600_000L
-        private const val SEARCH_PAGE_SIZE = 20
+        private const val SEARCH_PAGE_SIZE = 12
         private val SEARCH_FALLBACK_SUFFIXES = listOf("songs", "hits", "official audio", "live")
         private val PUNCT_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
@@ -3596,6 +3788,49 @@ class MusicViewModel(
 
         internal fun searchItemKey(item: MusicSearchItem): String =
             "${item.type.name}_${item.videoId ?: item.browseId ?: item.playlistId ?: item.title.lowercase()}"
+
+        internal fun isSearchCompilationOrVariant(title: String): Boolean =
+            SEARCH_COMPILATION_REGEX.containsMatchIn(title) || SEARCH_VARIANT_REGEX.containsMatchIn(title)
+
+        internal fun mergeRankedWithRelatedSongs(
+            rankedDirect: List<MusicSearchItem>,
+            relatedSongs: List<MusicSearchItem>,
+            hiddenIds: Set<String>
+        ): List<MusicSearchItem> {
+            if (relatedSongs.isEmpty()) return rankedDirect
+            val cleanDirectPlayables = rankedDirect.filter { item ->
+                (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
+                    !isSearchCompilationOrVariant(item.title)
+            }
+            val cleanDirectKeys = cleanDirectPlayables.mapTo(HashSet()) { searchItemKey(it) }
+            val existingKeys = rankedDirect.mapTo(HashSet()) { searchItemKey(it) }
+            val existingVideoIds = rankedDirect.mapNotNullTo(HashSet()) { it.videoId }
+
+            val cleanRelated = relatedSongs.filter { item ->
+                val vid = item.videoId ?: return@filter false
+                (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
+                    vid !in hiddenIds &&
+                    !isSearchCompilationOrVariant(item.title) &&
+                    vid !in existingVideoIds &&
+                    searchItemKey(item) !in existingKeys
+            }
+            if (cleanRelated.isEmpty()) return rankedDirect
+
+            val remainingDirect = rankedDirect.filter { searchItemKey(it) !in cleanDirectKeys }
+            val out = ArrayList<MusicSearchItem>(rankedDirect.size + cleanRelated.size)
+            val seenOutKeys = HashSet<String>()
+            fun appendUnique(items: List<MusicSearchItem>) {
+                for (item in items) {
+                    if (seenOutKeys.add(searchItemKey(item))) {
+                        out.add(item)
+                    }
+                }
+            }
+            appendUnique(cleanDirectPlayables)
+            appendUnique(cleanRelated)
+            appendUnique(remainingDirect)
+            return out
+        }
 
         internal fun normalizeSearchText(raw: String): String =
             raw.lowercase()
