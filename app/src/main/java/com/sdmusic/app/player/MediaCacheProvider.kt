@@ -17,12 +17,11 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.WeakHashMap
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,10 +39,6 @@ object MediaCacheProvider {
     internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_READ_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_WRITE_TIMEOUT_SECONDS = 30L
-    internal const val STREAM_MAX_REQUESTS = 24
-    internal const val STREAM_MAX_REQUESTS_PER_HOST = 12
-    internal const val STREAM_MAX_IDLE_CONNECTIONS = 8
-    internal const val STREAM_KEEP_ALIVE_MINUTES = 3L
 
     internal const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -94,18 +89,7 @@ object MediaCacheProvider {
     }
 
     fun buildStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
-        val streamDispatcher = Dispatcher().apply {
-            maxRequests = STREAM_MAX_REQUESTS
-            maxRequestsPerHost = STREAM_MAX_REQUESTS_PER_HOST
-        }
-        val streamConnectionPool = ConnectionPool(
-            STREAM_MAX_IDLE_CONNECTIONS,
-            STREAM_KEEP_ALIVE_MINUTES,
-            TimeUnit.MINUTES
-        )
         return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-            .dispatcher(streamDispatcher)
-            .connectionPool(streamConnectionPool)
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(MEDIA_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -206,6 +190,73 @@ object MediaCacheProvider {
             mime.contains("ms-sstr")
     }
 
+    private data class ActiveCacheHook(
+        val cacheKey: String,
+        val isPrebuffer: Boolean,
+        val abort: () -> Unit
+    )
+
+    private val activeCacheHooks = ConcurrentHashMap.newKeySet<ActiveCacheHook>()
+
+    private fun registerActiveCacheHook(
+        cacheKey: String,
+        isPrebuffer: Boolean,
+        abort: () -> Unit
+    ): ActiveCacheHook {
+        val hook = ActiveCacheHook(cacheKey = cacheKey, isPrebuffer = isPrebuffer, abort = abort)
+        activeCacheHooks.add(hook)
+        return hook
+    }
+
+    private fun unregisterActiveCacheHook(hook: ActiveCacheHook?) {
+        if (hook != null) {
+            activeCacheHooks.remove(hook)
+        }
+    }
+
+    internal fun registerCacheHookForTest(
+        cacheKey: String,
+        isPrebuffer: Boolean,
+        abort: () -> Unit
+    ): () -> Unit {
+        val hook = registerActiveCacheHook(cacheKey, isPrebuffer, abort)
+        return { unregisterActiveCacheHook(hook) }
+    }
+
+    fun abortActivePrebuffers() {
+        val iterator = activeCacheHooks.iterator()
+        while (iterator.hasNext()) {
+            val hook = iterator.next()
+            if (hook.isPrebuffer) {
+                activeCacheHooks.remove(hook)
+                runCatching { hook.abort() }
+            }
+        }
+    }
+
+    fun abortActiveCacheWritersForKey(cacheKey: String?, videoId: String? = null) {
+        val videoPrefix = videoId?.trim()?.takeIf { it.isNotEmpty() }?.let { "sdmusic:$it:" }
+        val iterator = activeCacheHooks.iterator()
+        while (iterator.hasNext()) {
+            val hook = iterator.next()
+            val matchesKey = !cacheKey.isNullOrBlank() && hook.cacheKey == cacheKey
+            val matchesVideo = videoPrefix != null && hook.cacheKey.startsWith(videoPrefix)
+            if (hook.isPrebuffer || matchesKey || matchesVideo) {
+                activeCacheHooks.remove(hook)
+                runCatching { hook.abort() }
+            }
+        }
+    }
+
+    fun abortAllActiveCacheWriters() {
+        val iterator = activeCacheHooks.iterator()
+        while (iterator.hasNext()) {
+            val hook = iterator.next()
+            activeCacheHooks.remove(hook)
+            runCatching { hook.abort() }
+        }
+    }
+
     private fun createCancellableCallFactory(
         client: OkHttpClient,
         activeCallRef: AtomicReference<Call?>,
@@ -244,9 +295,12 @@ object MediaCacheProvider {
         }
         val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
         val activeCallRef = AtomicReference<Call?>(null)
-        registerAbortHook?.invoke { activeCallRef.getAndSet(null)?.cancel() }
+        val abortAction: () -> Unit = { activeCallRef.getAndSet(null)?.cancel() }
+        val registryHook = registerActiveCacheHook(cacheKey = cacheKey, isPrebuffer = true, abort = abortAction)
+        registerAbortHook?.invoke(abortAction)
         if (!shouldContinue()) {
-            activeCallRef.getAndSet(null)?.cancel()
+            unregisterActiveCacheHook(registryHook)
+            abortAction()
             return false
         }
         val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
@@ -255,7 +309,7 @@ object MediaCacheProvider {
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
-                activeCallRef.getAndSet(null)?.cancel()
+                abortAction()
                 throw CancellationException("Prebuffer cancelled")
             }
         }
@@ -263,16 +317,17 @@ object MediaCacheProvider {
             CacheWriter(cacheDataSource, dataSpec, null, progressListener).cache()
             true
         } catch (e: CancellationException) {
-            activeCallRef.getAndSet(null)?.cancel()
+            abortAction()
             throw e
         } catch (err: Throwable) {
             if (!shouldContinue()) {
-                activeCallRef.getAndSet(null)?.cancel()
+                abortAction()
                 throw CancellationException("Prebuffer cancelled").apply { initCause(err) }
             }
             Log.d(TAG, "Stream pre-buffer skipped: ${err.message}")
             false
         } finally {
+            unregisterActiveCacheHook(registryHook)
             activeCallRef.set(null)
         }
     }
@@ -357,9 +412,12 @@ object MediaCacheProvider {
 
         val effectiveClient = getOrCreateStreamOkHttpClient(streamHttpClient)
         val activeCallRef = AtomicReference<Call?>(null)
-        registerAbortHook?.invoke { activeCallRef.getAndSet(null)?.cancel() }
+        val abortAction: () -> Unit = { activeCallRef.getAndSet(null)?.cancel() }
+        val registryHook = registerActiveCacheHook(cacheKey = cacheKey, isPrebuffer = false, abort = abortAction)
+        registerAbortHook?.invoke(abortAction)
         if (!shouldContinue()) {
-            activeCallRef.getAndSet(null)?.cancel()
+            unregisterActiveCacheHook(registryHook)
+            abortAction()
             return false
         }
         val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
@@ -368,7 +426,7 @@ object MediaCacheProvider {
         val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
-                activeCallRef.getAndSet(null)?.cancel()
+                abortAction()
                 throw CancellationException("Full track cache cancelled")
             }
         }
@@ -426,16 +484,17 @@ object MediaCacheProvider {
                 cache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) > 0L
             }
         } catch (e: CancellationException) {
-            activeCallRef.getAndSet(null)?.cancel()
+            abortAction()
             throw e
         } catch (err: Throwable) {
             if (!shouldContinue()) {
-                activeCallRef.getAndSet(null)?.cancel()
+                abortAction()
                 throw CancellationException("Full track cache cancelled").apply { initCause(err) }
             }
             Log.d(TAG, "Full track cache skipped: ${err.message}")
             false
         } finally {
+            unregisterActiveCacheHook(registryHook)
             activeCallRef.set(null)
         }
     }
@@ -562,6 +621,7 @@ object MediaCacheProvider {
     }
 
     internal fun releaseForTest() {
+        abortAllActiveCacheWriters()
         synchronized(lock) {
             runCatching { simpleCache?.release() }
             simpleCache = null

@@ -64,6 +64,7 @@ interface PlaybackActionDelegate {
     fun onExternalPlayFromSession() {}
     fun onExternalPauseFromSession() {}
     fun isInternalPauseInProgress(): Boolean = false
+    fun isInternalPlayInProgress(): Boolean = false
     fun hasActiveListenTogetherRoom(): Boolean = false
     fun isListenTogetherGuestLocked(): Boolean = false
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
@@ -878,20 +879,23 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         override fun play() {
             val delegate = delegateProvider()
-            if (delegate?.isListenTogetherGuestLocked() == true) {
+            val isInternalPlay = delegate?.isInternalPlayInProgress() == true
+            if (!isInternalPlay && delegate?.isListenTogetherGuestLocked() == true) {
                 delegate.onExternalPlayFromSession()
                 return
             }
             onPlaybackResumed()
-            delegate?.onExternalPlayFromSession()
+            if (!isInternalPlay) {
+                delegate?.onExternalPlayFromSession()
+            }
             if (delegate?.isTransitioningTrack() != true) {
                 rawPlayer.volume = 1f
             }
             val realState = rawPlayer.playbackState
             val realError = rawPlayer.playerError
-            if (delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
+            if (!isInternalPlay && delegate != null && delegate.shouldRetryActiveTrackOnPlay(currentMediaItem?.mediaId)) {
                 delegate.resumeOrRetryFromSession()
-            } else if ((realState == STATE_IDLE || realError != null) && delegate?.hasActiveTrack() == true) {
+            } else if (!isInternalPlay && (realState == STATE_IDLE || realError != null) && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
             } else if (realState == STATE_ENDED) {
                 seekTo(0L)

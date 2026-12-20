@@ -197,17 +197,4 @@ class MediaCacheAndTimeoutTest {
         assertEquals(30_000, apiClient.configuredReadTimeoutMillis)
         assertEquals(30_000, apiClient.configuredWriteTimeoutMillis)
     }
-
-    @Test
-    fun buildStreamOkHttpClient_usesDedicatedDispatcherAndConnectionPool() {
-        val baseClient = OkHttpClient.Builder().build()
-        val streamClient = MediaCacheProvider.getOrCreateStreamOkHttpClient(baseClient)
-        val sameStreamClient = MediaCacheProvider.getOrCreateStreamOkHttpClient(baseClient)
-
-        assertTrue(streamClient === sameStreamClient)
-        assertTrue(streamClient.dispatcher !== baseClient.dispatcher)
-        assertTrue(streamClient.connectionPool !== baseClient.connectionPool)
-        assertEquals(MediaCacheProvider.STREAM_MAX_REQUESTS, streamClient.dispatcher.maxRequests)
-        assertEquals(MediaCacheProvider.STREAM_MAX_REQUESTS_PER_HOST, streamClient.dispatcher.maxRequestsPerHost)
-    }
 }

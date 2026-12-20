@@ -156,6 +156,8 @@ class MusicPlayerController(
     @Volatile
     private var isInternalPlayerPauseInProgress: Boolean = false
     @Volatile
+    private var isInternalPlayerPlayInProgress: Boolean = false
+    @Volatile
     private var lastTrackLoadRequestElapsedMs: Long = 0L
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
@@ -465,6 +467,8 @@ class MusicPlayerController(
                         ) {
                             midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
                         }
+                        prefetchJob?.cancel()
+                        MediaCacheProvider.abortActivePrebuffers()
                         if (bufferingWatchdogJob?.isActive != true) {
                             val targetMs = seekRecoveryTargetMs ?: max(0L, player.currentPosition)
                             startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
@@ -805,8 +809,7 @@ class MusicPlayerController(
             }
             if (inspect.playbackState == Player.STATE_READY || inspect.playbackState == Player.STATE_BUFFERING) {
                 player.volume = 1f
-                player.playWhenReady = true
-                player.play()
+                playPlayerInternally(player, setPlayWhenReady = true)
             }
         }
     }
@@ -1195,6 +1198,8 @@ class MusicPlayerController(
 
     override fun isInternalPauseInProgress(): Boolean = isInternalPlayerPauseInProgress
 
+    override fun isInternalPlayInProgress(): Boolean = isInternalPlayerPlayInProgress
+
     override fun hasActiveListenTogetherRoom(): Boolean =
         hasActiveListenTogetherRoomProvider?.invoke() == true
 
@@ -1211,6 +1216,19 @@ class MusicPlayerController(
             player.pause()
         } finally {
             isInternalPlayerPauseInProgress = false
+        }
+    }
+
+    private fun playPlayerInternally(player: Player?, setPlayWhenReady: Boolean = true) {
+        if (player == null) return
+        isInternalPlayerPlayInProgress = true
+        try {
+            if (setPlayWhenReady) {
+                player.playWhenReady = true
+            }
+            player.play()
+        } finally {
+            isInternalPlayerPlayInProgress = false
         }
     }
 
@@ -1300,7 +1318,11 @@ class MusicPlayerController(
         val activeId = st.activeTrack?.videoId ?: return false
         if (st.streamLoading) return false
         val player = rawPlayer()
+        if (player?.playerError == null && (isPreparingResolvedStream || isSeekRecoveryPending)) {
+            return false
+        }
         val stuckInBuffering = player?.playbackState == Player.STATE_BUFFERING &&
+            player.playWhenReady &&
             !st.isPlaying &&
             !st.isPlayingOffline &&
             bufferingWatchdogJob?.isActive != true
@@ -1392,6 +1414,8 @@ class MusicPlayerController(
             ) {
                 midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
             }
+            prefetchJob?.cancel()
+            MediaCacheProvider.abortActivePrebuffers()
             if (bufferingWatchdogJob?.isActive != true) {
                 st.activeTrack?.let { activeTrack ->
                     val targetMs = seekRecoveryTargetMs ?: rawPosMs
@@ -1649,8 +1673,7 @@ class MusicPlayerController(
                 val inspect = rawPlayer(player) ?: player
                 if (shouldPlay && inspect != null && inspect.playbackState == Player.STATE_READY && !inspect.isPlaying) {
                     player?.volume = 1f
-                    player?.playWhenReady = true
-                    player?.play()
+                    playPlayerInternally(player, setPlayWhenReady = true)
                 } else if (!shouldPlay && player != null) {
                     userPausedPlayback = true
                     expectingAutoPlay = false
@@ -1741,6 +1764,7 @@ class MusicPlayerController(
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
+        MediaCacheProvider.abortAllActiveCacheWriters()
         cachedFullTrackKey = null
         activeTrackCachedKey = null
         activeTrackCachedOption = null
@@ -1832,18 +1856,6 @@ class MusicPlayerController(
             )
         }
 
-        // Mute previous audio WITHOUT calling pause(), stop(), or clearMediaItems(), so ExoPlayer
-        // keeps audio focus, active MediaItem, WakeLock/WifiLock, and foreground notification pinned
-        // across the entire track transition gap with zero silent-pause drop on Android 12+.
-        SdMusicPlaybackService.onTrackTransitionStarted(context, track.title, track.artist)
-        val activePlayer = currentPlayer()
-        if (activePlayer != null) {
-            activePlayer.volume = 0f
-            updateTransitioningMediaSessionMetadata(track)
-        } else {
-            connectToMediaService()
-        }
-
         val nowElapsedMs = SystemClock.elapsedRealtime()
         val prevRequestMs = lastTrackLoadRequestElapsedMs
         lastTrackLoadRequestElapsedMs = nowElapsedMs
@@ -1851,6 +1863,22 @@ class MusicPlayerController(
             previousRequestElapsedMs = prevRequestMs,
             nowElapsedMs = nowElapsedMs
         )
+
+        // Mute previous audio WITHOUT calling pause(), stop(), or clearMediaItems(), so ExoPlayer
+        // keeps audio focus, active MediaItem, WakeLock/WifiLock, and foreground notification pinned
+        // across the entire track transition gap with zero silent-pause drop on Android 12+.
+        SdMusicPlaybackService.onTrackTransitionStarted(context, track.title, track.artist)
+        val activePlayer = currentPlayer()
+        if (activePlayer != null) {
+            activePlayer.volume = 0f
+            if (!shouldDebounceRapidSkip) {
+                updateTransitioningMediaSessionMetadata(track)
+            } else {
+                SdMusicPlaybackService.refreshNotification()
+            }
+        } else {
+            connectToMediaService()
+        }
 
         trackLoadJob = scope.launch {
             if (shouldDebounceRapidSkip) {
@@ -2533,6 +2561,18 @@ class MusicPlayerController(
         isPreparingResolvedStream = true
         expectingAutoPlay = effectiveAutoPlay
         userPausedPlayback = !effectiveAutoPlay
+        MediaCacheProvider.abortActiveCacheWritersForKey(stableCacheKey, track.videoId)
+        // Start the buffering watchdog BEFORE prepare()/play() so any immediate buffering event
+        // or session play callback sees an active watchdog and never triggers a self-retry loop.
+        // Pass startPositionMs explicitly so the outgoing track's bufferedPosition never poisons progress checks.
+        startBufferingWatchdog(
+            track = track,
+            streamData = streamData,
+            streamIdx = streamIdx,
+            startPositionMs = startPositionMs,
+            sessionId = sessionId,
+            initialBufferedPositionMs = startPositionMs
+        )
         try {
             // Renew foreground and WakeLock/WifiLock strictly in-process when the service is alive
             // so Android 12+ never blocks background startForegroundService() calls during track prepare/fallback.
@@ -2543,17 +2583,19 @@ class MusicPlayerController(
             player.playWhenReady = effectiveAutoPlay
             player.prepare()
             if (effectiveAutoPlay) {
-                player.play()
+                if (player === SdMusicPlaybackService.activePlayerFlow.value) {
+                    playPlayerInternally(player, setPlayWhenReady = false)
+                }
             } else {
                 pausePlayerInternally(player, clearPlayWhenReady = false)
             }
         } catch (t: Throwable) {
             isPreparingResolvedStream = false
+            bufferingWatchdogJob?.cancel()
             throw t
         }
         SdMusicPlaybackService.refreshNotification()
         startPositionTicker()
-        startBufferingWatchdog(track, streamData, streamIdx, startPositionMs, sessionId)
         if (isOnlineProgressive && stableCacheKey != null) {
             scheduleActiveTrackFullCache(track, option, stableCacheKey, sessionId)
         }
@@ -2653,6 +2695,23 @@ class MusicPlayerController(
             var attempt = 0
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
+                if (attempt > 0) {
+                    while (isActive && sessionId == playbackSessionCounter.get()) {
+                        val stNow = _state.value
+                        if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
+                        if (shouldStartBackgroundCache(
+                                hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                                streamLoading = stNow.streamLoading,
+                                isPreparingResolvedStream = isPreparingResolvedStream,
+                                isSeekRecoveryPending = isSeekRecoveryPending,
+                                isBuffering = stNow.isBuffering
+                            )
+                        ) {
+                            break
+                        }
+                        delay(CACHE_YIELD_POLL_INTERVAL_MS)
+                    }
+                }
                 if (repository.isTrackFullyCached(stableCacheKey)) {
                     _state.update { it.copy(isActiveTrackCached = true) }
                     maybeTriggerAutoSaveForActiveTrack()
@@ -2736,6 +2795,23 @@ class MusicPlayerController(
             var attempt = 0
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
+                if (attempt > 0) {
+                    while (isActive && sessionId == playbackSessionCounter.get()) {
+                        val stNow = _state.value
+                        if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
+                        if (shouldStartBackgroundCache(
+                                hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                                streamLoading = stNow.streamLoading,
+                                isPreparingResolvedStream = isPreparingResolvedStream,
+                                isSeekRecoveryPending = isSeekRecoveryPending,
+                                isBuffering = stNow.isBuffering
+                            )
+                        ) {
+                            break
+                        }
+                        delay(CACHE_YIELD_POLL_INTERVAL_MS)
+                    }
+                }
                 if (repository.isTrackFullyCached(cacheKey)) {
                     _state.update { it.copy(isActiveTrackCached = true) }
                     maybeTriggerAutoSaveForActiveTrack()
@@ -2837,6 +2913,7 @@ class MusicPlayerController(
         track: QueueTrack,
         details: MusicSongDetails
     ) {
+        if (isPreparingResolvedStream) return
         // Only update via the in-process Player so MediaItem.localConfiguration (stream URI) is preserved
         val player = SdMusicPlaybackService.activePlayerFlow.value ?: return
         val currentItem = player.currentMediaItem ?: return
@@ -2858,13 +2935,14 @@ class MusicPlayerController(
         streamData: MusicStreamResponse,
         streamIdx: Int,
         startPositionMs: Long,
-        sessionId: Int
+        sessionId: Int,
+        initialBufferedPositionMs: Long? = null
     ) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = scope.launch {
             var lastBufferedPositionMs = initialWatchdogBufferedPositionMs(
                 targetPositionMs = startPositionMs,
-                rawBufferedPositionMs = rawPlayer()?.bufferedPosition
+                rawBufferedPositionMs = initialBufferedPositionMs ?: rawPlayer()?.bufferedPosition
             )
             var waitCyclesUsed = 0
             var progressExtensionsUsed = 0
@@ -2885,8 +2963,7 @@ class MusicPlayerController(
                         !userPausedPlayback
                     ) {
                         livePlayer.volume = 1f
-                        livePlayer.playWhenReady = true
-                        livePlayer.play()
+                        playPlayerInternally(livePlayer, setPlayWhenReady = true)
                     }
                     syncPlaybackStateFromController()
                     return@launch
@@ -3083,7 +3160,7 @@ class MusicPlayerController(
                 }
                 if (inspectPlayer.playbackState == Player.STATE_READY && inspectPlayer.playWhenReady && !inspectPlayer.isPlaying) {
                     livePlayer.volume = 1f
-                    runCatching { livePlayer.play() }
+                    runCatching { playPlayerInternally(livePlayer, setPlayWhenReady = true) }
                 }
                 isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
                 val bufferedPositionMs = max(0L, inspectPlayer.bufferedPosition)
@@ -3210,12 +3287,22 @@ class MusicPlayerController(
             var prefetchWaitedMs = 0L
             while (isActive && sessionId == playbackSessionCounter.get() && prefetchWaitedMs < 5_000L) {
                 val stNow = _state.value
-                if (hasCurrentTrackReachedPlayable && !stNow.streamLoading && !isSeekRecoveryPending) break
+                if (userPausedPlayback) return@launch
+                if (shouldStartBackgroundCache(
+                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                        streamLoading = stNow.streamLoading,
+                        isPreparingResolvedStream = isPreparingResolvedStream,
+                        isSeekRecoveryPending = isSeekRecoveryPending,
+                        isBuffering = stNow.isBuffering
+                    )
+                ) {
+                    break
+                }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
                 prefetchWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
             }
             for (offset in offsets) {
-                if (!isActive || sessionId != playbackSessionCounter.get()) break
+                if (!isActive || sessionId != playbackSessionCounter.get() || userPausedPlayback) break
                 val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
                 if (!onlineNow) break
                 var idx = targetIndex + offset
@@ -3233,7 +3320,15 @@ class MusicPlayerController(
                         hintArtist = candidate.artist,
                         hintDurationSec = candidate.durationSeconds
                     )
-                    if (res.streams.isNotEmpty()) {
+                    val stNow = _state.value
+                    val allowAudioPrebuffer = !userPausedPlayback && shouldStartBackgroundCache(
+                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                        streamLoading = stNow.streamLoading,
+                        isPreparingResolvedStream = isPreparingResolvedStream,
+                        isSeekRecoveryPending = isSeekRecoveryPending,
+                        isBuffering = stNow.isBuffering
+                    )
+                    if (allowAudioPrebuffer && res.streams.isNotEmpty()) {
                         repository.prebufferStreamResponse(res, useStableCacheKey = true)
                     }
                 } catch (e: CancellationException) {
@@ -3309,8 +3404,7 @@ class MusicPlayerController(
                     st.activeTrack?.artist.orEmpty()
                 )
                 player.volume = 1f
-                player.playWhenReady = true
-                player.play()
+                playPlayerInternally(player, setPlayWhenReady = true)
                 _state.update {
                     it.copy(
                         isPlaying = true,
@@ -3334,19 +3428,18 @@ class MusicPlayerController(
                     st.activeTrack?.title.orEmpty(),
                     st.activeTrack?.artist.orEmpty()
                 )
+                st.activeTrack?.let { active ->
+                    val targetMs = max(0L, inspectPlayer.currentPosition)
+                    startSeekBufferingWatchdog(active, targetMs, playbackSessionCounter.get())
+                }
                 player.volume = 1f
-                player.playWhenReady = true
-                player.play()
+                playPlayerInternally(player, setPlayWhenReady = true)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isBuffering = true,
                         playbackError = null
                     )
-                }
-                st.activeTrack?.let { active ->
-                    val targetMs = max(0L, inspectPlayer.currentPosition)
-                    startSeekBufferingWatchdog(active, targetMs, playbackSessionCounter.get())
                 }
                 startPositionTicker()
                 syncPlaybackStateFromController()
@@ -3368,8 +3461,7 @@ class MusicPlayerController(
                 _progressState.update { it.copy(currentTimeSec = 0.0) }
                 player.volume = 1f
                 player.seekTo(0L)
-                player.playWhenReady = true
-                player.play()
+                playPlayerInternally(player, setPlayWhenReady = true)
                 _state.update {
                     it.copy(
                         isPlaying = true,
@@ -3970,6 +4062,7 @@ class MusicPlayerController(
         }
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
+        MediaCacheProvider.abortAllActiveCacheWriters()
         cachedFullTrackKey = null
         activeTrackCachedKey = null
         activeTrackCachedOption = null
@@ -4017,6 +4110,7 @@ class MusicPlayerController(
         autoPlayRecoveryJob?.cancel()
         prefetchJob?.cancel()
         fullTrackCacheJob?.cancel()
+        MediaCacheProvider.abortAllActiveCacheWriters()
         autoSaveJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()

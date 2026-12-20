@@ -972,6 +972,86 @@ class BackgroundPlaybackBehaviorTest {
         )
     }
 
+    @Test
+    fun forwardingPlayer_playSkipsExternalCallbackAndRetryWhenInternalPlayInProgress() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            retryOnPlay = true
+        )
+        delegate.internalPlay = true
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+
+        assertEquals(Player.STATE_IDLE, player.playbackState)
+        player.play()
+
+        assertEquals(0, delegate.externalPlayCount)
+        assertEquals(0, delegate.resumeOrRetryCalls)
+        assertEquals(0, delegate.shouldRetryCheckCount)
+    }
+
+    @Test
+    fun forwardingPlayer_externalPlayCallsExternalCallbackAndRetryWhenRequested() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            retryOnPlay = true
+        )
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+
+        player.play()
+
+        assertEquals(1, delegate.externalPlayCount)
+        assertEquals(1, delegate.shouldRetryCheckCount)
+        assertEquals(1, delegate.resumeOrRetryCalls)
+    }
+
+    @Test
+    fun mediaCacheProvider_abortActiveCacheWriters_cancelsMatchingAndPrebuffersImmediately() {
+        var prebufferAborted = 0
+        var activeFullAborted = 0
+        var otherFullAborted = 0
+
+        val unregisterPre = com.sdmusic.app.player.MediaCacheProvider.registerCacheHookForTest(
+            cacheKey = "sdmusic:nextTrack:itag_140",
+            isPrebuffer = true,
+            abort = { prebufferAborted += 1 }
+        )
+        val unregisterActive = com.sdmusic.app.player.MediaCacheProvider.registerCacheHookForTest(
+            cacheKey = "sdmusic:curTrack:itag_140",
+            isPrebuffer = false,
+            abort = { activeFullAborted += 1 }
+        )
+        val unregisterOther = com.sdmusic.app.player.MediaCacheProvider.registerCacheHookForTest(
+            cacheKey = "sdmusic:otherTrack:itag_251",
+            isPrebuffer = false,
+            abort = { otherFullAborted += 1 }
+        )
+
+        try {
+            com.sdmusic.app.player.MediaCacheProvider.abortActivePrebuffers()
+            assertEquals(1, prebufferAborted)
+            assertEquals(0, activeFullAborted)
+            assertEquals(0, otherFullAborted)
+
+            com.sdmusic.app.player.MediaCacheProvider.abortActiveCacheWritersForKey(
+                cacheKey = "sdmusic:curTrack:itag_251",
+                videoId = "curTrack"
+            )
+            assertEquals(1, activeFullAborted)
+            assertEquals(0, otherFullAborted)
+
+            com.sdmusic.app.player.MediaCacheProvider.abortAllActiveCacheWriters()
+            assertEquals(1, otherFullAborted)
+        } finally {
+            unregisterPre()
+            unregisterActive()
+            unregisterOther()
+        }
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -999,15 +1079,21 @@ class BackgroundPlaybackBehaviorTest {
         var seekRecovering: Boolean = false,
         var maskSeekBufferingAsPlaying: Boolean = false,
         var midSongBufferingRecovering: Boolean = false,
-        var maskMidSongBufferingAsPlaying: Boolean = false
+        var maskMidSongBufferingAsPlaying: Boolean = false,
+        var retryOnPlay: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
         var resumeOrRetryCalls = 0
             private set
+        var externalPlayCount = 0
+            private set
+        var shouldRetryCheckCount = 0
+            private set
         var externalPauseCount = 0
             private set
         var internalPause: Boolean = false
+        var internalPlay: Boolean = false
         val externalSeekPositions = mutableListOf<Long>()
 
         override fun hasActiveTrack(): Boolean = activeTrack
@@ -1018,13 +1104,20 @@ class BackgroundPlaybackBehaviorTest {
         override fun isMidSongBufferingRecovering(): Boolean = midSongBufferingRecovering
         override fun shouldMaskMidSongBufferingAsPlaying(): Boolean = maskMidSongBufferingAsPlaying
         override fun isInternalPauseInProgress(): Boolean = internalPause
+        override fun isInternalPlayInProgress(): Boolean = internalPlay
+        override fun onExternalPlayFromSession() {
+            externalPlayCount += 1
+        }
         override fun onExternalPauseFromSession() {
             externalPauseCount += 1
         }
         override fun onExternalSeekRequested(positionMs: Long) {
             externalSeekPositions.add(positionMs)
         }
-        override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean = false
+        override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean {
+            shouldRetryCheckCount += 1
+            return retryOnPlay
+        }
         override fun skipToNextFromSession() = Unit
         override fun skipToPreviousFromSession() = Unit
         override fun resumeOrRetryFromSession() {
