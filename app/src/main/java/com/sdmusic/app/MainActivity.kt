@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
         val st = musicViewModel.playerState.value
         val activeTrack = st.activeTrack
         if (activeTrack != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
+            SdMusicPlaybackService.promoteServiceStartedIfNeeded(this, activeTrack.title, activeTrack.artist)
             SdMusicPlaybackService.ensureNotificationIfPlaying(this, activeTrack.title, activeTrack.artist)
         }
         if (musicViewModel.updateState.value.status is AppUpdateStatus.ReadyToRestart) {
@@ -99,6 +100,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         musicViewModel.persistPlaybackSession(commitImmediately = false)
+        val st = musicViewModel.playerState.value
+        val activeTrack = st.activeTrack
+        if (activeTrack != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
+            SdMusicPlaybackService.promoteServiceStartedIfNeeded(this, activeTrack.title, activeTrack.artist)
+        }
         super.onPause()
     }
 

@@ -63,6 +63,7 @@ interface PlaybackActionDelegate {
     fun onExternalSeekRequested(positionMs: Long) {}
     fun onExternalPlayFromSession() {}
     fun onExternalPauseFromSession() {}
+    fun isInternalPauseInProgress(): Boolean = false
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
@@ -85,6 +86,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var stoppedForTaskRemoval = false
+    @Volatile
+    private var isServiceExplicitlyStarted = false
     @Volatile
     private var lastLoadingTitle = ""
     @Volatile
@@ -132,8 +135,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }
             acquireBackgroundLocksSafe()
             if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
-                pendingForegroundRecovery = false
                 dispatchNotificationRefreshNow(forceForeground = true)
+                clearPendingRecoveryIfNotificationActive(applicationContext)
             }
             scheduleKeepAliveTick()
         }
@@ -320,7 +323,6 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     acquireBackgroundLocksSafe()
                     scheduleKeepAliveTick()
                     if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
-                        pendingForegroundRecovery = false
                         triggerNotificationRefresh(forceForeground = true)
                     }
                 }
@@ -332,7 +334,6 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     exoPlayer.playWhenReady &&
                     (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext))
                 ) {
-                    pendingForegroundRecovery = false
                     acquireBackgroundLocksSafe()
                     scheduleKeepAliveTick()
                     triggerNotificationRefresh(forceForeground = true)
@@ -429,15 +430,37 @@ open class SdMusicPlaybackService : MediaSessionService() {
         return (applicationContext as? SdMusicApplication)?.playerController
     }
 
+    private fun hasActiveOrPendingPlayback(): Boolean {
+        val player = mediaSession?.player
+        val delegate = playbackDelegate()
+        val isTransitioning = delegate?.isTransitioningTrack() == true
+        val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
+            delegate?.isMidSongBufferingRecovering() == true
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && (player?.mediaItemCount ?: 0) > 0
+        return isTransitioning || isBufferingRecovering || hasLoadedActiveTrack ||
+            (player?.playWhenReady == true && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         stoppedForTaskRemoval = false
-        pendingForegroundRecovery = false
+        isServiceExplicitlyStarted = true
+        val keepAlive = shouldKeepPlaybackWhenAppClosed()
+        val hasPlayback = hasActiveOrPendingPlayback()
         if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
             intent.getStringExtra(EXTRA_LOADING_TITLE)?.takeIf { it.isNotBlank() }?.let { lastLoadingTitle = it }
             intent.getStringExtra(EXTRA_LOADING_ARTIST)?.let { lastLoadingArtist = it }
             ensureForegroundNotificationNow()
+        } else if (intent == null && keepAlive && hasPlayback) {
+            acquireBackgroundLocksSafe()
+            scheduleKeepAliveTick()
+            ensureForegroundNotificationNow()
         }
-        return super.onStartCommand(intent, flags, startId)
+        val result = super.onStartCommand(intent, flags, startId)
+        return if (!stoppedForTaskRemoval && keepAlive && hasPlayback) {
+            START_STICKY
+        } else {
+            result
+        }
     }
 
     override fun onRebind(intent: Intent?) {
@@ -456,7 +479,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         // a plain placeholder notification and cause lock-screen media controls to flicker.
         if (player.mediaItemCount > 0) {
             val updated = runCatching { onUpdateNotification(session, true) }.isSuccess
-            if (updated) return
+            if (updated) {
+                clearPendingRecoveryIfNotificationActive(applicationContext)
+                return
+            }
         }
 
         val title = lastLoadingTitle.ifBlank {
@@ -491,6 +517,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
         runCatching {
             ServiceCompat.startForeground(this, PLAYBACK_NOTIFICATION_ID, notification, fgsType)
+        }.onSuccess {
+            clearPendingRecoveryIfNotificationActive(applicationContext)
         }.onFailure {
             pendingForegroundRecovery = true
         }
@@ -544,6 +572,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             mainHandler.removeCallbacks(seekSettleRefreshRunnable)
         }
         super.onUpdateNotification(session, keepForeground)
+        clearPendingRecoveryIfNotificationActive(applicationContext)
     }
 
     /**
@@ -647,8 +676,18 @@ open class SdMusicPlaybackService : MediaSessionService() {
         ) {
             stopSelf()
         } else {
-            mediaSession?.let { session ->
-                runCatching { onUpdateNotification(session, true) }
+            if (player?.playWhenReady == true || isTransitioning ||
+                delegate?.isSeekRecovering() == true ||
+                delegate?.isMidSongBufferingRecovering() == true
+            ) {
+                acquireBackgroundLocksSafe()
+                scheduleKeepAliveTick()
+            }
+            val updated = mediaSession?.let { session ->
+                runCatching { onUpdateNotification(session, true) }.isSuccess
+            } ?: false
+            if (!updated) {
+                ensureForegroundNotificationNow()
             }
         }
     }
@@ -676,6 +715,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         if (activeService === this) {
             activeService = null
         }
+        isServiceExplicitlyStarted = false
         _activePlayerFlow.value = null
         _audioSessionIdFlow.value = 0
         mediaSession?.run {
@@ -839,7 +879,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun pause() {
-            delegateProvider()?.onExternalPauseFromSession()
+            val delegate = delegateProvider()
+            if (delegate?.isInternalPauseInProgress() != true) {
+                delegate?.onExternalPauseFromSession()
+            }
             onPlaybackPaused()
             playWhenReady = false
             super.pause()
@@ -931,6 +974,46 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }.getOrDefault(false)
         }
 
+        internal fun clearPendingRecoveryIfNotificationActive(context: Context) {
+            if (hasActivePlaybackNotification(context)) {
+                pendingForegroundRecovery = false
+            }
+        }
+
+        internal fun isPendingForegroundRecovery(): Boolean = pendingForegroundRecovery
+
+        internal fun setPendingForegroundRecoveryForTest(value: Boolean) {
+            pendingForegroundRecovery = value
+        }
+
+        fun promoteServiceStartedIfNeeded(
+            context: Context,
+            title: String = "",
+            artist: String = ""
+        ) {
+            val appCtx = context.applicationContext
+            val existingService = activeService
+            if (existingService != null &&
+                !existingService.stoppedForTaskRemoval &&
+                existingService.isServiceExplicitlyStarted &&
+                !pendingForegroundRecovery &&
+                hasActivePlaybackNotification(appCtx)
+            ) {
+                return
+            }
+            val intent = Intent(appCtx, SdMusicPlaybackService::class.java).apply {
+                action = ACTION_START_FOREGROUND_PLAYBACK
+                if (title.isNotBlank()) putExtra(EXTRA_LOADING_TITLE, title)
+                if (artist.isNotBlank()) putExtra(EXTRA_LOADING_ARTIST, artist)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(appCtx, intent)
+            }.onFailure {
+                pendingForegroundRecovery = true
+                runCatching { appCtx.startService(intent) }
+            }
+        }
+
         fun onTrackTransitionStarted(
             context: Context,
             title: String = "",
@@ -993,16 +1076,16 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 if (title.isNotBlank()) service.lastLoadingTitle = title
                 if (artist.isNotBlank()) service.lastLoadingArtist = artist
                 if (pendingForegroundRecovery || !notificationActive) {
-                    pendingForegroundRecovery = false
                     service.acquireBackgroundLocksSafe()
                     service.scheduleKeepAliveTick()
                     service.triggerNotificationRefresh(forceForeground = true)
+                    clearPendingRecoveryIfNotificationActive(appCtx)
                 } else {
                     service.triggerNotificationRefresh(forceForeground = false)
                 }
             } else if (pendingForegroundRecovery || service == null || !notificationActive) {
-                pendingForegroundRecovery = false
                 startForegroundPlaybackIfPossible(appCtx, title, artist)
+                clearPendingRecoveryIfNotificationActive(appCtx)
             }
         }
 

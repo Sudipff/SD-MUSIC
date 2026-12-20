@@ -1354,11 +1354,12 @@ class MusicViewModel(
             lastAppliedGuestSyncSeq = snapshot.syncSeq
             lastAppliedGuestPlaying = snapshot.playing
             playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
+            val startupInitialPosMs = guestStartupInitialPositionMs(targetPosMs)
             playerController.loadAndPlayTrack(
                 track = remoteTrack,
                 nextQueue = listOf(remoteTrack),
                 indexInQueue = 0,
-                initialPositionMs = targetPosMs,
+                initialPositionMs = startupInitialPosMs,
                 transitionDirection = if (snapshot.lastAction == "previous") -1 else 1,
                 autoPlay = snapshot.playing,
                 suppressHostSync = true
@@ -1386,7 +1387,7 @@ class MusicViewModel(
             baseSpeed = targetSpeed,
             fromExplicitSeekOrReady = explicitNewSeek
         )
-        if (!currentState.streamLoading) {
+        if (shouldApplyGuestSeekCorrection(currentState.streamLoading, currentState.isBuffering)) {
             when (correction.mode) {
                 com.sdmusic.app.data.firestore.GuestSyncCorrectionMode.HARD_SEEK -> {
                     playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
@@ -3773,7 +3774,18 @@ class MusicViewModel(
     companion object {
         private const val LISTEN_TOGETHER_PAUSED_BACKGROUND_TIMEOUT_MS = 90_000L
         private const val LISTEN_TOGETHER_MAX_BACKGROUND_TIMEOUT_MS = 600_000L
+        internal const val GUEST_STARTUP_ZERO_SEEK_THRESHOLD_MS = 2_000L
         private const val SEARCH_PAGE_SIZE = 12
+
+        internal fun guestStartupInitialPositionMs(targetPosMs: Long): Long {
+            val safe = targetPosMs.coerceAtLeast(0L)
+            return if (safe < GUEST_STARTUP_ZERO_SEEK_THRESHOLD_MS) 0L else safe
+        }
+
+        internal fun shouldApplyGuestSeekCorrection(
+            streamLoading: Boolean,
+            isBuffering: Boolean
+        ): Boolean = !streamLoading && !isBuffering
         private val SEARCH_FALLBACK_SUFFIXES = listOf("songs", "hits", "official audio", "live")
         private val PUNCT_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
         private val MULTI_SPACE_REGEX = Regex("\\s+")

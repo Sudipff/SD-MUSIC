@@ -266,12 +266,19 @@ fun NowPlayingScreen(
         1.0f
     }
 
-    val activeBitrateKbps = remember(playerState.streamData, playerState.selectedStreamIdx) {
+    val activeBitrateKbps = remember(playerState.streamData, playerState.selectedStreamIdx, playerState.streamLoading) {
         val bps = playerState.streamData?.streams?.getOrNull(playerState.selectedStreamIdx)?.bitrate ?: 0
-        if (bps > 0) (bps / 1000).coerceAtLeast(32) else prefs.preferredAudioQuality
+        when {
+            bps > 0 -> (bps / 1000).coerceAtLeast(32)
+            playerState.streamLoading -> null
+            else -> prefs.preferredAudioQuality
+        }
     }
     val sampleKhz = remember(playerState.sampleRateHz) {
         (playerState.sampleRateHz / 1000).coerceAtLeast(44)
+    }
+    val activeQualityLabel = remember(activeBitrateKbps, sampleKhz) {
+        if (activeBitrateKbps != null) "$activeBitrateKbps kbps · $sampleKhz kHz" else "-- kbps · $sampleKhz kHz"
     }
 
     val currentTrackSearchItem = remember(track, playerState.songDetails) {
@@ -541,7 +548,7 @@ fun NowPlayingScreen(
                                         activeVideoId = track.videoId,
                                         isPlaying = playerState.isPlaying,
                                         excludedVideoIds = excludedVideoIds,
-                                        streamQualityLabel = "$activeBitrateKbps kbps · $sampleKhz kHz",
+                                        streamQualityLabel = activeQualityLabel,
                                         onPlayTrack = onPlayMetadataTrack,
                                         onQueueTrack = onQueueMetadataTrack,
                                         onOpenArtist = onOpenArtist,
@@ -1734,7 +1741,7 @@ private fun LyricsFloatingButton(
 private fun AppleProgressDeck(
     trackId: String,
     progressStateFlow: StateFlow<PlaybackProgressState>,
-    bitrateKbps: Int,
+    bitrateKbps: Int?,
     sampleKhz: Int,
     isOffline: Boolean,
     isCached: Boolean = false,
@@ -1864,6 +1871,8 @@ private fun AppleProgressDeck(
         }
 
         // 00:24   |   🎧 88 kbps · 48 kHz   |   -04:02
+        val bitrateText = if (bitrateKbps != null) "$bitrateKbps kbps · $sampleKhz kHz" else "-- kbps · $sampleKhz kHz"
+        val tabularLabelStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1871,11 +1880,15 @@ private fun AppleProgressDeck(
         ) {
             Text(
                 text = formatAppleClock(currentSec),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.72f)
+                style = tabularLabelStyle,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                softWrap = false
             )
             Row(
                 modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 6.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onClickQualityBadge)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -1894,19 +1907,24 @@ private fun AppleProgressDeck(
                 )
                 Text(
                     text = when {
-                        isOffline -> "Offline · $bitrateKbps kbps · $sampleKhz kHz"
-                        isCached -> "Cached · $bitrateKbps kbps · $sampleKhz kHz"
-                        else -> "$bitrateKbps kbps · $sampleKhz kHz"
+                        isOffline -> "Offline · $bitrateText"
+                        isCached -> "Cached · $bitrateText"
+                        else -> bitrateText
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = tabularLabelStyle,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.76f)
+                    color = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.76f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
                 text = "-${formatAppleClock(remainingSec)}",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.72f)
+                style = tabularLabelStyle,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

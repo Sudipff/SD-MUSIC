@@ -149,6 +149,10 @@ class MusicPlayerController(
     private var awaitingInitialPlaySyncTrackId: String? = null
     @Volatile
     private var guestReadySyncNotifiedTrackId: String? = null
+    @Volatile
+    private var isInternalPlayerPauseInProgress: Boolean = false
+    @Volatile
+    private var lastTrackLoadRequestElapsedMs: Long = 0L
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
     var checkDatabaseTrackPlayable: (suspend (String) -> Boolean)? = null
@@ -1180,6 +1184,21 @@ class MusicPlayerController(
         )
     }
 
+    override fun isInternalPauseInProgress(): Boolean = isInternalPlayerPauseInProgress
+
+    private fun pausePlayerInternally(player: Player?, clearPlayWhenReady: Boolean = true) {
+        if (player == null) return
+        isInternalPlayerPauseInProgress = true
+        try {
+            if (clearPlayWhenReady) {
+                player.playWhenReady = false
+            }
+            player.pause()
+        } finally {
+            isInternalPlayerPauseInProgress = false
+        }
+    }
+
     override fun onExternalPauseFromSession() {
         userPausedPlayback = true
         expectingAutoPlay = false
@@ -1207,7 +1226,14 @@ class MusicPlayerController(
                 (activeTrack.durationSeconds ?: 0).toLong() * 1000L
             )
         )
-        val clampedMs = if (trackDurMs > 0L) positionMs.coerceIn(0L, trackDurMs) else positionMs.coerceAtLeast(0L)
+        val bufferedPosMs = max(0L, inspect.bufferedPosition)
+        val isBufferedFrontierEnforced = bufferedPosMs > 2_000L && positionMs > bufferedPosMs + 2_000L
+        val effectiveTargetMs = if (isBufferedFrontierEnforced) {
+            bufferedPosMs
+        } else {
+            positionMs
+        }
+        val clampedMs = if (trackDurMs > 0L) effectiveTargetMs.coerceIn(0L, trackDurMs) else effectiveTargetMs.coerceAtLeast(0L)
         lastSeekTargetSec = clampedMs / 1000.0
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
         isSeekRecoveryPending = true
@@ -1597,8 +1623,7 @@ class MusicPlayerController(
                 } else if (!shouldPlay && player != null) {
                     userPausedPlayback = true
                     expectingAutoPlay = false
-                    player.playWhenReady = false
-                    player.pause()
+                    pausePlayerInternally(player, clearPlayWhenReady = true)
                 }
             }
         } finally {
@@ -1768,16 +1793,25 @@ class MusicPlayerController(
             connectToMediaService()
         }
 
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val prevRequestMs = lastTrackLoadRequestElapsedMs
+        lastTrackLoadRequestElapsedMs = nowElapsedMs
+        val shouldDebounceRapidSkip = shouldDebounceRapidSkip(
+            previousRequestElapsedMs = prevRequestMs,
+            nowElapsedMs = nowElapsedMs
+        )
+
         trackLoadJob = scope.launch {
+            if (shouldDebounceRapidSkip) {
+                delay(RAPID_SKIP_NETWORK_DEBOUNCE_MS)
+                if (sessionId != playbackSessionCounter.get()) return@launch
+            }
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
             val localOfflineFile = withContext(Dispatchers.IO) {
                 offlineDownloadManager?.getLocalAudioFile(track.videoId)
             }
             if (localOfflineFile == null && isTrackHidden?.invoke(track.videoId) == true) {
-                currentPlayer()?.let { p ->
-                    p.playWhenReady = false
-                    p.pause()
-                }
+                pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                 val err = PlaybackError(
                     code = PlaybackErrorCode.UNAVAILABLE,
                     message = "This track is marked as unplayable.",
@@ -1836,9 +1870,9 @@ class MusicPlayerController(
             }
             val skipRemoteMetadata = localOfflineFile != null && !isOnline
 
-            // 2. Fetch song details, hydrated metadata, synced lyrics, and remote DB playability check
-            // concurrently (never block stream resolution or playback start on DB status check).
-            val songDetailsDeferred = async {
+            // 2. Defer non-critical details/metadata/lyrics until audio stream resolution finishes
+            // so rapid track skips and startup requests never contend on the shared HTTP pool.
+            val songDetailsDeferred = async(start = CoroutineStart.LAZY) {
                 if (skipRemoteMetadata) {
                     Result.success(null)
                 } else {
@@ -1851,7 +1885,7 @@ class MusicPlayerController(
                     }
                 }
             }
-            val metadataDeferred = async {
+            val metadataDeferred = async(start = CoroutineStart.LAZY) {
                 if (skipRemoteMetadata) {
                     Result.success(null)
                 } else {
@@ -1866,7 +1900,7 @@ class MusicPlayerController(
                     }
                 }
             }
-            val lyricsDeferred = async {
+            val lyricsDeferred = async(start = CoroutineStart.LAZY) {
                 if (skipLyricsFetch || skipRemoteMetadata) {
                     Result.success(
                         MusicLyricsResponse(
@@ -1915,10 +1949,7 @@ class MusicPlayerController(
                         metadataDeferred.cancel()
                         lyricsDeferred.cancel()
                         bufferingWatchdogJob?.cancel()
-                        currentPlayer()?.let { p ->
-                            p.playWhenReady = false
-                            p.pause()
-                        }
+                        pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                         val err = PlaybackError(
                             code = PlaybackErrorCode.UNAVAILABLE,
                             message = "This track is marked as unplayable.",
@@ -1972,10 +2003,7 @@ class MusicPlayerController(
                             return@launch
                         }
                     }
-                    currentPlayer()?.let { p ->
-                        p.playWhenReady = false
-                        p.pause()
-                    }
+                    pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                     _state.update {
                         it.copy(
                             isPlayingOffline = isOfflineSource,
@@ -2121,10 +2149,7 @@ class MusicPlayerController(
                         if (!finalOnline) {
                             pausedForNetworkDrop = true
                         }
-                        currentPlayer()?.let { p ->
-                            p.playWhenReady = false
-                            p.pause()
-                        }
+                        pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                         _state.update {
                             it.copy(
                                 isPlayingOffline = false,
@@ -2143,10 +2168,7 @@ class MusicPlayerController(
                     }
                     isPreparingResolvedStream = false
                     expectingAutoPlay = false
-                    currentPlayer()?.let { p ->
-                        p.playWhenReady = false
-                        p.pause()
-                    }
+                    pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                     _state.update {
                         it.copy(
                             isPlayingOffline = isOfflineSource,
@@ -2159,7 +2181,10 @@ class MusicPlayerController(
                 }
             }
 
-            // Apply song details, metadata, and lyrics as they complete (coalescing already-finished peers atomically)
+            // Now that audio stream resolution settled, kick off song details, metadata, and lyrics concurrently.
+            songDetailsDeferred.start()
+            metadataDeferred.start()
+            lyricsDeferred.start()
             val details = songDetailsDeferred.await().getOrNull()
             if (sessionId == playbackSessionCounter.get()) {
                 _progressState.update {
@@ -2469,7 +2494,7 @@ class MusicPlayerController(
             if (effectiveAutoPlay) {
                 player.play()
             } else {
-                player.pause()
+                pausePlayerInternally(player, clearPlayWhenReady = false)
             }
         } catch (t: Throwable) {
             isPreparingResolvedStream = false
@@ -2559,27 +2584,20 @@ class MusicPlayerController(
             delay(FULL_TRACK_CACHE_START_DELAY_MS)
             // Yield bandwidth and SimpleCache span locks to ExoPlayer until 0:00 startup or
             // seek recovery settles cleanly into playable audio.
-            var startupWaitedMs = 0L
             while (isActive && sessionId == playbackSessionCounter.get()) {
                 val stNow = _state.value
                 if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                if (hasCurrentTrackReachedPlayable &&
-                    !stNow.streamLoading &&
-                    !isPreparingResolvedStream &&
-                    !isSeekRecoveryPending &&
-                    !stNow.isBuffering
-                ) {
-                    break
-                }
-                if (startupWaitedMs >= CACHE_STARTUP_YIELD_MAX_WAIT_MS &&
-                    hasCurrentTrackReachedPlayable &&
-                    !stNow.streamLoading &&
-                    !isSeekRecoveryPending
+                if (shouldStartBackgroundCache(
+                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                        streamLoading = stNow.streamLoading,
+                        isPreparingResolvedStream = isPreparingResolvedStream,
+                        isSeekRecoveryPending = isSeekRecoveryPending,
+                        isBuffering = stNow.isBuffering
+                    )
                 ) {
                     break
                 }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
-                startupWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
             }
             var attempt = 0
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
@@ -2644,26 +2662,20 @@ class MusicPlayerController(
             }
             // Let ExoPlayer exclusively fetch and decode the seek target first without any
             // background CacheWriter competing on SimpleCache spans or HTTP bandwidth.
-            var seekWaitedMs = 0L
             while (isActive && sessionId == playbackSessionCounter.get()) {
                 val stNow = _state.value
                 if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                if (hasCurrentTrackReachedPlayable &&
-                    !stNow.streamLoading &&
-                    !isSeekRecoveryPending &&
-                    !stNow.isBuffering
-                ) {
-                    break
-                }
-                if (seekWaitedMs >= CACHE_STARTUP_YIELD_MAX_WAIT_MS &&
-                    hasCurrentTrackReachedPlayable &&
-                    !stNow.streamLoading &&
-                    !isSeekRecoveryPending
+                if (shouldStartBackgroundCache(
+                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                        streamLoading = stNow.streamLoading,
+                        isPreparingResolvedStream = isPreparingResolvedStream,
+                        isSeekRecoveryPending = isSeekRecoveryPending,
+                        isBuffering = stNow.isBuffering
+                    )
                 ) {
                     break
                 }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
-                seekWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
             }
             val frontierMs = (_progressState.value.bufferedPercent.toDouble() * durationMs.toDouble())
                 .toLong()
@@ -2933,10 +2945,7 @@ class MusicPlayerController(
             }
             isPreparingResolvedStream = false
             // Pause (not stop) so ExoPlayer preserves the active MediaItem & pinned notification on timeout.
-            livePlayer?.let {
-                it.playWhenReady = false
-                it.pause()
-            }
+            pausePlayerInternally(livePlayer, clearPlayWhenReady = true)
             _state.update {
                 it.copy(
                     streamLoading = false,
@@ -3118,8 +3127,7 @@ class MusicPlayerController(
             }
             isPreparingResolvedStream = false
             clearSeekRecoveryPending()
-            livePlayer.playWhenReady = false
-            livePlayer.pause()
+            pausePlayerInternally(livePlayer, clearPlayWhenReady = true)
             _state.update {
                 it.copy(
                     streamLoading = false,
@@ -3219,8 +3227,7 @@ class MusicPlayerController(
             isPreparingResolvedStream = false
             clearSeekRecoveryPending()
             bufferingWatchdogJob?.cancel()
-            player.playWhenReady = false
-            player.pause()
+            pausePlayerInternally(player, clearPlayWhenReady = true)
             _state.update { it.copy(isPlaying = false, isBuffering = false) }
             stopPositionTicker()
             syncPlaybackStateFromController()
@@ -3573,7 +3580,7 @@ class MusicPlayerController(
             }
             userPausedPlayback = true
             expectingAutoPlay = false
-            currentPlayer()?.pause()
+            pausePlayerInternally(currentPlayer(), clearPlayWhenReady = false)
             _state.update { it.copy(isPlaying = false, sleepTimerRemainingSec = null, sleepTimerEndOfTrack = false) }
             SdMusicPlaybackService.refreshNotification()
         }
@@ -3625,7 +3632,7 @@ class MusicPlayerController(
             userPausedPlayback = true
             expectingAutoPlay = false
             _state.update { it.copy(sleepTimerEndOfTrack = false, isPlaying = false) }
-            currentPlayer()?.pause()
+            pausePlayerInternally(currentPlayer(), clearPlayWhenReady = false)
             SdMusicPlaybackService.refreshNotification()
             emitHostSync(
                 action = ListenTogetherSyncAction.PAUSE,
@@ -3979,11 +3986,31 @@ class MusicPlayerController(
         internal const val FULL_TRACK_CACHE_START_DELAY_MS = 500L
         internal const val CACHE_YIELD_POLL_INTERVAL_MS = 350L
         internal const val CACHE_STARTUP_YIELD_MAX_WAIT_MS = 8_000L
+        internal const val RAPID_SKIP_WINDOW_MS = 600L
+        internal const val RAPID_SKIP_NETWORK_DEBOUNCE_MS = 220L
         internal const val FULL_TRACK_CACHE_MAX_RETRIES = 2
         internal const val FULL_TRACK_CACHE_RETRY_DELAY_MS = 2_500L
         internal const val OFFLINE_RECHECK_DELAY_MS = 2_000L
         internal val STREAM_RECOVERY_RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         internal const val AUTO_SAVE_MIN_LISTEN_MS = 30_000L
+
+        internal fun shouldDebounceRapidSkip(
+            previousRequestElapsedMs: Long,
+            nowElapsedMs: Long,
+            windowMs: Long = RAPID_SKIP_WINDOW_MS
+        ): Boolean = previousRequestElapsedMs > 0L && (nowElapsedMs - previousRequestElapsedMs) in 0L until windowMs
+
+        internal fun shouldStartBackgroundCache(
+            hasReachedPlayable: Boolean,
+            streamLoading: Boolean,
+            isPreparingResolvedStream: Boolean,
+            isSeekRecoveryPending: Boolean,
+            isBuffering: Boolean
+        ): Boolean = hasReachedPlayable &&
+            !streamLoading &&
+            !isPreparingResolvedStream &&
+            !isSeekRecoveryPending &&
+            !isBuffering
 
         internal fun initialWatchdogBufferedPositionMs(
             targetPositionMs: Long,

@@ -871,6 +871,107 @@ class BackgroundPlaybackBehaviorTest {
         assertEquals(1f, rawExoPlayer.volume, 0.001f)
     }
 
+    @Test
+    fun forwardingPlayer_pauseSkipsExternalCallbackWhenInternalPauseInProgress() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+
+        delegate.internalPause = true
+        player.pause()
+        assertEquals(0, delegate.externalPauseCount)
+
+        delegate.internalPause = false
+        player.pause()
+        assertEquals(1, delegate.externalPauseCount)
+    }
+
+    @Test
+    fun onStartCommand_withNullIntentAndActiveTrack_returnsStickyAndReassertsForeground() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+
+        val result = service.onStartCommand(null, 0, 7)
+        assertEquals(android.app.Service.START_STICKY, result)
+        assertTrue(service.updateNotificationCalls >= 1)
+        assertEquals(true, service.lastStartInForegroundRequired)
+    }
+
+    @Test
+    fun clearPendingRecoveryIfNotificationActive_keepsFlagTrueUntilNotificationVisible() {
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.cancel(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        SdMusicPlaybackService.setPendingForegroundRecoveryForTest(true)
+
+        SdMusicPlaybackService.clearPendingRecoveryIfNotificationActive(context)
+        assertTrue(SdMusicPlaybackService.isPendingForegroundRecovery())
+
+        nm.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Playing")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        SdMusicPlaybackService.clearPendingRecoveryIfNotificationActive(context)
+        assertFalse(SdMusicPlaybackService.isPendingForegroundRecovery())
+    }
+
+    @Test
+    fun rapidSkipDebounce_andBackgroundCacheGuard_blockContentionWhileBuffering() {
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldDebounceRapidSkip(
+                previousRequestElapsedMs = 0L,
+                nowElapsedMs = 500L
+            )
+        )
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldDebounceRapidSkip(
+                previousRequestElapsedMs = 1_000L,
+                nowElapsedMs = 1_300L
+            )
+        )
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldDebounceRapidSkip(
+                previousRequestElapsedMs = 1_000L,
+                nowElapsedMs = 2_000L
+            )
+        )
+
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldStartBackgroundCache(
+                hasReachedPlayable = true,
+                streamLoading = false,
+                isPreparingResolvedStream = false,
+                isSeekRecoveryPending = false,
+                isBuffering = true
+            )
+        )
+        assertFalse(
+            com.sdmusic.app.player.MusicPlayerController.shouldStartBackgroundCache(
+                hasReachedPlayable = true,
+                streamLoading = false,
+                isPreparingResolvedStream = false,
+                isSeekRecoveryPending = true,
+                isBuffering = false
+            )
+        )
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldStartBackgroundCache(
+                hasReachedPlayable = true,
+                streamLoading = false,
+                isPreparingResolvedStream = false,
+                isSeekRecoveryPending = false,
+                isBuffering = false
+            )
+        )
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -904,6 +1005,9 @@ class BackgroundPlaybackBehaviorTest {
             private set
         var resumeOrRetryCalls = 0
             private set
+        var externalPauseCount = 0
+            private set
+        var internalPause: Boolean = false
         val externalSeekPositions = mutableListOf<Long>()
 
         override fun hasActiveTrack(): Boolean = activeTrack
@@ -913,6 +1017,10 @@ class BackgroundPlaybackBehaviorTest {
         override fun shouldMaskSeekBufferingAsPlaying(): Boolean = maskSeekBufferingAsPlaying
         override fun isMidSongBufferingRecovering(): Boolean = midSongBufferingRecovering
         override fun shouldMaskMidSongBufferingAsPlaying(): Boolean = maskMidSongBufferingAsPlaying
+        override fun isInternalPauseInProgress(): Boolean = internalPause
+        override fun onExternalPauseFromSession() {
+            externalPauseCount += 1
+        }
         override fun onExternalSeekRequested(positionMs: Long) {
             externalSeekPositions.add(positionMs)
         }

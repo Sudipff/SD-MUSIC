@@ -191,4 +191,16 @@ class ListenTogetherTest {
         )
         assertEquals(30_080L, estimatedPos)
     }
+
+    @Test
+    fun guestStartupInitialPositionMs_andShouldApplyGuestSeekCorrection_preventStartupAndBufferingReSeeks() {
+        assertEquals(0L, com.sdmusic.app.ui.viewmodel.MusicViewModel.guestStartupInitialPositionMs(-500L))
+        assertEquals(0L, com.sdmusic.app.ui.viewmodel.MusicViewModel.guestStartupInitialPositionMs(1_500L))
+        assertEquals(2_000L, com.sdmusic.app.ui.viewmodel.MusicViewModel.guestStartupInitialPositionMs(2_000L))
+        assertEquals(42_500L, com.sdmusic.app.ui.viewmodel.MusicViewModel.guestStartupInitialPositionMs(42_500L))
+
+        assertEquals(false, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = true, isBuffering = false))
+        assertEquals(false, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = false, isBuffering = true))
+        assertEquals(true, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = false, isBuffering = false))
+    }
 }
