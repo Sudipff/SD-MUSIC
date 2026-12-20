@@ -17,15 +17,16 @@
   - Full Email/Password Sign In, Sign Up, Forgot Password reset email, and Sign Out backed by Supabase Auth REST API.
   - Google OAuth browser flow returning directly to `MainActivity` via the `sdmusic://auth/callback` deep link configured in `AndroidManifest.xml`.
   - Automatic session persistence and token refresh via Jetpack DataStore.
-- **Custom SD MUSIC App Logo & Preferences**:
+- **Custom SD MUSIC App Logo & Preferences**:![listen together](Screenshot_2026-12-21-00-10-39-544_com.sdmusic.app.jpg)
   - Custom generated SD MUSIC launcher icon across `mdpi`–`xxxhdpi` + adaptive icon XMLs + in-app branding (`drawable-nodpi/sd_music_logo.png`).
   - Persistent DataStore settings for Music Source, multi-select Languages (with Reset All), Preferred Audio Quality, and Light/Dark/System theme.
 
-## Opening & Building Locally
+## Opening & Building Locally ![library](Screenshot_2026-12-21-00-16-38-302_com.sdmusic.app.jpg)
 1. Open the repository root directory in **Android Studio Ladybug (2024.2+)** or newer with **JDK 17** and **Android SDK 35** installed.
 2. Let Android Studio sync Gradle (pinned to **Gradle 8.11.1** in `gradle/wrapper/gradle-wrapper.properties` with dependencies declared in `gradle/libs.versions.toml`).
-3. Optional: override `SD_MUSIC_SUPABASE_URL` / `SD_MUSIC_SUPABASE_PUBLISHABLE_KEY` via Gradle properties or environment variables (defaults are pre-wired in `app/build.gradle.kts`). Add `sdmusic://auth/callback` to your Supabase project's Redirect URLs for Google OAuth sign-in.
-4. Click **Run** on an Android device or emulator (API 26+), or build from CLI via `./scripts/build-android.sh debug`.
+3. Optional: override `SD_MUSIC_SUPABASE_URL` / `SD_MUSIC_SUPABASE_PUBLISHABLE_KEY` via Gradle properties or environment variables (defaults are pre-wired in `app/build.gradle.kts`). Add `sdmusic://auth/callback` to your Supabase project's Redirect URLs for Google OAuth sign-in.![mixes](Screenshot_2026-12-21-00-09-51-328_com.sdmusic.app.jpg
+4. )
+5. Click **Run** on an Android device or emulator (API 26+), or build from CLI via `./scripts/build-android.sh debug`.
 
 ## GitHub Actions CI/CD & Deployment
 The GitHub Actions workflow `.github/workflows/main.yml` builds the Debug APK (`gradle assembleDebug`), uploads `app/build/outputs/apk/debug/app-debug.apk`, and publishes the release artifact.
