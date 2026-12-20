@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ fun LoginScreen(
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
+    var showSignOutConfirmDialog by remember { mutableStateOf(false) }
     val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
     val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
 
@@ -253,7 +255,7 @@ fun LoginScreen(
                             }
 
                             Button(
-                                onClick = onSignOut,
+                                onClick = { showSignOutConfirmDialog = true },
                                 enabled = !authState.isLoading,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.error,
@@ -361,5 +363,41 @@ fun LoginScreen(
                 )
             }
         }
+    }
+
+    if (showSignOutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirmDialog = false },
+            modifier = Modifier.testTag("login_sign_out_confirm_dialog"),
+            title = { Text("Sign Out?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Your local library on this device will be cleared for this account. You can sign back in anytime to restore your cloud library."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirmDialog = false
+                        onSignOut()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("login_confirm_sign_out_button")
+                ) {
+                    Text("Sign Out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("login_cancel_sign_out_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

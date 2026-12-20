@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -343,15 +345,31 @@ class ListenTogetherPauseSyncUiTest {
             }
         }
 
-        // Top-right End room button is present and old header End button is gone
+        // Top-right End room button is present, old header End button is gone, and bottom listeners card/subtitle are removed
         composeRule.onNodeWithTag("listen_together_leave_room_button")
             .assertIsDisplayed()
             .assertTextContains("End room", substring = true)
         composeRule.onNodeWithTag("listen_together_header_leave_button").assertDoesNotExist()
         composeRule.onNodeWithText("You are Host").assertDoesNotExist()
+        composeRule.onNodeWithText("Connected · Host").assertIsDisplayed()
+        composeRule.onNodeWithText("Room AB3K9M2P · 0 listening").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
 
-        // Clicking top-right End room triggers onLeaveRoom
+        // Clicking top-right End room opens confirmation dialog; cancel keeps room active, confirm invokes onLeaveRoom
         composeRule.onNodeWithTag("listen_together_leave_room_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_end_room_dialog").assertIsDisplayed()
+        assertEquals(0, endClicks)
+
+        composeRule.onNodeWithTag("listen_together_cancel_end_room_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_end_room_dialog").assertDoesNotExist()
+        assertEquals(0, endClicks)
+
+        composeRule.onNodeWithTag("listen_together_leave_room_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_confirm_end_room_button").performClick()
+        composeRule.waitForIdle()
         assertEquals(1, endClicks)
 
         // Room code card starts collapsed; expanding shows QR code, copy, and share buttons
@@ -433,29 +451,19 @@ class ListenTogetherPauseSyncUiTest {
             }
         }
 
-        // Inline participants card: host keeps "Host" label, listener shows "Remove" button
-        composeRule.onNodeWithTag("listen_together_remove_participant_host_1").assertDoesNotExist()
-        composeRule.onNodeWithText("Host").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Listener").assertDoesNotExist()
-        composeRule.onNodeWithTag("listen_together_remove_participant_guest_1")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextContains("Remove", substring = true)
-            .performClick()
-        assertEquals("guest_1", removedUid)
-        assertEquals("Alice", removedName)
-
-        // Reset and verify inside Listeners popup dialog
-        removedUid = null
-        removedName = null
+        // Bottom listeners card is removed; participants and Remove action live inside Listeners popup dialog
+        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_listeners_button")
             .performScrollTo()
             .performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
-        composeRule.onAllNodesWithTag("listen_together_remove_participant_guest_1")
-            .onFirst()
+        composeRule.onNodeWithTag("listen_together_remove_participant_host_1").assertDoesNotExist()
+        composeRule.onNodeWithText("Host").assertIsDisplayed()
+        composeRule.onNodeWithText("Listener").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_remove_participant_guest_1")
             .assertIsDisplayed()
+            .assertTextContains("Remove", substring = true)
             .performClick()
         assertEquals("guest_1", removedUid)
         assertEquals("Alice", removedName)
@@ -523,10 +531,185 @@ class ListenTogetherPauseSyncUiTest {
             .performScrollTo()
             .assertIsDisplayed()
         composeRule.onNodeWithText("Buffering Host's track...").assertDoesNotExist()
+        composeRule.onNodeWithText("Room AB3K9M2P · 2 listening").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
 
-        // Guest sees "Listener" badge and never sees "Remove"
+        // Guest sees "Listener" badge in popup dialog and never sees "Remove"
+        composeRule.onNodeWithTag("listen_together_listeners_button")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("listen_together_remove_participant_guest_1").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_remove_participant_host_1").assertDoesNotExist()
-        composeRule.onNodeWithText("Listener").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Listener").assertIsDisplayed()
+    }
+
+    @Test
+    fun hostPlaybackCard_isDimmedAndDisabledWithoutListeners_andActivatesWhenListenerJoins() {
+        var playPauseClicks = 0
+        var nextClicks = 0
+        var prevClicks = 0
+        var browseClicks = 0
+
+        val soloHostRoom = sampleRoom().copy(
+            participantUids = listOf("host_1"),
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin")
+            )
+        )
+        var roomState by mutableStateOf(soloHostRoom)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "HostUser",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = roomState
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "host_1",
+                            email = "host@example.com",
+                            fullName = "HostUser",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(activeTrack = roomState.toTrackOrNull(), isPlaying = true),
+                    progressState = PlaybackProgressState(currentTimeSec = 30.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = { playPauseClicks++ },
+                    onNextTrack = { nextClicks++ },
+                    onPreviousTrack = { prevClicks++ },
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = { browseClicks++ },
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        // With 0 listeners: controls stay visible in dimmed/disabled state with waiting message
+        composeRule.onNodeWithText("WAITING FOR LISTENERS").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_seek_slider").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_next_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").performScrollTo().assertIsNotEnabled().performClick()
+        assertEquals(0, prevClicks)
+        assertEquals(0, playPauseClicks)
+        assertEquals(0, nextClicks)
+        assertEquals(0, browseClicks)
+
+        // When a listener joins the room: waiting message disappears and controls activate
+        roomState = soloHostRoom.copy(
+            participantUids = listOf("host_1", "guest_1"),
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin"),
+                mapOf("uid" to "guest_1", "displayName" to "Alice", "role" to "guest")
+            )
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("NOW SYNCING").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_seek_slider").performScrollTo().assertIsEnabled()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_next_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(1, prevClicks)
+        assertEquals(1, playPauseClicks)
+        assertEquals(1, nextClicks)
+        assertEquals(1, browseClicks)
+    }
+
+    @Test
+    fun hostEmptyPlaybackCard_browseButtonDisabledWithoutListeners_andEnabledWithListener() {
+        var browseClicks = 0
+        val emptySoloRoom = sampleRoom().copy(
+            playing = false,
+            trackVideoId = null,
+            trackTitle = null,
+            trackArtist = null,
+            participantUids = listOf("host_1"),
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin")
+            )
+        )
+        var roomState by mutableStateOf(emptySoloRoom)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "HostUser",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = roomState
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "host_1",
+                            email = "host@example.com",
+                            fullName = "HostUser",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(activeTrack = null, isPlaying = false),
+                    progressState = PlaybackProgressState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = { browseClicks++ },
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_browse_button").performScrollTo().assertIsNotEnabled().performClick()
+        assertEquals(0, browseClicks)
+
+        roomState = emptySoloRoom.copy(
+            participantUids = listOf("host_1", "guest_1"),
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin"),
+                mapOf("uid" to "guest_1", "displayName" to "Alice", "role" to "guest")
+            )
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_browse_button").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(1, browseClicks)
     }
 }

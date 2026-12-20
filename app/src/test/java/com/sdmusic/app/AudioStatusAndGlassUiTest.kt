@@ -786,10 +786,55 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("listen_together_room_card").assertIsDisplayed()
         composeRule.onNodeWithTag("listen_together_room_connect_icon").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_connect_popup").assertDoesNotExist()
+        composeRule.onNodeWithText("Connected · Host").assertIsDisplayed()
+        composeRule.onNodeWithText("Room AB3K9M2P · 2 listening").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("listen_together_participants_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Listeners (2)").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Sayan (You)").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Aritra").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_listeners_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Listeners (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Sayan (You)").assertIsDisplayed()
+        composeRule.onNodeWithText("Aritra").assertIsDisplayed()
+    }
+
+    @Test
+    fun loginScreen_signOutRequiresConfirmation() {
+        var signOutClicks = 0
+        composeRule.setContent {
+            SdMusicTheme {
+                LoginScreen(
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "user_1",
+                            email = "user@example.com",
+                            fullName = "Test User",
+                            provider = "google"
+                        )
+                    ),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onGoogleSignIn = {},
+                    onSignOut = { signOutClicks++ }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sign_out_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("login_sign_out_confirm_dialog").assertIsDisplayed()
+        assertEquals(0, signOutClicks)
+
+        composeRule.onNodeWithTag("login_cancel_sign_out_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("login_sign_out_confirm_dialog").assertDoesNotExist()
+        assertEquals(0, signOutClicks)
+
+        composeRule.onNodeWithTag("sign_out_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("login_confirm_sign_out_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, signOutClicks)
     }
 }

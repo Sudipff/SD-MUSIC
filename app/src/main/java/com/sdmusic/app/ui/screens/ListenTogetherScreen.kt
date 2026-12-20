@@ -142,6 +142,12 @@ fun ListenTogetherScreen(
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     var showListenersDialog by remember { mutableStateOf(false) }
+    var showEndRoomConfirmDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.isInRoom) {
+        if (!uiState.isInRoom) {
+            showEndRoomConfirmDialog = false
+        }
+    }
     val backdropBrush = remember {
         Brush.verticalGradient(
             0.0f to LT_BG_TOP,
@@ -223,7 +229,13 @@ fun ListenTogetherScreen(
 
                             if (uiState.isInRoom) {
                                 OutlinedButton(
-                                    onClick = onLeaveRoom,
+                                    onClick = {
+                                        if (uiState.isHost) {
+                                            showEndRoomConfirmDialog = true
+                                        } else {
+                                            onLeaveRoom()
+                                        }
+                                    },
                                     shape = CircleShape,
                                     border = BorderStroke(1.2.dp, Color(0xFF6B3139)),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -312,7 +324,6 @@ fun ListenTogetherScreen(
                                 ActiveRoomContent(
                                     room = uiState.roomDoc,
                                     uiState = uiState,
-                                    currentUid = authState.user?.id,
                                     playerState = playerState,
                                     progressState = progressState,
                                     cardPadding = cardPad,
@@ -323,7 +334,6 @@ fun ListenTogetherScreen(
                                     onResyncGuest = onResyncGuest,
                                     onPauseGuestSync = onPauseGuestSync,
                                     onResumeGuestSync = onResumeGuestSync,
-                                    onRemoveParticipant = onRemoveParticipant,
                                     onOpenNowPlaying = onOpenNowPlaying,
                                     onBrowseMusic = onBrowseMusic,
                                     onCopyCode = { copiedCode ->
@@ -391,6 +401,63 @@ fun ListenTogetherScreen(
             onDismiss = { showListenersDialog = false }
         )
     }
+
+    if (showEndRoomConfirmDialog && uiState.isInRoom && uiState.isHost) {
+        AlertDialog(
+            onDismissRequest = { showEndRoomConfirmDialog = false },
+            containerColor = LT_CARD_BG,
+            titleContentColor = LT_TEXT_PRIMARY,
+            textContentColor = LT_TEXT_SECONDARY,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("listen_together_end_room_dialog"),
+            title = {
+                Text(
+                    text = "End room?",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = "Everyone in this room will be disconnected and playback sync will stop.",
+                    color = LT_TEXT_SECONDARY,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEndRoomConfirmDialog = false
+                        onLeaveRoom()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_confirm_end_room_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.listen_together_end_room),
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEndRoomConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_cancel_end_room_button")
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = LT_SKY_ACCENT,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -448,13 +515,15 @@ private fun ConnectionStatusRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = statusSubtitle,
-                    color = LT_TEXT_MUTED,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!uiState.isInRoom) {
+                    Text(
+                        text = statusSubtitle,
+                        color = LT_TEXT_MUTED,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -825,7 +894,6 @@ private fun RoomCodeOtpInput(
 private fun ActiveRoomContent(
     room: ListenTogetherRoomDoc,
     uiState: ListenTogetherUiState,
-    currentUid: String?,
     playerState: MusicPlayerUiState,
     progressState: PlaybackProgressState,
     cardPadding: androidx.compose.ui.unit.Dp,
@@ -836,7 +904,6 @@ private fun ActiveRoomContent(
     onResyncGuest: () -> Unit,
     onPauseGuestSync: () -> Unit = {},
     onResumeGuestSync: () -> Unit = {},
-    onRemoveParticipant: (String, String) -> Unit = { _, _ -> },
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
     onCopyCode: (String) -> Unit,
@@ -853,11 +920,17 @@ private fun ActiveRoomContent(
         targetValue = if (isRoomCardExpanded) 180f else 0f,
         label = "room_card_arrow_rotation"
     )
-    val participants = uiState.participants
     val hostTrack = room.toTrackOrNull()
     val syncedTrack = playerState.activeTrack ?: hostTrack
+    val hasListenerInRoom = remember(uiState.participants, room.participantUids, room.hostUid) {
+        uiState.participants.any { it.uid.isNotBlank() && it.uid != room.hostUid && it.role != "admin" } ||
+            room.participantUids.any { it.isNotBlank() && it != room.hostUid }
+    }
+    val isHostWaitingForListeners = uiState.isHost && !hasListenerInRoom
     val isGuestSyncPaused = uiState.isGuest && uiState.isGuestSyncPaused
-    val canControlPlayback = uiState.isHost || isGuestSyncPaused
+    val canControlPlayback = (uiState.isHost && hasListenerInRoom) || isGuestSyncPaused
+    val showPlaybackControlsSection = uiState.isHost || isGuestSyncPaused
+    val playbackControlsEnabled = canControlPlayback
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1029,8 +1102,11 @@ private fun ActiveRoomContent(
         // Live Synced Playback Card
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = LT_CARD_BG,
-            border = BorderStroke(1.dp, LT_CARD_BORDER),
+            color = if (isHostWaitingForListeners) LT_CARD_BG.copy(alpha = 0.72f) else LT_CARD_BG,
+            border = BorderStroke(
+                1.dp,
+                if (isHostWaitingForListeners) LT_CARD_BORDER.copy(alpha = 0.6f) else LT_CARD_BORDER
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("listen_together_playback_card")
@@ -1050,11 +1126,13 @@ private fun ActiveRoomContent(
                 ) {
                     Text(
                         text = when {
+                            isHostWaitingForListeners -> "WAITING FOR LISTENERS"
                             isGuestSyncPaused -> "SYNC PAUSED"
                             room.playing || playerState.isPlaying -> "NOW SYNCING"
                             else -> "PAUSED"
                         },
                         color = when {
+                            isHostWaitingForListeners -> LT_TEXT_MUTED
                             isGuestSyncPaused -> LT_SKY_ACCENT
                             room.playing || playerState.isPlaying -> LT_DOT_GREEN
                             else -> LT_TEXT_MUTED
@@ -1099,7 +1177,8 @@ private fun ActiveRoomContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenNowPlaying)
+                            .clickable(enabled = !isHostWaitingForListeners, onClick = onOpenNowPlaying)
+                            .alpha(if (isHostWaitingForListeners) 0.45f else 1f)
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1146,29 +1225,33 @@ private fun ActiveRoomContent(
                     var isDraggingSlider by remember(syncedTrack.videoId) { mutableStateOf(false) }
                     var sliderDragSec by remember(syncedTrack.videoId) { mutableFloatStateOf(0f) }
                     val safeMaxSec = max(stableTotalSec, 1.0)
-                    val curSec = if (isDraggingSlider && canControlPlayback) {
+                    val curSec = if (isDraggingSlider && playbackControlsEnabled) {
                         sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
                     } else {
                         progressState.currentTimeSec.coerceIn(0.0, safeMaxSec)
                     }
 
                     if (stableTotalSec > 0.0) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (isHostWaitingForListeners) 0.45f else 1f)
+                        ) {
                             Slider(
                                 value = curSec.toFloat(),
                                 onValueChange = { nextSec ->
-                                    if (canControlPlayback) {
+                                    if (playbackControlsEnabled) {
                                         isDraggingSlider = true
                                         sliderDragSec = nextSec
                                     }
                                 },
                                 onValueChangeFinished = {
-                                    if (canControlPlayback && isDraggingSlider) {
+                                    if (playbackControlsEnabled && isDraggingSlider) {
                                         onSeekToSeconds(sliderDragSec.toDouble())
                                     }
                                     isDraggingSlider = false
                                 },
-                                enabled = canControlPlayback,
+                                enabled = playbackControlsEnabled,
                                 valueRange = 0f..stableTotalSec.toFloat().coerceAtLeast(1f),
                                 colors = SliderDefaults.colors(
                                     thumbColor = LT_SKY_ACCENT,
@@ -1178,7 +1261,9 @@ private fun ActiveRoomContent(
                                     disabledActiveTrackColor = LT_SKY_ACCENT.copy(alpha = 0.7f),
                                     disabledInactiveTrackColor = LT_DIVIDER
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("listen_together_seek_slider")
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1200,85 +1285,109 @@ private fun ActiveRoomContent(
                         }
                     }
 
-                    if (canControlPlayback) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                    if (showPlaybackControlsSection) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (isHostWaitingForListeners) 0.42f else 1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            IconButton(
-                                onClick = onPreviousTrack,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("listen_together_host_prev_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipPrevious,
-                                    contentDescription = "Previous track",
-                                    tint = LT_TEXT_PRIMARY,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
+                                IconButton(
+                                    onClick = onPreviousTrack,
+                                    enabled = playbackControlsEnabled,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("listen_together_host_prev_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipPrevious,
+                                        contentDescription = "Previous track",
+                                        tint = LT_TEXT_PRIMARY,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
 
-                            Surface(
-                                onClick = onTogglePlayPause,
-                                shape = CircleShape,
-                                color = LT_SKY_ACCENT,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .testTag("listen_together_host_play_pause_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (playerState.streamLoading || playerState.isBuffering) {
-                                        CircularProgressIndicator(
-                                            color = LT_SKY_DARK_TEXT,
-                                            strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                            tint = LT_SKY_DARK_TEXT,
-                                            modifier = Modifier.size(30.dp)
-                                        )
+                                Surface(
+                                    onClick = onTogglePlayPause,
+                                    enabled = playbackControlsEnabled,
+                                    shape = CircleShape,
+                                    color = LT_SKY_ACCENT,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .testTag("listen_together_host_play_pause_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (playerState.streamLoading || playerState.isBuffering) {
+                                            CircularProgressIndicator(
+                                                color = LT_SKY_DARK_TEXT,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                                tint = LT_SKY_DARK_TEXT,
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                        }
                                     }
+                                }
+
+                                IconButton(
+                                    onClick = onNextTrack,
+                                    enabled = playbackControlsEnabled,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("listen_together_host_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipNext,
+                                        contentDescription = "Next track",
+                                        tint = LT_TEXT_PRIMARY,
+                                        modifier = Modifier.size(28.dp)
+                                    )
                                 }
                             }
 
-                            IconButton(
-                                onClick = onNextTrack,
+                            TextButton(
+                                onClick = onBrowseMusic,
+                                enabled = playbackControlsEnabled,
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("listen_together_host_next_button")
+                                    .heightIn(min = 48.dp)
+                                    .testTag("listen_together_host_choose_song_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = "Next track",
-                                    tint = LT_TEXT_PRIMARY,
-                                    modifier = Modifier.size(28.dp)
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = LT_SKY_ACCENT,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Choose another song to play",
+                                    color = LT_SKY_ACCENT,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
 
-                        TextButton(
-                            onClick = onBrowseMusic,
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = LT_SKY_ACCENT,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                        if (isHostWaitingForListeners) {
                             Text(
-                                text = "Choose another song to play",
-                                color = LT_SKY_ACCENT,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
+                                text = "Waiting for a listener to join. Playback controls activate once a listener joins the room.",
+                                color = LT_TEXT_SECONDARY,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("listen_together_host_waiting_message")
                             )
                         }
                     } else {
@@ -1308,6 +1417,7 @@ private fun ActiveRoomContent(
                     ) {
                         Text(
                             text = when {
+                                isHostWaitingForListeners -> "No listeners in this room yet. Playback controls activate once a listener joins the room."
                                 uiState.isHost -> "No song playing yet. Pick any song and it will play on every listener's device."
                                 isGuestSyncPaused -> "Sync is paused. You can browse and play any song freely."
                                 else -> "Waiting for ${room.hostName} to play a song..."
@@ -1315,14 +1425,23 @@ private fun ActiveRoomContent(
                             color = LT_TEXT_SECONDARY,
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.Center,
+                            modifier = if (isHostWaitingForListeners) {
+                                Modifier.testTag("listen_together_host_waiting_message")
+                            } else {
+                                Modifier
+                            }
                         )
-                        if (canControlPlayback) {
+                        if (showPlaybackControlsSection) {
                             Surface(
                                 onClick = onBrowseMusic,
+                                enabled = playbackControlsEnabled,
                                 shape = CircleShape,
                                 color = LT_SKY_ACCENT,
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .alpha(if (isHostWaitingForListeners) 0.42f else 1f)
+                                    .testTag("listen_together_host_browse_button")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -1400,39 +1519,6 @@ private fun ActiveRoomContent(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                }
-            }
-        }
-
-        // Participants / Listeners card
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = LT_CARD_BG,
-            border = BorderStroke(1.dp, LT_CARD_BORDER),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("listen_together_participants_card")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(cardPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Listeners (${participants.size})",
-                    color = LT_TEXT_PRIMARY,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                participants.forEach { member ->
-                    ParticipantRow(
-                        participant = member,
-                        isYou = currentUid != null && member.uid == currentUid,
-                        isHostViewer = uiState.isHost,
-                        onRemove = { onRemoveParticipant(member.uid, member.displayName) }
-                    )
                 }
             }
         }

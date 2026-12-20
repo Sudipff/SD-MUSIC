@@ -206,6 +206,7 @@ fun SettingsScreen(
     var showStorageCacheDialog by remember { mutableStateOf(false) }
     var showClearAllCacheConfirm by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirmDialog by remember { mutableStateOf(false) }
 
     // Visibility per row based on live search filter
     val showAccountRow = matches("account", "sign in", "profile", "sd music", "device", "login")
@@ -1104,10 +1105,47 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         showAccountDialog = false
-                        onSignOut()
-                    }
+                        showSignOutConfirmDialog = true
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Sign Out", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    if (showSignOutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirmDialog = false },
+            modifier = Modifier.testTag("settings_sign_out_confirm_dialog"),
+            title = { Text("Sign Out?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Your local library on this device will be cleared for this account. You can sign back in anytime to restore your cloud library."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirmDialog = false
+                        onSignOut()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_confirm_sign_out_button")
+                ) {
+                    Text("Sign Out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_cancel_sign_out_button")
+                ) {
+                    Text("Cancel")
                 }
             }
         )
