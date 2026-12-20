@@ -3,17 +3,17 @@
 **SD MUSIC** is a standalone native Android music player written in **Kotlin** and **Jetpack Compose**, isolating and porting the full music discovery, streaming, lyrics, metadata, and playback engine into an independent Android project (`com.sdmusic.app`).
 
 ## Features
-- **100% Standalone On-Device Music Engine (`MusicApiClient.kt`)**:
+- **100% Standalone On-Device Music Engine (`MusicApiClient.kt`)**: ![home screen](Screenshot_2026-12-21-00-10-19-574_com.sdmusic.app.jpg)
   - YouTube Music & YouTube search with category filters (`All`, `Songs`, `Videos`, `Albums`, `Artists`, `Playlists`, `Channels`) and live autocomplete suggestions.
   - Curated Home discovery across 9 moods (`All`, `Podcasts`, `Feel good`, `Work out`, `Relax`, `Focus`, `Party`, `Commute`, `Romance`), 13 languages, 40-page pagination, spotlight banner, featured artists, and home shelves (`Speed dial`, `Listen together`, `Covers & remixes`, `From the community`).
   - Pull-to-refresh on Home and Playlists prepends newly fetched unique tracks to the top without losing loaded items.
   - Full-track audio stream extraction (Tier 1 YouTube Innertube multi-client direct audio + Tier 2 JioSaavn full-track fallback).
   - Synced LRC lyrics via LRCLIB with YouTube Music plain lyrics fallback and tap-to-seek lines.
   - Hydrated Track & Artist metadata cards and Song -> Artist -> Album chain discovery.
-- **Background Audio Playback (`Media3 / ExoPlayer`)**:
+- **Background Audio Playback (`Media3 / ExoPlayer`)**: to ![music player](Screenshot_2026-12-21-00-10-08-841_com.sdmusic.app.jpg)
   - `SdMusicPlaybackService` foreground `MediaSessionService` with lock-screen & notification media controls, audio focus handling, headphone disconnect pause, and wake lock.
   - Smart queue management (Play Now, Play Next, Add to Queue, Shuffle, Repeat Off/All/One), neighbor track prefetching, live audio quality switching (`64`–`320 kbps`) preserving playback position, and automatic stream fallback on playback errors.
-- **User Authentication (`SupabaseAuthClient.kt` & `LoginScreen.kt`)**:
+- **User Authentication (`SupabaseAuthClient.kt` & `LoginScreen.kt`)**:![settings](Screenshot_2026-12-21-00-10-03-668_com.sdmusic.app.jpg)
   - Full Email/Password Sign In, Sign Up, Forgot Password reset email, and Sign Out backed by Supabase Auth REST API.
   - Google OAuth browser flow returning directly to `MainActivity` via the `sdmusic://auth/callback` deep link configured in `AndroidManifest.xml`.
   - Automatic session persistence and token refresh via Jetpack DataStore.
