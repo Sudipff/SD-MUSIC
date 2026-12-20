@@ -101,7 +101,7 @@ fun TrackMetadataCard(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isCompact = maxWidth < 340.dp
-            val cardPadding = if (isCompact) 10.dp else 12.dp
+            val cardPadding = if (isCompact) 8.dp else 10.dp
             val artSize = if (isCompact) 56.dp else 64.dp
 
         Column(
@@ -428,7 +428,7 @@ fun ArtistMetadataCard(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isCompact = maxWidth < 340.dp
-            val cardPadding = if (isCompact) 10.dp else 12.dp
+            val cardPadding = if (isCompact) 8.dp else 10.dp
             val avatarSize = if (isCompact) 52.dp else 60.dp
             val releaseWidth = if (isCompact) 94.dp else 104.dp
 

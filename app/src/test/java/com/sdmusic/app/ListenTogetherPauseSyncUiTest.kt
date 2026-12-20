@@ -1,0 +1,292 @@
+package com.sdmusic.app
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.auth.AuthUser
+import com.sdmusic.app.data.firestore.ListenTogetherRole
+import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.player.MusicPlayerUiState
+import com.sdmusic.app.player.PlaybackProgressState
+import com.sdmusic.app.ui.screens.ListenTogetherScreen
+import com.sdmusic.app.ui.theme.SdMusicTheme
+import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h915dp")
+class ListenTogetherPauseSyncUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun sampleRoom(): ListenTogetherRoomDoc = ListenTogetherRoomDoc(
+        id = "AB3K9M2P",
+        roomCode = "AB3K9M2P",
+        hostUid = "host_1",
+        hostName = "HostUser",
+        status = "active",
+        playing = true,
+        positionMs = 45_000L,
+        syncEpochMs = 1_700_000_000_000L,
+        playbackSpeed = 1.0,
+        syncSeq = 5L,
+        lastAction = "play",
+        trackVideoId = "hostVid123",
+        trackTitle = "Host Song",
+        trackArtist = "Host Artist",
+        trackThumbnail = ""
+    )
+
+    @Test
+    fun guestCanTogglePauseSyncAndResumeSyncWithoutLeavingRoom() {
+        var pauseClicks = 0
+        var resumeClicks = 0
+        val room = sampleRoom()
+        var uiState by mutableStateOf(
+            ListenTogetherUiState(
+                displayName = "Listener",
+                roomCode = "AB3K9M2P",
+                role = ListenTogetherRole.GUEST,
+                roomDoc = room,
+                isGuestSyncPaused = false
+            )
+        )
+        val localTrack = QueueTrack(
+            videoId = "localVid999",
+            title = "My Local Song",
+            artist = "Local Artist",
+            thumbnail = ""
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = uiState,
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "guest_1",
+                            email = "listener@example.com",
+                            fullName = "Listener",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(
+                        activeTrack = if (uiState.isGuestSyncPaused) localTrack else room.toTrackOrNull(),
+                        isPlaying = true
+                    ),
+                    progressState = PlaybackProgressState(currentTimeSec = 45.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onPauseGuestSync = {
+                        pauseClicks++
+                        uiState = uiState.copy(isGuestSyncPaused = true)
+                    },
+                    onResumeGuestSync = {
+                        resumeClicks++
+                        uiState = uiState.copy(isGuestSyncPaused = false)
+                    },
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = {},
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Pause Sync", substring = true)
+            .performClick()
+
+        composeRule.waitForIdle()
+        assertEquals(1, pauseClicks)
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Resume Sync", substring = true)
+        composeRule.onNodeWithText("Connected · Sync paused").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("SYNC PAUSED").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Host is playing: Host Song").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .performClick()
+
+        composeRule.waitForIdle()
+        assertEquals(1, resumeClicks)
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Pause Sync", substring = true)
+    }
+
+    @Test
+    fun hostDoesNotSeePauseSyncButton() {
+        val room = sampleRoom()
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "HostUser",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = room
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "host_1",
+                            email = "host@example.com",
+                            fullName = "HostUser",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(activeTrack = room.toTrackOrNull(), isPlaying = true),
+                    progressState = PlaybackProgressState(currentTimeSec = 45.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = {},
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun guestPauseSync_worksWithoutActiveTrackAndUnlocksControlsWhenTrackPresent() {
+        val emptyRoom = sampleRoom().copy(
+            playing = false,
+            trackVideoId = null,
+            trackTitle = null,
+            trackArtist = null
+        )
+        var uiState by mutableStateOf(
+            ListenTogetherUiState(
+                displayName = "Listener",
+                roomCode = "AB3K9M2P",
+                role = ListenTogetherRole.GUEST,
+                roomDoc = emptyRoom,
+                isGuestSyncPaused = false
+            )
+        )
+        var playPauseClicks = 0
+        val localTrack = QueueTrack(
+            videoId = "localVid1",
+            title = "Local Track",
+            artist = "Local Artist",
+            thumbnail = ""
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = uiState,
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "guest_1",
+                            email = "listener@example.com",
+                            fullName = "Listener",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(
+                        activeTrack = if (uiState.isGuestSyncPaused) localTrack else null,
+                        isPlaying = uiState.isGuestSyncPaused
+                    ),
+                    progressState = PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = { playPauseClicks++ },
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onPauseGuestSync = { uiState = uiState.copy(isGuestSyncPaused = true) },
+                    onResumeGuestSync = { uiState = uiState.copy(isGuestSyncPaused = false) },
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = {},
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        // Before host plays anything, guest still sees Pause Sync and no local playback button
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Pause Sync", substring = true)
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
+
+        // Tap Pause Sync -> guest can now control local playback directly
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, playPauseClicks)
+
+        // Tap Resume Sync -> button switches back and playback controls lock again
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Resume Sync", substring = true)
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Pause Sync", substring = true)
+    }
+}

@@ -1245,6 +1245,320 @@ class BackgroundPlaybackBehaviorTest {
         assertTrue(delegate.isRecoveryPending())
     }
 
+    @Test
+    fun resolveNextTrackIndexForPrequeue_respectsRepeatShuffleSleepTimerAndGuest() {
+        val ctrlCompanion = com.sdmusic.app.player.MusicPlayerController
+        assertNull(
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 1,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.OFF,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false
+            )
+        )
+        assertEquals(
+            1,
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.OFF,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false
+            )
+        )
+        assertNull(
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 2,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.OFF,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false
+            )
+        )
+        assertEquals(
+            0,
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 2,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.ALL,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false
+            )
+        )
+        assertNull(
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.ONE,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false
+            )
+        )
+        assertNull(
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.ALL,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = true,
+                isListenTogetherGuest = false
+            )
+        )
+        assertNull(
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.ALL,
+                shuffleEnabled = false,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = true
+            )
+        )
+        assertEquals(
+            2,
+            ctrlCompanion.resolveNextTrackIndexForPrequeue(
+                queueSize = 3,
+                currentTrackIndex = 0,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.OFF,
+                shuffleEnabled = true,
+                sleepTimerEndOfTrack = false,
+                isListenTogetherGuest = false,
+                preferredShuffleNextIndex = 2
+            )
+        )
+    }
+
+    @Test
+    fun handleAutoTransitionToPrequeuedTrack_advancesStateAndClearsPrequeueWithoutStopping() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        val t1 = com.sdmusic.app.data.model.QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Track One",
+            artist = "Artist One",
+            durationSeconds = 180
+        )
+        val t2 = com.sdmusic.app.data.model.QueueTrack(
+            videoId = "9bZkp7q19f0",
+            title = "Track Two",
+            artist = "Artist Two",
+            durationSeconds = 200
+        )
+        val t2Stream = com.sdmusic.app.data.model.MusicStreamResponse(
+            videoId = t2.videoId,
+            title = t2.title,
+            artist = t2.artist,
+            durationSeconds = 200,
+            bestAudioUrl = "https://example.com/track2.m4a",
+            source = com.sdmusic.app.data.model.StreamSourceType.YOUTUBE,
+            isFullTrack = true,
+            streams = listOf(
+                com.sdmusic.app.data.model.MusicAudioStreamOption(
+                    url = "https://example.com/track2.m4a",
+                    mimeType = "audio/mp4",
+                    bitrate = 128_000,
+                    audioQuality = "128kbps",
+                    source = com.sdmusic.app.data.model.StreamSourceType.YOUTUBE,
+                    isFullTrack = true
+                )
+            )
+        )
+
+        val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+        stateFlow.value = stateFlow.value.copy(
+            queue = listOf(t1, t2),
+            currentTrackIndex = 0,
+            activeTrack = t1,
+            isPlaying = true,
+            streamLoading = false
+        )
+
+        controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }.set(controller, t2)
+        controller.javaClass.getDeclaredField("prequeuedNextStreamData").apply { isAccessible = true }.set(controller, t2Stream)
+        controller.javaClass.getDeclaredField("prequeuedNextStreamIdx").apply { isAccessible = true }.setInt(controller, 0)
+        controller.javaClass.getDeclaredField("prequeuedNextIsOffline").apply { isAccessible = true }.setBoolean(controller, false)
+        controller.javaClass.getDeclaredField("prequeuedNextShuffleIdx").apply { isAccessible = true }.set(controller, 1)
+
+        var startedTrackId: String? = null
+        controller.onTrackStarted = { startedTrackId = it.videoId }
+
+        val handled = controller.handleAutoTransitionToPrequeuedTrack(
+            MediaItem.Builder().setMediaId(t2.videoId).setUri("https://example.com/track2.m4a").build()
+        )
+        assertTrue(handled)
+        assertEquals(t2.videoId, controller.state.value.activeTrack?.videoId)
+        assertEquals(1, controller.state.value.currentTrackIndex)
+        assertFalse(controller.state.value.streamLoading)
+        assertEquals(t2.videoId, startedTrackId)
+        assertNull(controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }.get(controller))
+
+        // Unmatched mediaId returns false
+        assertFalse(
+            controller.handleAutoTransitionToPrequeuedTrack(
+                MediaItem.Builder().setMediaId("otherTrack1").setUri("https://example.com/other.m4a").build()
+            )
+        )
+        controller.stopAndDismissPlayer(clearPersistedSession = false)
+    }
+
+    @Test
+    fun ensureNextTrackPrequeuedIfMissing_clearsOnlyStaleOnlinePrequeue() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        val t1 = com.sdmusic.app.data.model.QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Track One",
+            artist = "Artist One",
+            durationSeconds = 180
+        )
+        val t2 = com.sdmusic.app.data.model.QueueTrack(
+            videoId = "9bZkp7q19f0",
+            title = "Track Two",
+            artist = "Artist Two",
+            durationSeconds = 200
+        )
+        val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+        stateFlow.value = stateFlow.value.copy(
+            queue = listOf(t1, t2),
+            currentTrackIndex = 0,
+            activeTrack = t1,
+            isPlaying = true,
+            streamLoading = false
+        )
+
+        val trackField = controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }
+        val offlineField = controller.javaClass.getDeclaredField("prequeuedNextIsOffline").apply { isAccessible = true }
+        val elapsedField = controller.javaClass.getDeclaredField("prequeuedNextResolvedElapsedMs").apply { isAccessible = true }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Fresh online prequeue is kept
+        trackField.set(controller, t2)
+        offlineField.setBoolean(controller, false)
+        elapsedField.setLong(controller, now)
+        controller.ensureNextTrackPrequeuedIfMissing(forceRefreshIfStale = true)
+        assertNotNull(trackField.get(controller))
+
+        // Stale offline prequeue is kept
+        offlineField.setBoolean(controller, true)
+        elapsedField.setLong(controller, (now - com.sdmusic.app.player.MusicPlayerController.PREQUEUED_URL_STALE_MS - 1_000L).coerceAtLeast(1L))
+        controller.ensureNextTrackPrequeuedIfMissing(forceRefreshIfStale = true)
+        assertNotNull(trackField.get(controller))
+
+        // Stale online prequeue is cleared
+        android.os.SystemClock.setCurrentTimeMillis(now + com.sdmusic.app.player.MusicPlayerController.PREQUEUED_URL_STALE_MS + 5_000L)
+        offlineField.setBoolean(controller, false)
+        elapsedField.setLong(controller, 1L)
+        controller.ensureNextTrackPrequeuedIfMissing(forceRefreshIfStale = true)
+        assertNull(trackField.get(controller))
+
+        controller.stopAndDismissPlayer(clearPersistedSession = false)
+    }
+
+    @Test
+    fun onUpdateNotification_coalescesRapidUpdatesWhenNotificationAlreadyActive() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        service.notificationMinUpdateIntervalMs = 200L
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song1.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        // Seed an active playback notification so the rate-limit coalescing window engages.
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        val seed = Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle("Song 1")
+            .setOngoing(true)
+            .build()
+        notificationManager.notify(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID, seed)
+
+        val sessionField = SdMusicPlaybackService::class.java.getDeclaredField("mediaSession").apply { isAccessible = true }
+        val session = sessionField.get(service) as MediaSession
+
+        // First call dispatches immediately; rapid follow-ups within 200ms are coalesced.
+        service.onUpdateNotification(session, true)
+        val coalescedBefore = service.transitionNotificationCoalescedCount
+        service.onUpdateNotification(session, true)
+        service.onUpdateNotification(session, true)
+        service.onUpdateNotification(session, true)
+        assertEquals(coalescedBefore + 3, service.transitionNotificationCoalescedCount)
+
+        // Advancing past the cooldown flushes one final coalesced update.
+        val callsBeforeFlush = service.updateNotificationCalls
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(250L, TimeUnit.MILLISECONDS)
+        assertEquals(callsBeforeFlush + 1, service.updateNotificationCalls)
+    }
+
+    @Test
+    fun onUpdateNotification_skipsEmptyPlayerRebuildWhileTransitioningWithActiveNotification() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        val seed = Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle("Active Song")
+            .setOngoing(true)
+            .build()
+        notificationManager.notify(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID, seed)
+
+        val lastNotifField = SdMusicPlaybackService::class.java.getDeclaredField("lastPostedMediaNotification")
+            .apply { isAccessible = true }
+        lastNotifField.set(service, seed)
+        val lastDispatchField = SdMusicPlaybackService::class.java.getDeclaredField("lastNotificationDispatchElapsedMs")
+            .apply { isAccessible = true }
+        lastDispatchField.setLong(service, 0L)
+
+        val sessionField = SdMusicPlaybackService::class.java.getDeclaredField("mediaSession").apply { isAccessible = true }
+        val session = sessionField.get(service) as MediaSession
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.clearMediaItems()
+        assertEquals(0, player.mediaItemCount)
+
+        service.onUpdateNotification(session, true)
+        // Guard returns early without resetting lastNotificationDispatchElapsedMs or removing notification.
+        assertEquals(0L, lastDispatchField.getLong(service))
+        assertNotNull(
+            Shadows.shadowOf(notificationManager).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID)
+        )
+    }
+
+    @Test
+    fun forwardingPlayer_masksRapidTransitionAsReadyAndPlayingUnlessUserPaused() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true, userPaused = false)
+        createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player)!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        assertEquals(Player.STATE_READY, player.playbackState)
+        assertTrue(player.isPlaying)
+        assertTrue(rawPlayer.playbackState == Player.STATE_BUFFERING || rawPlayer.playbackState == Player.STATE_READY)
+
+        // When user explicitly pauses, transition masking must immediately turn off.
+        delegate.userPaused = true
+        assertFalse(player.isPlaying)
+        if (rawPlayer.playbackState == Player.STATE_BUFFERING) {
+            assertEquals(Player.STATE_BUFFERING, player.playbackState)
+        }
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller

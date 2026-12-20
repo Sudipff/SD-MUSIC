@@ -416,6 +416,7 @@ class ListenTogetherSessionManager(
         } else {
             playerController.onHostPlaybackEvent = null
             playerController.isListenTogetherGuest = true
+            playerController.clearPrequeuedNextTrack()
             attachGuestReadySyncCallback()
             startGuestDriftMonitorLoop()
         }
@@ -434,6 +435,7 @@ class ListenTogetherSessionManager(
                 role = resolvedRole,
                 roomDoc = room,
                 isBusy = false,
+                isGuestSyncPaused = false,
                 errorMessage = null,
                 statusNote = statusNote
             )
@@ -463,14 +465,73 @@ class ListenTogetherSessionManager(
 
     fun resyncGuest() {
         val st = _state.value
-        val doc = st.roomDoc ?: return
         if (!st.isGuest) return
+        if (st.isGuestSyncPaused) {
+            resumeGuestSync()
+            return
+        }
+        val doc = st.roomDoc ?: return
         lastAppliedGuestSyncSeq = -1L
         applyGuestPlaybackSync(doc, fromReadyTransition = true)
         onNotice?.invoke("Resynced with ${doc.hostName}")
     }
 
-    fun isGuestLocked(): Boolean = _state.value.isGuest
+    fun pauseGuestSync() {
+        val st = _state.value
+        if (!st.isGuest || st.isGuestSyncPaused) return
+        guestDriftMonitorJob?.cancel()
+        guestDriftMonitorJob = null
+        playerController.onHostPlaybackEvent = null
+        playerController.isListenTogetherGuest = false
+        playerController.onGuestTrackReadyForSync = null
+        playerController.resetGuestReadySyncTracking()
+        _pendingGuestControl.value = null
+        _state.update {
+            it.copy(
+                isGuestSyncPaused = true,
+                statusNote = "Sync paused. You can use the app freely without leaving the room."
+            )
+        }
+        onNotice?.invoke("Sync paused")
+    }
+
+    fun resumeGuestSync() {
+        val st = _state.value
+        if (!st.isGuest || !st.isGuestSyncPaused) return
+        val doc = st.roomDoc
+        val playerUi = playerController.state.value
+        playerController.onHostPlaybackEvent = null
+        playerController.isListenTogetherGuest = true
+        playerController.clearPrequeuedNextTrack()
+        if (doc != null && (
+                playerUi.streamLoading ||
+                    playerUi.isBuffering ||
+                    playerUi.activeTrack?.videoId != doc.trackVideoId
+                )
+        ) {
+            playerController.resetGuestReadySyncTracking()
+        }
+        attachGuestReadySyncCallback()
+        lastAppliedGuestSyncSeq = -1L
+        lastAppliedGuestTrackId = null
+        lastAppliedGuestPlaying = null
+        _pendingGuestControl.value = null
+        _state.update {
+            it.copy(
+                isGuestSyncPaused = false,
+                statusNote = doc?.let { d -> "Synced with ${d.hostName}." } ?: "Resumed sync."
+            )
+        }
+        startGuestDriftMonitorLoop()
+        if (doc != null) {
+            applyGuestPlaybackSync(doc, fromReadyTransition = true)
+            onNotice?.invoke("Resumed sync with ${doc.hostName}")
+        } else {
+            onNotice?.invoke("Resumed sync")
+        }
+    }
+
+    fun isGuestLocked(): Boolean = _state.value.isGuest && !_state.value.isGuestSyncPaused
 
     fun requestGuestControlledAction(actionLabel: String, action: () -> Unit): Boolean {
         if (!isGuestLocked()) {
@@ -550,7 +611,7 @@ class ListenTogetherSessionManager(
         playerController.onGuestTrackReadyForSync = { readyVideoId ->
             val st = _state.value
             val doc = st.roomDoc
-            if (st.isGuest && doc != null && doc.trackVideoId == readyVideoId) {
+            if (st.isGuest && !st.isGuestSyncPaused && doc != null && doc.trackVideoId == readyVideoId) {
                 applyGuestPlaybackSync(doc, fromReadyTransition = true)
             }
         }
@@ -631,7 +692,7 @@ class ListenTogetherSessionManager(
             while (true) {
                 delay(350L)
                 val st = _state.value
-                if (!st.isGuest) break
+                if (!st.isGuest || st.isGuestSyncPaused) break
                 val room = st.roomDoc ?: continue
                 val snapshot = room.toPlaybackSnapshot()
                 val remoteTrack = snapshot.track ?: continue
@@ -715,31 +776,42 @@ class ListenTogetherSessionManager(
                         if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
                     }
                     if (role == ListenTogetherRole.GUEST) {
-                        applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
+                        updateGuestClockOffsetIfNeeded(updatedRoom.toPlaybackSnapshot(), System.currentTimeMillis())
+                        if (!_state.value.isGuestSyncPaused) {
+                            applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
+                        }
                     }
                 }
         }
+    }
+
+    private fun updateGuestClockOffsetIfNeeded(
+        snapshot: ListenTogetherPlaybackSnapshot,
+        arrivalNowMs: Long
+    ) {
+        if (lastObservedGuestSnapshotSeq >= 0L && snapshot.syncSeq > lastObservedGuestSnapshotSeq) {
+            val (nextMin, nextOffset) = ListenTogetherPlaybackSnapshot
+                .updateObservedClockOffsetMs(
+                    previousMinSampleMs = guestMinClockSampleMs,
+                    syncEpochMs = snapshot.syncEpochMs,
+                    localArrivalMs = arrivalNowMs
+                )
+            guestMinClockSampleMs = nextMin
+            guestClockOffsetMs = nextOffset
+        }
+        lastObservedGuestSnapshotSeq = max(lastObservedGuestSnapshotSeq, snapshot.syncSeq)
     }
 
     private fun applyGuestPlaybackSync(
         room: ListenTogetherRoomDoc,
         fromReadyTransition: Boolean = false
     ) {
+        if (_state.value.isGuestSyncPaused) return
         val snapshot = room.toPlaybackSnapshot()
         val remoteTrack = snapshot.track ?: return
         val arrivalNowMs = System.currentTimeMillis()
         if (!fromReadyTransition) {
-            if (lastObservedGuestSnapshotSeq >= 0L && snapshot.syncSeq > lastObservedGuestSnapshotSeq) {
-                val (nextMin, nextOffset) = ListenTogetherPlaybackSnapshot
-                    .updateObservedClockOffsetMs(
-                        previousMinSampleMs = guestMinClockSampleMs,
-                        syncEpochMs = snapshot.syncEpochMs,
-                        localArrivalMs = arrivalNowMs
-                    )
-                guestMinClockSampleMs = nextMin
-                guestClockOffsetMs = nextOffset
-            }
-            lastObservedGuestSnapshotSeq = max(lastObservedGuestSnapshotSeq, snapshot.syncSeq)
+            updateGuestClockOffsetIfNeeded(snapshot, arrivalNowMs)
         }
 
         val targetPosMs = snapshot.estimateLivePositionMsWithClockOffset(
@@ -827,6 +899,7 @@ class ListenTogetherSessionManager(
         }
         playerController.onHostPlaybackEvent = null
         playerController.onGuestTrackReadyForSync = null
+        playerController.resetGuestReadySyncTracking()
         playerController.isListenTogetherGuest = false
         _pendingGuestControl.value = null
         lastAppliedGuestSyncSeq = -1L
@@ -845,6 +918,7 @@ class ListenTogetherSessionManager(
                 isBusy = false,
                 isConnectingAuth = false,
                 isQrScannerOpen = false,
+                isGuestSyncPaused = false,
                 errorMessage = errorMessage,
                 statusNote = statusNote
             )

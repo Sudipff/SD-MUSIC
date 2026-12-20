@@ -170,12 +170,6 @@ fun HomeDiscoverScreen(
     }
     val spotlightContextLabel = if (activeTrackMetadata != null) "NOW PLAYING" else "SPOTLIGHT TRACK"
 
-    val selectedLangLabels = remember(prefs.selectedLanguages) {
-        prefs.selectedLanguages.map { id ->
-            MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
-        }
-    }
-
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -190,7 +184,8 @@ fun HomeDiscoverScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
-        val hPad = responsive.screenPadding
+        val hPad = responsive.horizontalMargin
+        val cardPad = if (responsive.isNarrow) 10.dp else 12.dp
         val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 14.dp else 18.dp
         val feedBottomPad = navBottomPad + if (hasActiveTrack) {
             if (responsive.isLandscapeCompactPhone) 94.dp else 166.dp
@@ -297,92 +292,14 @@ fun HomeDiscoverScreen(
                     }
                 }
 
-                // 1. Song mixes (vertical track list with Prioritized subtitle, refresh icon & Play all pill)
+                // 1. Song mixes vertical track list (limited to 6 songs; header, refresh & Play all removed)
                 if (filteredSongMixes.isNotEmpty()) {
-                    item(key = "home_song_mixes_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Song mixes",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                val mixSubtitle = when {
-                                    uiState.selectedMood == "all" && !uiState.tasteSummary.isNullOrBlank() -> uiState.tasteSummary
-                                    selectedLangLabels.isNotEmpty() -> "Prioritized: ${selectedLangLabels.joinToString(", ")}"
-                                    else -> null
-                                }
-                                if (mixSubtitle != null) {
-                                    Text(
-                                        text = mixSubtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            IconButton(
-                                onClick = onRefreshPrepend,
-                                enabled = !uiState.isPullRefreshing,
-                                modifier = Modifier.testTag("home_song_mixes_refresh")
-                            ) {
-                                if (uiState.isPullRefreshing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh song mixes",
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = onPlayAllMixes,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .height(40.dp)
-                                    .testTag("home_song_mixes_play_all")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Play all",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
                     item(key = "home_song_mixes_list") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            filteredSongMixes.take(12).forEach { item ->
+                            filteredSongMixes.take(6).forEach { item ->
                                 HomeSongMixRow(
                                     item = item,
                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
@@ -395,50 +312,7 @@ fun HomeDiscoverScreen(
                     }
                 }
 
-                // 2. SPOTLIGHT TRACK / NOW PLAYING Metadata Card (under Song mixes)
-                val showTrackMetadataCard = effectiveMetadata != null &&
-                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
-                if (showTrackMetadataCard || effectiveMetadataLoading) {
-                    item(key = "home_spotlight_track_card") {
-                        Box(modifier = Modifier.padding(horizontal = hPad)) {
-                            TrackMetadataCard(
-                                metadata = effectiveMetadata,
-                                loading = effectiveMetadataLoading,
-                                contextLabel = spotlightContextLabel,
-                                activeVideoId = activeVideoId,
-                                isPlaying = isPlaying,
-                                streamQualityLabel = null,
-                                onPlayTrack = onItemClick,
-                                onQueueTrack = onAddToQueue,
-                                onOpenArtist = onOpenArtist,
-                                onOpenAlbum = onOpenAlbum,
-                                glassStyle = false,
-                                excludedVideoIds = excludedIds
-                            )
-                        }
-                    }
-                } else if (uiState.spotlightMetadataError != null) {
-                    item(key = "home_spotlight_metadata_retry") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Spotlight track info unavailable",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            TextButton(onClick = onRetrySpotlightMetadata) {
-                                Text("Retry")
-                            }
-                        }
-                    }
-                }
-
-                // 3. Artists to explore (circular avatar rail with name & subscriber/Artist subtitle)
+                // 2. Artists to explore (circular avatar rail with name & subscriber/Artist subtitle)
                 if (uiState.featuredArtists.isNotEmpty()) {
                     item(key = "home_artists_to_explore") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -727,6 +601,7 @@ fun HomeDiscoverScreen(
                             )
                             FeaturedSpotlightCard(
                                 spotlight = spotlight,
+                                cardPadding = cardPad,
                                 onPlaySpotlight = {
                                     onItemClick(
                                         spotlight.track,
@@ -762,6 +637,49 @@ fun HomeDiscoverScreen(
                                 glassStyle = false,
                                 excludedVideoIds = excludedIds
                             )
+                        }
+                    }
+                }
+
+                // 8. SPOTLIGHT TRACK / NOW PLAYING Metadata Card (bottom of Home screen)
+                val showTrackMetadataCard = effectiveMetadata != null &&
+                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
+                if (showTrackMetadataCard || effectiveMetadataLoading) {
+                    item(key = "home_spotlight_track_card") {
+                        Box(modifier = Modifier.padding(horizontal = hPad)) {
+                            TrackMetadataCard(
+                                metadata = effectiveMetadata,
+                                loading = effectiveMetadataLoading,
+                                contextLabel = spotlightContextLabel,
+                                activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
+                                streamQualityLabel = null,
+                                onPlayTrack = onItemClick,
+                                onQueueTrack = onAddToQueue,
+                                onOpenArtist = onOpenArtist,
+                                onOpenAlbum = onOpenAlbum,
+                                glassStyle = false,
+                                excludedVideoIds = excludedIds
+                            )
+                        }
+                    }
+                } else if (uiState.spotlightMetadataError != null) {
+                    item(key = "home_spotlight_metadata_retry") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Spotlight track info unavailable",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(onClick = onRetrySpotlightMetadata) {
+                                Text("Retry")
+                            }
                         }
                     }
                 }
@@ -1236,6 +1154,7 @@ private fun SquareHomeCard(
 @Composable
 private fun FeaturedSpotlightCard(
     spotlight: MusicDiscoverSpotlight,
+    cardPadding: Dp = 12.dp,
     onPlaySpotlight: () -> Unit,
     onPlayNext: () -> Unit
 ) {
@@ -1274,7 +1193,7 @@ private fun FeaturedSpotlightCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(cardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(

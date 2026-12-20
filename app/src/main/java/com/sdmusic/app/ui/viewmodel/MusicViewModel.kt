@@ -87,6 +87,7 @@ data class ListenTogetherUiState(
     val isConnectingAuth: Boolean = false,
     val isBusy: Boolean = false,
     val isQrScannerOpen: Boolean = false,
+    val isGuestSyncPaused: Boolean = false,
     val errorMessage: String? = null,
     val statusNote: String? = null
 ) {
@@ -847,6 +848,14 @@ class MusicViewModel(
 
     fun resyncListenTogetherGuest() {
         listenTogetherSessionManager.resyncGuest()
+    }
+
+    fun pauseListenTogetherGuestSync() {
+        listenTogetherSessionManager.pauseGuestSync()
+    }
+
+    fun resumeListenTogetherGuestSync() {
+        listenTogetherSessionManager.resumeGuestSync()
     }
 
     fun runPlaybackControlOrWarn(actionLabel: String, action: () -> Unit): Boolean {

@@ -295,9 +295,10 @@ fun SettingsScreen(
         } else {
             94.dp
         }
-        val outerHPad = responsive.screenPadding
+        val outerHPad = responsive.horizontalMargin
+        val maxContentW = responsive.contentMaxWidth.coerceAtMost(840.dp)
         val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
-        val rowHPad = if (responsive.isNarrow) 12.dp else 14.dp
+        val rowHPad = if (responsive.isNarrow) 10.dp else 12.dp
 
         Box(
             modifier = Modifier
@@ -323,7 +324,7 @@ fun SettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .widthIn(max = 720.dp)
+                    .widthIn(max = maxContentW)
                     .fillMaxSize()
                     .testTag("settings_lazy_list"),
                 contentPadding = PaddingValues(
@@ -758,9 +759,9 @@ fun SettingsScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = if (responsive.isNarrow) 16.dp else 20.dp, vertical = 22.dp),
+                                        .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp, vertical = 18.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1038,7 +1039,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .widthIn(max = 720.dp)
+                    .widthIn(max = maxContentW)
                     .fillMaxWidth()
                     .padding(horizontal = outerHPad, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1656,7 +1657,7 @@ private fun SettingsLiquidGlassRow(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clickable { expanded = !expanded }
-                .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp)
+                .padding(start = 12.dp, end = 6.dp, top = 11.dp, bottom = 11.dp)
                 .testTag("settings_liquid_glass_row"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1973,7 +1974,7 @@ private fun SettingsActionRow(
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     testTag: String,
-    horizontalPadding: Dp = 14.dp
+    horizontalPadding: Dp = 12.dp
 ) {
     Row(
         modifier = Modifier
@@ -2010,7 +2011,7 @@ private fun SettingsActionRow(
 @Composable
 private fun SettingsBatteryOptimizationRow(
     colors: DarkGlassSettingsColors,
-    horizontalPadding: Dp = 14.dp
+    horizontalPadding: Dp = 12.dp
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2074,7 +2075,7 @@ private fun SettingsSongsAutoSaveSection(
     colors: DarkGlassSettingsColors,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectMode: (AutoSaveSongsMode) -> Unit,
-    horizontalPadding: Dp = 14.dp
+    horizontalPadding: Dp = 12.dp
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         SettingsToggleRow(
@@ -2175,7 +2176,7 @@ private fun SettingsToggleRow(
     colors: DarkGlassSettingsColors,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
-    horizontalPadding: Dp = 14.dp
+    horizontalPadding: Dp = 12.dp
 ) {
     Row(
         modifier = Modifier

@@ -68,6 +68,7 @@ import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ListenTogetherQrImage
 import com.sdmusic.app.ui.components.QrCodeScannerDialog
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import kotlin.math.max
 
@@ -113,6 +114,8 @@ fun ListenTogetherScreen(
     onPreviousTrack: () -> Unit,
     onSeekToSeconds: (Double) -> Unit,
     onResyncGuest: () -> Unit,
+    onPauseGuestSync: () -> Unit = {},
+    onResumeGuestSync: () -> Unit = {},
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
     onCopyCodeNotice: (String) -> Unit
@@ -139,17 +142,23 @@ fun ListenTogetherScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .imePadding()
         ) {
+            val responsive = remember(maxWidth, maxHeight) {
+                calculateResponsiveSpec(maxWidth, maxHeight)
+            }
+            val outerHPad = responsive.horizontalMargin
+            val cardPad = if (responsive.isNarrow) 12.dp else 14.dp
+            val maxContentW = responsive.contentMaxWidth.coerceAtMost(780.dp)
             val minContentHeight = maxHeight
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
-                    .padding(horizontal = 24.dp),
+                    .padding(horizontal = outerHPad),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = maxContentW)
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = minContentHeight),
                     verticalArrangement = Arrangement.SpaceBetween
@@ -157,45 +166,43 @@ fun ListenTogetherScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(10.dp))
 
-                        // Circular back button matching screenshot
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(LT_BACK_BTN_BG)
-                                .border(1.dp, LT_BACK_BTN_BORDER, CircleShape)
-                                .clickable(onClick = onBack)
-                                .testTag("listen_together_back_button"),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = stringResource(R.string.cd_back),
-                                tint = LT_TEXT_PRIMARY,
-                                modifier = Modifier.size(28.dp)
+                            // Circular back button matching screenshot
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(LT_BACK_BTN_BG)
+                                    .border(1.dp, LT_BACK_BTN_BORDER, CircleShape)
+                                    .clickable(onClick = onBack)
+                                    .testTag("listen_together_back_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = LT_TEXT_PRIMARY,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.listen_together_title),
+                                color = LT_TEXT_PRIMARY,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
-                        Spacer(Modifier.height(22.dp))
-
-                        Text(
-                            text = stringResource(R.string.listen_together_title),
-                            color = LT_TEXT_PRIMARY,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.6).sp
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-
-                        Text(
-                            text = stringResource(R.string.listen_together_subtitle),
-                            color = LT_TEXT_SECONDARY,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp
-                        )
-
-                        Spacer(Modifier.height(22.dp))
+                        Spacer(Modifier.height(18.dp))
 
                         ConnectionStatusRow(
                             uiState = uiState,
@@ -255,11 +262,14 @@ fun ListenTogetherScreen(
                                     currentUid = authState.user?.id,
                                     playerState = playerState,
                                     progressState = progressState,
+                                    cardPadding = cardPad,
                                     onTogglePlayPause = onTogglePlayPause,
                                     onNextTrack = onNextTrack,
                                     onPreviousTrack = onPreviousTrack,
                                     onSeekToSeconds = onSeekToSeconds,
                                     onResyncGuest = onResyncGuest,
+                                    onPauseGuestSync = onPauseGuestSync,
+                                    onResumeGuestSync = onResumeGuestSync,
                                     onOpenNowPlaying = onOpenNowPlaying,
                                     onBrowseMusic = onBrowseMusic,
                                     onLeaveRoom = onLeaveRoom,
@@ -278,6 +288,7 @@ fun ListenTogetherScreen(
                             } else {
                                 LobbyFormContent(
                                     uiState = uiState,
+                                    isNarrow = responsive.isNarrow,
                                     onDisplayNameChange = onDisplayNameChange,
                                     onJoinCodeChange = onJoinCodeChange,
                                     onCreateRoom = onCreateRoom,
@@ -335,6 +346,7 @@ private fun ConnectionStatusRow(
     val statusTitle = when {
         uiState.isConnectingAuth -> "Connecting..."
         uiState.isHost -> "Connected · Host"
+        uiState.isGuest && uiState.isGuestSyncPaused -> "Connected · Sync paused"
         uiState.isGuest -> "Connected · Listener"
         isSignedIn -> stringResource(R.string.listen_together_connected)
         else -> stringResource(R.string.listen_together_not_connected)
@@ -426,6 +438,7 @@ private fun ConnectionStatusRow(
 @Composable
 private fun LobbyFormContent(
     uiState: ListenTogetherUiState,
+    isNarrow: Boolean,
     onDisplayNameChange: (String) -> Unit,
     onJoinCodeChange: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -576,6 +589,7 @@ private fun LobbyFormContent(
         // 8-box Room Code OTP Input
         RoomCodeOtpInput(
             code = uiState.joinCodeInput,
+            isNarrow = isNarrow,
             onCodeChange = onJoinCodeChange,
             onSubmit = {
                 focusManager.clearFocus()
@@ -651,6 +665,7 @@ private fun LobbyFormContent(
 @Composable
 private fun RoomCodeOtpInput(
     code: String,
+    isNarrow: Boolean,
     onCodeChange: (String) -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -688,7 +703,7 @@ private fun RoomCodeOtpInput(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             for (index in 0 until ListenTogetherRoomDoc.ROOM_CODE_LENGTH) {
@@ -734,11 +749,14 @@ private fun ActiveRoomContent(
     currentUid: String?,
     playerState: MusicPlayerUiState,
     progressState: PlaybackProgressState,
+    cardPadding: androidx.compose.ui.unit.Dp,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
     onPreviousTrack: () -> Unit,
     onSeekToSeconds: (Double) -> Unit,
     onResyncGuest: () -> Unit,
+    onPauseGuestSync: () -> Unit = {},
+    onResumeGuestSync: () -> Unit = {},
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
     onLeaveRoom: () -> Unit,
@@ -752,7 +770,10 @@ private fun ActiveRoomContent(
     }
     val sharePayload = remember(roomCode) { ListenTogetherRoomDoc.buildSharePayload(roomCode) }
     val participants = uiState.participants
-    val syncedTrack = playerState.activeTrack ?: room.toTrackOrNull()
+    val hostTrack = room.toTrackOrNull()
+    val syncedTrack = playerState.activeTrack ?: hostTrack
+    val isGuestSyncPaused = uiState.isGuest && uiState.isGuestSyncPaused
+    val canControlPlayback = uiState.isHost || isGuestSyncPaused
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -770,9 +791,9 @@ private fun ActiveRoomContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(cardPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -790,7 +811,11 @@ private fun ActiveRoomContent(
                         color = LT_SKY_ACCENT.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = if (uiState.isHost) "You are Host" else "Synced with ${room.hostName}",
+                            text = when {
+                                uiState.isHost -> "You are Host"
+                                isGuestSyncPaused -> "Sync paused"
+                                else -> "Synced with ${room.hostName}"
+                            },
                             color = LT_SKY_ACCENT,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -898,7 +923,7 @@ private fun ActiveRoomContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -907,13 +932,21 @@ private fun ActiveRoomContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (room.playing || playerState.isPlaying) "NOW SYNCING" else "PAUSED",
-                        color = if (room.playing || playerState.isPlaying) LT_DOT_GREEN else LT_TEXT_MUTED,
+                        text = when {
+                            isGuestSyncPaused -> "SYNC PAUSED"
+                            room.playing || playerState.isPlaying -> "NOW SYNCING"
+                            else -> "PAUSED"
+                        },
+                        color = when {
+                            isGuestSyncPaused -> LT_SKY_ACCENT
+                            room.playing || playerState.isPlaying -> LT_DOT_GREEN
+                            else -> LT_TEXT_MUTED
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp
                     )
-                    if (uiState.isGuest) {
+                    if (uiState.isGuest && !isGuestSyncPaused) {
                         Surface(
                             onClick = onResyncGuest,
                             shape = CircleShape,
@@ -994,11 +1027,11 @@ private fun ActiveRoomContent(
                             Slider(
                                 value = curSec.toFloat(),
                                 onValueChange = { nextSec ->
-                                    if (uiState.isHost) {
+                                    if (canControlPlayback) {
                                         onSeekToSeconds(nextSec.toDouble())
                                     }
                                 },
-                                enabled = uiState.isHost,
+                                enabled = canControlPlayback,
                                 valueRange = 0f..totalSec.toFloat().coerceAtLeast(1f),
                                 colors = SliderDefaults.colors(
                                     thumbColor = LT_SKY_ACCENT,
@@ -1028,7 +1061,7 @@ private fun ActiveRoomContent(
                         }
                     }
 
-                    if (uiState.isHost) {
+                    if (canControlPlayback) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1131,17 +1164,17 @@ private fun ActiveRoomContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = if (uiState.isHost) {
-                                "No song playing yet. Pick any song and it will play on every listener's device."
-                            } else {
-                                "Waiting for ${room.hostName} to play a song..."
+                            text = when {
+                                uiState.isHost -> "No song playing yet. Pick any song and it will play on every listener's device."
+                                isGuestSyncPaused -> "Sync is paused. You can browse and play any song freely."
+                                else -> "Waiting for ${room.hostName} to play a song..."
                             },
                             color = LT_TEXT_SECONDARY,
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
                             textAlign = TextAlign.Center
                         )
-                        if (uiState.isHost) {
+                        if (canControlPlayback) {
                             Surface(
                                 onClick = onBrowseMusic,
                                 shape = CircleShape,
@@ -1170,6 +1203,61 @@ private fun ActiveRoomContent(
                         }
                     }
                 }
+                if (uiState.isGuest) {
+                    if (isGuestSyncPaused && hostTrack != null && hostTrack.videoId != playerState.activeTrack?.videoId) {
+                        Text(
+                            text = "Host is playing: ${hostTrack.title}",
+                            color = LT_TEXT_MUTED,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Surface(
+                        onClick = if (isGuestSyncPaused) onResumeGuestSync else onPauseGuestSync,
+                        shape = CircleShape,
+                        color = if (isGuestSyncPaused) LT_SKY_ACCENT else LT_PILL_BG,
+                        border = if (isGuestSyncPaused) null else BorderStroke(1.dp, LT_FIELD_BORDER),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("listen_together_pause_resume_sync_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isGuestSyncPaused) Icons.Rounded.Sync else Icons.Rounded.Pause,
+                                contentDescription = if (isGuestSyncPaused) "Resume Sync" else "Pause Sync",
+                                tint = if (isGuestSyncPaused) LT_SKY_DARK_TEXT else LT_SKY_ACCENT,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isGuestSyncPaused) "Resume Sync" else "Pause Sync",
+                                color = if (isGuestSyncPaused) LT_SKY_DARK_TEXT else LT_TEXT_PRIMARY,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (isGuestSyncPaused) {
+                        Text(
+                            text = "Sync paused — you can use the app freely without leaving the room.",
+                            color = LT_TEXT_MUTED,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
 
@@ -1185,7 +1273,7 @@ private fun ActiveRoomContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
