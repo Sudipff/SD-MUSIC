@@ -1901,16 +1901,12 @@ private fun AppleProgressDeck(
                         isCached -> Icons.Rounded.CheckCircle
                         else -> Icons.Rounded.Headphones
                     },
-                    contentDescription = null,
+                    contentDescription = if (isCached && !isOffline) "Cached" else null,
                     tint = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.72f),
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = when {
-                        isOffline -> "Offline · $bitrateText"
-                        isCached -> "Cached · $bitrateText"
-                        else -> bitrateText
-                    },
+                    text = if (isOffline) "Offline · $bitrateText" else bitrateText,
                     style = tabularLabelStyle,
                     fontWeight = FontWeight.Medium,
                     color = Color.White.copy(alpha = if (isCached && !isOffline) 0.90f else 0.76f),

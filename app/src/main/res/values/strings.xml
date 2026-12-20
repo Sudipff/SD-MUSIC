@@ -25,16 +25,17 @@
     <string name="listen_together_or_join">or join with a code</string>
     <string name="listen_together_scan_qr">Scan QR code</string>
     <string name="listen_together_join_room">Join room</string>
-    <string name="listen_together_leave_warning">Leaving the app or switching away for too long will disconnect you from the room.</string>
+    <string name="listen_together_leave_warning">You stay connected in the background until you tap Leave or End room.</string>
     <string name="listen_together_server_subtitle">SD Music Cloud · Firebase</string>
     <string name="listen_together_leave_room">Leave room</string>
     <string name="listen_together_end_room">End room</string>
+    <string name="listen_together_guest_lock_title">Only the host can control playback</string>
+    <string name="listen_together_guest_lock_body">You are listening in a Listen Together room. If you %1$s now, you will leave the room and regain full control.</string>
+    <string name="listen_together_guest_lock_cancel">Stay in room</string>
+    <string name="listen_together_guest_lock_confirm">Leave &amp; Continue</string>
     <string name="cd_back">Back</string>
     <string name="cd_close_mini_player">Close player</string>
     <string name="cd_expand_liquid_glass">Expand Liquid Glass options</string>
     <string name="cd_collapse_liquid_glass">Collapse Liquid Glass options</string>
     <string name="library_cloud_usage_label">Cloud storage used</string>
-    <string name="cd_listen_together_connect_popup">Connected listeners</string>
-    <string name="listen_together_connected_listeners_title">Connected Listeners</string>
-    <string name="common_close">Close</string>
 </resources>

@@ -138,9 +138,13 @@ class MusicPlayerController(
     var onTrackFailed: ((QueueTrack, PlaybackError, String?) -> Unit)? = null
     var onHostPlaybackEvent: ((HostPlaybackSyncEvent) -> Unit)? = null
     var onGuestTrackReadyForSync: ((String) -> Unit)? = null
+    var onGuestBlockedAction: ((String, () -> Unit) -> Unit)? = null
+    var hasActiveListenTogetherRoomProvider: (() -> Boolean)? = null
     var onTaskRemovedListener: (() -> Unit)? = null
     @Volatile
     var isListenTogetherGuest: Boolean = false
+    @Volatile
+    private var isApplyingRemoteGuestAction: Boolean = false
     @Volatile
     private var suppressingHostSyncEmission: Boolean = false
     @Volatile
@@ -167,8 +171,6 @@ class MusicPlayerController(
         callbackOwnerToken = null
         onTrackStarted = null
         onTrackFailed = null
-        onHostPlaybackEvent = null
-        onGuestTrackReadyForSync = null
         onTaskRemovedListener = null
         isLyricsDeleted = null
         isTrackHidden = null
@@ -1173,6 +1175,13 @@ class MusicPlayerController(
     }
 
     override fun onExternalPlayFromSession() {
+        if (isListenTogetherGuestLocked()) {
+            val callback = onGuestBlockedAction ?: return
+            scope.launch {
+                callback("play music") { togglePlayPause() }
+            }
+            return
+        }
         userPausedPlayback = false
         pausedForNetworkDrop = false
         expectingAutoPlay = true
@@ -1185,6 +1194,12 @@ class MusicPlayerController(
     }
 
     override fun isInternalPauseInProgress(): Boolean = isInternalPlayerPauseInProgress
+
+    override fun hasActiveListenTogetherRoom(): Boolean =
+        hasActiveListenTogetherRoomProvider?.invoke() == true
+
+    override fun isListenTogetherGuestLocked(): Boolean =
+        isListenTogetherGuest && !isApplyingRemoteGuestAction
 
     private fun pausePlayerInternally(player: Player?, clearPlayWhenReady: Boolean = true) {
         if (player == null) return
@@ -1200,6 +1215,13 @@ class MusicPlayerController(
     }
 
     override fun onExternalPauseFromSession() {
+        if (isListenTogetherGuestLocked()) {
+            val callback = onGuestBlockedAction ?: return
+            scope.launch {
+                callback("pause playback") { togglePlayPause() }
+            }
+            return
+        }
         userPausedPlayback = true
         expectingAutoPlay = false
         autoPlayRecoveryJob?.cancel()
@@ -1213,6 +1235,14 @@ class MusicPlayerController(
 
     override fun onExternalSeekRequested(positionMs: Long) {
         if (suppressNextExternalSeekCallback) return
+        if (isListenTogetherGuestLocked()) {
+            val targetSec = positionMs.coerceAtLeast(0L) / 1000.0
+            val callback = onGuestBlockedAction ?: return
+            scope.launch {
+                callback("seek the song") { seekTo(targetSec) }
+            }
+            return
+        }
         val st = _state.value
         val activeTrack = st.activeTrack ?: return
         val player = currentPlayer() ?: return
@@ -1598,6 +1628,7 @@ class MusicPlayerController(
         val st = _state.value
         if (st.activeTrack == null) return
         suppressingHostSyncEmission = true
+        isApplyingRemoteGuestAction = true
         try {
             if (st.streamLoading) {
                 userPausedPlayback = !shouldPlay
@@ -1627,6 +1658,7 @@ class MusicPlayerController(
                 }
             }
         } finally {
+            isApplyingRemoteGuestAction = false
             suppressingHostSyncEmission = false
         }
     }
@@ -1634,9 +1666,11 @@ class MusicPlayerController(
     fun seekFromRemoteSync(positionMs: Long) {
         val safeSec = positionMs.coerceAtLeast(0L) / 1000.0
         suppressingHostSyncEmission = true
+        isApplyingRemoteGuestAction = true
         try {
             seekTo(safeSec)
         } finally {
+            isApplyingRemoteGuestAction = false
             suppressingHostSyncEmission = false
         }
     }
@@ -1645,9 +1679,11 @@ class MusicPlayerController(
         val safeSpeed = speed.coerceIn(0.5f, 2.0f)
         if (abs(_state.value.playbackSpeed - safeSpeed) < 0.01f) return
         suppressingHostSyncEmission = true
+        isApplyingRemoteGuestAction = true
         try {
             setPlaybackSpeedAndPitch(safeSpeed, _state.value.playbackPitch)
         } finally {
+            isApplyingRemoteGuestAction = false
             suppressingHostSyncEmission = false
         }
     }
@@ -1662,6 +1698,21 @@ class MusicPlayerController(
         autoPlay: Boolean = true,
         suppressHostSync: Boolean = false
     ) {
+        if (!suppressHostSync && isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("play a different song") {
+                loadAndPlayTrack(
+                    track = track,
+                    nextQueue = nextQueue,
+                    indexInQueue = indexInQueue,
+                    forceBypassCache = forceBypassCache,
+                    initialPositionMs = initialPositionMs,
+                    transitionDirection = transitionDirection,
+                    autoPlay = autoPlay,
+                    suppressHostSync = false
+                )
+            }
+            return
+        }
         val effectiveSyncAction = pendingTrackSyncAction ?: ListenTogetherSyncAction.TRACK
         pendingTrackSyncAction = null
         if (!MusicApiClient.isValidVideoId(track.videoId)) {
@@ -3195,6 +3246,11 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
+        if (isListenTogetherGuestLocked()) {
+            val actionLabel = if (isPlayingOrStartingPlayback()) "pause playback" else "play music"
+            onGuestBlockedAction?.invoke(actionLabel) { togglePlayPause() }
+            return
+        }
         val st = _state.value
         if (st.streamLoading) return
         val player = currentPlayer()
@@ -3338,6 +3394,10 @@ class MusicPlayerController(
     }
 
     fun seekTo(seconds: Double) {
+        if (isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("seek the song") { seekTo(seconds) }
+            return
+        }
         val st = _state.value
         val activeId = st.activeTrack?.videoId
         val player = currentPlayer()
@@ -3660,6 +3720,10 @@ class MusicPlayerController(
     }
 
     fun playNextTrack(fromAutoEnd: Boolean = false) {
+        if (!fromAutoEnd && isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("change the song") { playNextTrack(fromAutoEnd = false) }
+            return
+        }
         val st = _state.value
         val q = st.queue
         if (q.isEmpty()) return
@@ -3733,6 +3797,10 @@ class MusicPlayerController(
     }
 
     fun playPreviousTrack() {
+        if (isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("change the song") { playPreviousTrack() }
+            return
+        }
         val st = _state.value
         val q = st.queue
         if (q.isEmpty()) return
@@ -3782,6 +3850,10 @@ class MusicPlayerController(
     }
 
     fun playQueueIndex(idx: Int) {
+        if (isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("change the song") { playQueueIndex(idx) }
+            return
+        }
         val st = _state.value
         val q = st.queue
         if (idx !in q.indices) return
@@ -3790,6 +3862,10 @@ class MusicPlayerController(
     }
 
     fun retryCurrentTrack() {
+        if (isListenTogetherGuestLocked()) {
+            onGuestBlockedAction?.invoke("restart playback") { retryCurrentTrack() }
+            return
+        }
         val st = _state.value
         val track = st.activeTrack ?: return
         connectToMediaService()

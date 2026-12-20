@@ -50,7 +50,8 @@ class MainActivity : ComponentActivity() {
             offlineDownloadManager = app.offlineDownloadManager,
             firestoreLikedTracksRepository = app.firestoreLikedTracksRepository,
             firestoreUserDataRepository = app.firestoreUserDataRepository,
-            listenTogetherRepository = app.listenTogetherRepository
+            listenTogetherRepository = app.listenTogetherRepository,
+            listenTogetherSessionManager = app.listenTogetherSessionManager
         )
     }
 

@@ -17,6 +17,8 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.WeakHashMap
@@ -38,6 +40,10 @@ object MediaCacheProvider {
     internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_READ_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_WRITE_TIMEOUT_SECONDS = 30L
+    internal const val STREAM_MAX_REQUESTS = 24
+    internal const val STREAM_MAX_REQUESTS_PER_HOST = 12
+    internal const val STREAM_MAX_IDLE_CONNECTIONS = 8
+    internal const val STREAM_KEEP_ALIVE_MINUTES = 3L
 
     internal const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -88,7 +94,18 @@ object MediaCacheProvider {
     }
 
     fun buildStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
+        val streamDispatcher = Dispatcher().apply {
+            maxRequests = STREAM_MAX_REQUESTS
+            maxRequestsPerHost = STREAM_MAX_REQUESTS_PER_HOST
+        }
+        val streamConnectionPool = ConnectionPool(
+            STREAM_MAX_IDLE_CONNECTIONS,
+            STREAM_KEEP_ALIVE_MINUTES,
+            TimeUnit.MINUTES
+        )
         return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .dispatcher(streamDispatcher)
+            .connectionPool(streamConnectionPool)
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(MEDIA_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

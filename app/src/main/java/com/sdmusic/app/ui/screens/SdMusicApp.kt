@@ -57,10 +57,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sdmusic.app.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -402,6 +404,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 context = context,
                 triggerRestartApp = triggerRestartApp
             )
+
+            ListenTogetherGuestLockDialogHost(viewModel = viewModel)
         }
     }
 }
@@ -1199,7 +1203,12 @@ private fun MiniPlayerOverlaySlot(
     val onNext = remember(viewModel) { { viewModel.playerController.playNextTrack() } }
     val onPrevious = remember(viewModel) { { viewModel.playerController.playPreviousTrack() } }
     val onDismiss = remember(viewModel) {
-        { viewModel.playerController.stopAndDismissPlayer(clearPersistedSession = true) }
+        {
+            viewModel.runPlaybackControlOrWarn("stop playback") {
+                viewModel.playerController.stopAndDismissPlayer(clearPersistedSession = true)
+            }
+            Unit
+        }
     }
     val onToggleLike = remember(viewModel, track) {
         { if (track != null) viewModel.toggleLikeTrack(track) }
@@ -1454,6 +1463,50 @@ private fun UpdatePromptOverlayHost(
         onDismissUpdate = viewModel::dismissUpdateDialog,
         onRestartApp = triggerRestartApp,
         onDismissRestart = viewModel::dismissRestartDialog
+    )
+}
+
+@Composable
+private fun ListenTogetherGuestLockDialogHost(viewModel: MusicViewModel) {
+    val pending by viewModel.pendingGuestControl.collectAsStateWithLifecycle()
+    val currentPending = pending ?: return
+
+    AlertDialog(
+        onDismissRequest = viewModel::dismissPendingGuestControl,
+        modifier = Modifier.testTag("listen_together_guest_lock_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.listen_together_guest_lock_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(
+                    R.string.listen_together_guest_lock_body,
+                    currentPending.actionLabel
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = viewModel::confirmPendingGuestControlAndLeave,
+                modifier = Modifier.testTag("listen_together_guest_lock_confirm")
+            ) {
+                Text(text = stringResource(R.string.listen_together_guest_lock_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = viewModel::dismissPendingGuestControl,
+                modifier = Modifier.testTag("listen_together_guest_lock_cancel")
+            ) {
+                Text(text = stringResource(R.string.listen_together_guest_lock_cancel))
+            }
+        }
     )
 }
 

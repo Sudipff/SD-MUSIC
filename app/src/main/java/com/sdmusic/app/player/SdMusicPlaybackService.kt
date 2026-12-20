@@ -64,6 +64,8 @@ interface PlaybackActionDelegate {
     fun onExternalPlayFromSession() {}
     fun onExternalPauseFromSession() {}
     fun isInternalPauseInProgress(): Boolean = false
+    fun hasActiveListenTogetherRoom(): Boolean = false
+    fun isListenTogetherGuestLocked(): Boolean = false
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
@@ -252,7 +254,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }
         })
 
-        val baseClient = (applicationContext as? SdMusicApplication)?.sharedHttpClient
+        val app = applicationContext as? SdMusicApplication
+        if (app != null && app.listenTogetherSessionStore.load() != null) {
+            runCatching {
+                app.listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
+            }
+        }
+        val baseClient = app?.sharedHttpClient
         val defaultUserAgent = MediaCacheProvider.DEFAULT_USER_AGENT
         val streamHttpClient = MediaCacheProvider.getOrCreateStreamOkHttpClient(baseClient)
 
@@ -645,11 +653,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
-        if (!shouldKeepPlaybackWhenAppClosed()) {
+        val delegate = playbackDelegate()
+        val hasActiveRoom = delegate?.hasActiveListenTogetherRoom() == true
+        if (!shouldKeepPlaybackWhenAppClosed() && !hasActiveRoom) {
             stoppedForTaskRemoval = true
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
-            playbackDelegate()?.stopPlaybackOnTaskRemoved()
+            delegate?.stopPlaybackOnTaskRemoved()
             player?.let {
                 it.playWhenReady = false
                 it.stop()
@@ -664,10 +674,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
             stopSelf()
             return
         }
-        val delegate = playbackDelegate()
         val isTransitioning = delegate?.isTransitioningTrack() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player != null && player.mediaItemCount > 0
-        if (!isTransitioning && !hasLoadedActiveTrack && (
+        if (!hasActiveRoom && !isTransitioning && !hasLoadedActiveTrack && (
                 player == null ||
                     !player.playWhenReady ||
                     player.mediaItemCount == 0 ||
@@ -676,7 +685,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         ) {
             stopSelf()
         } else {
-            if (player?.playWhenReady == true || isTransitioning ||
+            if (hasActiveRoom || player?.playWhenReady == true || isTransitioning ||
                 delegate?.isSeekRecovering() == true ||
                 delegate?.isMidSongBufferingRecovering() == true
             ) {
@@ -820,12 +829,22 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun seekTo(positionMs: Long) {
-            delegateProvider()?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+            val delegate = delegateProvider()
+            if (delegate?.isListenTogetherGuestLocked() == true) {
+                delegate.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+                return
+            }
+            delegate?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
             super.seekTo(positionMs)
         }
 
         override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-            delegateProvider()?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+            val delegate = delegateProvider()
+            if (delegate?.isListenTogetherGuestLocked() == true) {
+                delegate.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
+                return
+            }
+            delegate?.onExternalSeekRequested(positionMs.coerceAtLeast(0L))
             super.seekTo(mediaItemIndex, positionMs)
         }
 
@@ -858,8 +877,12 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
 
         override fun play() {
-            onPlaybackResumed()
             val delegate = delegateProvider()
+            if (delegate?.isListenTogetherGuestLocked() == true) {
+                delegate.onExternalPlayFromSession()
+                return
+            }
+            onPlaybackResumed()
             delegate?.onExternalPlayFromSession()
             if (delegate?.isTransitioningTrack() != true) {
                 rawPlayer.volume = 1f
@@ -881,6 +904,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         override fun pause() {
             val delegate = delegateProvider()
             if (delegate?.isInternalPauseInProgress() != true) {
+                if (delegate?.isListenTogetherGuestLocked() == true) {
+                    delegate.onExternalPauseFromSession()
+                    return
+                }
                 delegate?.onExternalPauseFromSession()
             }
             onPlaybackPaused()

@@ -1,9 +1,13 @@
 package com.sdmusic.app
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.firestore.FieldValue
 import com.sdmusic.app.data.firestore.GuestSyncCorrectionMode
 import com.sdmusic.app.data.firestore.ListenTogetherPlaybackSnapshot
+import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
+import com.sdmusic.app.data.firestore.ListenTogetherSessionStore
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.ui.components.QrCodeGenerator
 import org.junit.Assert.assertEquals
@@ -202,5 +206,30 @@ class ListenTogetherTest {
         assertEquals(false, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = true, isBuffering = false))
         assertEquals(false, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = false, isBuffering = true))
         assertEquals(true, com.sdmusic.app.ui.viewmodel.MusicViewModel.shouldApplyGuestSeekCorrection(streamLoading = false, isBuffering = false))
+    }
+
+    @Test
+    fun sessionStore_persistsNormalizesAndClearsActiveRoom() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ListenTogetherSessionStore(context)
+        store.clear()
+        assertNull(store.load())
+
+        store.save("ab3k-9m2p", ListenTogetherRole.GUEST, "  Alex  ")
+        val loaded = store.load()
+        assertNotNull(loaded)
+        assertEquals("AB3K9M2P", loaded?.roomCode)
+        assertEquals(ListenTogetherRole.GUEST, loaded?.role)
+        assertEquals("Alex", loaded?.displayName)
+
+        // Saving NONE role clears persisted state
+        store.save("AB3K9M2P", ListenTogetherRole.NONE, "Alex")
+        assertNull(store.load())
+
+        // Saving Host role persists properly and clear removes it
+        store.save("XY7Z2Q4R", ListenTogetherRole.ADMIN, "HostUser")
+        assertEquals(ListenTogetherRole.ADMIN, store.load()?.role)
+        store.clear()
+        assertNull(store.load())
     }
 }

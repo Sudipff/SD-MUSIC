@@ -11,12 +11,14 @@ import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.firestore.ListenTogetherRepository
+import com.sdmusic.app.data.firestore.ListenTogetherSessionStore
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.repository.MusicRepository
 import com.sdmusic.app.data.update.AppUpdateManager
+import com.sdmusic.app.player.ListenTogetherSessionManager
 import com.sdmusic.app.player.MusicPlayerController
 import kotlinx.coroutines.Dispatchers
 import okhttp3.Cache
@@ -48,6 +50,20 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     val listenTogetherRepository: ListenTogetherRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ListenTogetherRepository(this)
+    }
+
+    val listenTogetherSessionStore: ListenTogetherSessionStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ListenTogetherSessionStore(this)
+    }
+
+    val listenTogetherSessionManager: ListenTogetherSessionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ListenTogetherSessionManager(
+            listenTogetherRepository = listenTogetherRepository,
+            playerController = playerController,
+            networkMonitor = networkMonitor,
+            authClient = authClient,
+            sessionStore = listenTogetherSessionStore
+        )
     }
 
     val preferencesRepository: MusicPreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

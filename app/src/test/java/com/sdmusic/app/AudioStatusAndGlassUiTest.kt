@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
@@ -709,7 +710,7 @@ class AudioStatusAndGlassUiTest {
     }
 
     @Test
-    fun listenTogetherScreen_roomCardTopRightConnectIconOpensListenersPopup() {
+    fun listenTogetherScreen_showsInlineListenersCardWithoutTopRightConnectPopup() {
         val participants = listOf(
             ListenTogetherParticipant(uid = "host_1", displayName = "Sayan", role = "admin", joinedAtMs = 1_000L),
             ListenTogetherParticipant(uid = "guest_2", displayName = "Aritra", role = "guest", joinedAtMs = 2_000L)
@@ -769,35 +770,13 @@ class AudioStatusAndGlassUiTest {
         }
 
         composeRule.waitForIdle()
-        val roomCard = composeRule.onNodeWithTag("listen_together_room_card")
-        val connectIcon = composeRule.onNodeWithTag("listen_together_room_connect_icon")
-        roomCard.assertIsDisplayed()
-        connectIcon.assertIsDisplayed()
-
-        // Verify the Connect icon sits on the top-right inside the Room Code card
-        val roomBounds = roomCard.getUnclippedBoundsInRoot()
-        val iconBounds = connectIcon.getUnclippedBoundsInRoot()
-        val roomMidX = (roomBounds.left + roomBounds.right).value / 2f
-        val iconMidX = (iconBounds.left + iconBounds.right).value / 2f
-        assertTrue("Connect icon must sit on the right half of Room Code card", iconMidX > roomMidX)
-        assertTrue("Connect icon must sit near top of Room Code card", iconBounds.top.value <= roomBounds.top.value + 40f)
-
-        // Popup starts closed and no inline bottom participants card exists
+        composeRule.onNodeWithTag("listen_together_room_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_room_connect_icon").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_connect_popup").assertDoesNotExist()
-        composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
 
-        connectIcon.performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("listen_together_connect_popup").assertIsDisplayed()
-        composeRule.onNodeWithText("Connected Listeners").assertIsDisplayed()
-        composeRule.onNodeWithText("Listeners (2)").assertIsDisplayed()
-        composeRule.onNodeWithText("Sayan (You)").assertIsDisplayed()
-        composeRule.onNodeWithText("Aritra").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("listen_together_connect_popup_close").performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("listen_together_connect_popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_participants_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Listeners (2)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Sayan (You)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Aritra").performScrollTo().assertIsDisplayed()
     }
 }
