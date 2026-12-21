@@ -4,12 +4,22 @@ on:
   push:
     branches: [ main ]
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.semver.outputs.version_tag }}
+      version_name: ${{ steps.semver.outputs.version }}
+      version_code: ${{ github.run_number }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Semantic Versioning
         id: semver
@@ -18,7 +28,22 @@ jobs:
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
           minor_pattern: "(MINOR)"
-          format: "${major}.${minor}.${patch}-${inc}"
+          version_format: "${major}.${minor}.${patch}"
+          bump_each_commit: true
+
+      - name: Print and validate build version
+        env:
+          VERSION_TAG: ${{ steps.semver.outputs.version_tag }}
+          VERSION_NAME: ${{ steps.semver.outputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          echo "Tag: $VERSION_TAG"
+          echo "Version Name: $VERSION_NAME"
+          echo "Version Code: $VERSION_CODE"
+          if [ -z "$VERSION_TAG" ] || [ -z "$VERSION_NAME" ] || ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid generated version metadata (tag='$VERSION_TAG', name='$VERSION_NAME', code='$VERSION_CODE')."
+            exit 1
+          fi
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -73,13 +98,24 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_NAME: ${{ steps.semver.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: gradle assembleRelease
+
+      - name: Verify signed release APK exists
+        run: |
+          if [ ! -s app/build/outputs/apk/release/app-release.apk ]; then
+            echo "::error::Signed app-release.apk was not generated. Verify release signing secrets and Gradle build logs."
+            exit 1
+          fi
+          ls -lh app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: app-release
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
 
   release:
     needs: build
@@ -91,11 +127,19 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: app-release
+          path: release-apk
 
       - name: Publish Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.0
-          files: "**/*.apk"
+          tag_name: ${{ needs.build.outputs.version_tag }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          name: "SD MUSIC ${{ needs.build.outputs.version_tag }}"
+          body: |
+            Release ${{ needs.build.outputs.version_tag }}
+            versionCode: ${{ needs.build.outputs.version_code }}
+          files: "release-apk/*.apk"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

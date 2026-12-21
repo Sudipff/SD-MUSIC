@@ -1470,8 +1470,9 @@ private fun UpdatePromptOverlayHost(
                         .onFailure {
                             viewModel.showErrorNotice("No browser available to open the update link.")
                         }
+                } else {
+                    viewModel.showErrorNotice("No downloadable APK was found for this release.")
                 }
-                viewModel.markAppUpdateApplied(manifest)
             }
         }
     }

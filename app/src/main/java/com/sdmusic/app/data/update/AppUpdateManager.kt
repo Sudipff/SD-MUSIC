@@ -139,6 +139,9 @@ class AppUpdateManager(
     private var dismissedLaterVersionInSession: String? = null
     @Volatile
     private var lastNotificationProgressMs: Long = 0L
+    private val notificationLock = Any()
+    @Volatile
+    private var downloadNotificationFinalized: Boolean = false
 
     var onInAppDownloadCompleteNotice: ((AppVersionManifest) -> Unit)? = null
     var onDownloadFailedNotice: ((String) -> Unit)? = null
@@ -228,6 +231,42 @@ class AppUpdateManager(
         if (currentStatus is AppUpdateStatus.ReadyToInstall) {
             val fileExists = File(currentStatus.apkFilePath).let { it.exists() && it.length() > 0L }
             if (fileExists) {
+                val safeEndpoint = validateSafeHttpsUrl(versionFileUrl)
+                if (safeEndpoint != null) {
+                    val newerManifest = try {
+                        withContext(Dispatchers.IO) { fetchVersionManifestWithFallback(safeEndpoint) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (newerManifest != null && isNewerVersion(
+                            remoteCode = newerManifest.versionCode,
+                            remoteName = newerManifest.versionName,
+                            localCode = currentStatus.manifest.versionCode,
+                            localName = currentStatus.manifest.versionName
+                        )
+                    ) {
+                        val effectiveMandatory = newerManifest.mandatory ||
+                            (newerManifest.minSupportedVersionCode > 0 && currentVersionCode < newerManifest.minSupportedVersionCode)
+                        val resolvedNewer = newerManifest.copy(mandatory = effectiveMandatory)
+                        val suppressedForSession = !isManual &&
+                            !resolvedNewer.mandatory &&
+                            dismissedLaterVersionInSession == resolvedNewer.versionName
+                        val status = AppUpdateStatus.Available(resolvedNewer)
+                        _uiState.update {
+                            it.copy(
+                                status = status,
+                                showUpdateDialog = !suppressedForSession,
+                                showReadyToInstallDialog = false,
+                                showHomeInstallBanner = false,
+                                showRestartDialog = false,
+                                lastCheckedAtMs = System.currentTimeMillis()
+                            )
+                        }
+                        return status
+                    }
+                }
                 if (isManual) {
                     _uiState.update { it.copy(showReadyToInstallDialog = true, showUpdateDialog = false) }
                 }
@@ -311,6 +350,8 @@ class AppUpdateManager(
                     it.copy(
                         status = status,
                         showUpdateDialog = false,
+                        showReadyToInstallDialog = false,
+                        showHomeInstallBanner = false,
                         lastCheckedAtMs = now
                     )
                 }
@@ -375,6 +416,7 @@ class AppUpdateManager(
         }
 
         downloadJob?.cancel()
+        downloadNotificationFinalized = false
         val initialTotal = manifest.apkSizeBytes ?: -1L
         _uiState.update {
             it.copy(
@@ -406,29 +448,30 @@ class AppUpdateManager(
                     finalFile = finalFile
                 )
                 saveDownloadedMetadata(ctx, manifest, finalFile)
-                cancelUpdateNotification()
-
                 val snapshot = _uiState.value
                 val inForegroundNow = isAppInForeground
                 val watchingDialog = snapshot.showDownloadDialog && !snapshot.isDownloadingInBackground && inForegroundNow
 
-                if (!inForegroundNow) {
-                    postReadyToInstallSystemNotification(ctx, manifest)
-                }
-
-                _uiState.update {
-                    it.copy(
-                        status = AppUpdateStatus.ReadyToInstall(
-                            manifest = manifest,
-                            apkFilePath = finalFile.absolutePath,
-                            fileSizeBytes = finalFile.length()
-                        ),
-                        showDownloadDialog = false,
-                        showUpdateDialog = false,
-                        showReadyToInstallDialog = watchingDialog,
-                        showHomeInstallBanner = true,
-                        isDownloadingInBackground = false
-                    )
+                synchronized(notificationLock) {
+                    downloadNotificationFinalized = true
+                    cancelUpdateNotification()
+                    if (!inForegroundNow) {
+                        postReadyToInstallSystemNotification(ctx, manifest)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            status = AppUpdateStatus.ReadyToInstall(
+                                manifest = manifest,
+                                apkFilePath = finalFile.absolutePath,
+                                fileSizeBytes = finalFile.length()
+                            ),
+                            showDownloadDialog = false,
+                            showUpdateDialog = false,
+                            showReadyToInstallDialog = watchingDialog,
+                            showHomeInstallBanner = true,
+                            isDownloadingInBackground = false
+                        )
+                    }
                 }
 
                 if (inForegroundNow && !watchingDialog) {
@@ -667,11 +710,7 @@ class AppUpdateManager(
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (context !is Activity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            } else {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val launched = runCatching {
             context.startActivity(installIntent)
@@ -805,7 +844,10 @@ class AppUpdateManager(
             .setContentIntent(pi)
             .build()
 
-        runCatching { nm.notify(UPDATE_NOTIFICATION_ID, notification) }
+        synchronized(notificationLock) {
+            if (downloadNotificationFinalized || _uiState.value.status !is AppUpdateStatus.Downloading) return
+            runCatching { nm.notify(UPDATE_NOTIFICATION_ID, notification) }
+        }
     }
 
     private fun postReadyToInstallSystemNotification(
@@ -836,13 +878,17 @@ class AppUpdateManager(
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
 
-        runCatching { nm.notify(UPDATE_NOTIFICATION_ID, notification) }
+        synchronized(notificationLock) {
+            runCatching { nm.notify(UPDATE_NOTIFICATION_ID, notification) }
+        }
     }
 
     private fun cancelUpdateNotification() {
         val ctx = appCtx ?: return
-        runCatching {
-            ctx.getSystemService(NotificationManager::class.java)?.cancel(UPDATE_NOTIFICATION_ID)
+        synchronized(notificationLock) {
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(UPDATE_NOTIFICATION_ID)
+            }
         }
     }
 
@@ -875,7 +921,7 @@ class AppUpdateManager(
             fetchVersionManifest(url)
         } catch (err: HttpNotFoundException) {
             if (url.endsWith("/releases/latest", ignoreCase = true)) {
-                val listUrl = url.removeSuffix("/latest") + "?per_page=1"
+                val listUrl = url.removeSuffix("/latest") + "?per_page=10"
                 fetchVersionManifest(listUrl)
             } else {
                 throw err

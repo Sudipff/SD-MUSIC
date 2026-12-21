@@ -168,7 +168,7 @@ class AppUpdateManagerTest {
         assertTrue(status is AppUpdateStatus.Available)
         assertEquals("1.5.0", (status as AppUpdateStatus.Available).manifest.versionName)
         assertTrue(requestedUrls.any { it.endsWith("/releases/latest") })
-        assertTrue(requestedUrls.any { it.contains("/releases?per_page=1") })
+        assertTrue(requestedUrls.any { it.contains("/releases?per_page=10") })
     }
 
     @Test
@@ -348,5 +348,182 @@ class AppUpdateManagerTest {
         assertFalse("Downloaded APK should be deleted after update install", dummyApk.exists())
         val justUpdated = AppUpdateManager.consumeJustUpdatedVersion(context)
         assertNotNull(justUpdated)
+    }
+
+    @Test
+    fun matchingInstalledVersion_returnsUpToDate_andHidesAllPrompts() = runBlocking {
+        val sameReleaseJson = """
+            {
+              "tag_name": "v1.0.1",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v1.0.1",
+              "body": "Release v1.0.1\nversionCode: 12",
+              "assets": [
+                {
+                  "name": "app-release.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v1.0.1/app-release.apk",
+                  "size": 15000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sameReleaseJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 12,
+            currentVersionName = "1.0.1",
+            appContext = context
+        )
+
+        val status = manager.checkForUpdate(isManual = false)
+        assertTrue(status is AppUpdateStatus.UpToDate)
+        assertEquals("1.0.1", (status as AppUpdateStatus.UpToDate).currentVersionName)
+        assertFalse(manager.uiState.value.showUpdateDialog)
+        assertFalse(manager.uiState.value.showHomeInstallBanner)
+        assertFalse(manager.uiState.value.showReadyToInstallDialog)
+    }
+
+    @Test
+    fun newerReleaseAfterUpgrade_surfacesUpdateAvailableAgain() = runBlocking {
+        val newerReleaseJson = """
+            {
+              "tag_name": "v1.0.2",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v1.0.2",
+              "body": "Release v1.0.2\nversionCode: 13",
+              "assets": [
+                {
+                  "name": "app-release.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v1.0.2/app-release.apk",
+                  "size": 15200000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(newerReleaseJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 12,
+            currentVersionName = "1.0.1",
+            appContext = context
+        )
+
+        val status = manager.checkForUpdate(isManual = false)
+        assertTrue(status is AppUpdateStatus.Available)
+        val manifest = (status as AppUpdateStatus.Available).manifest
+        assertEquals("1.0.2", manifest.versionName)
+        assertEquals(13, manifest.versionCode)
+        assertTrue(manager.uiState.value.showUpdateDialog)
+    }
+
+    @Test
+    fun staleDownloadedApkAfterUpgrade_isDeletedAndClearedOnInit() {
+        val updatesDir = File(context.filesDir, "updates").apply { mkdirs() }
+        val staleApk = File(updatesDir, "app-release.apk").apply { writeText("old-apk") }
+        context.getSharedPreferences("sd_music_app_update", Context.MODE_PRIVATE)
+            .edit()
+            .putString("apk_path", staleApk.absolutePath)
+            .putInt("version_code", 12)
+            .putString("version_name", "1.0.1")
+            .commit()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = OkHttpClient(),
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 12,
+            currentVersionName = "1.0.1",
+            appContext = context
+        )
+
+        assertFalse("Stale APK must be deleted once installed version matches", staleApk.exists())
+        assertTrue(manager.uiState.value.status is AppUpdateStatus.Idle)
+        assertFalse(manager.uiState.value.showHomeInstallBanner)
+        assertFalse(manager.uiState.value.showReadyToInstallDialog)
+    }
+
+    @Test
+    fun downloadedUpdate_staysReadyWhenSameVersion_butSwitchesToNewerReleaseWhenPublished() = runBlocking {
+        val updatesDir = File(context.filesDir, "updates").apply { mkdirs() }
+        val downloadedApk = File(updatesDir, "app-release.apk").apply { writeText("apk-v101") }
+        context.getSharedPreferences("sd_music_app_update", Context.MODE_PRIVATE)
+            .edit()
+            .putString("apk_path", downloadedApk.absolutePath)
+            .putInt("version_code", 12)
+            .putString("version_name", "1.0.1")
+            .commit()
+
+        var remoteTag = "v1.0.1"
+        var remoteCode = 12
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val json = """
+                    {
+                      "tag_name": "$remoteTag",
+                      "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/$remoteTag",
+                      "body": "Release $remoteTag\nversionCode: $remoteCode",
+                      "assets": [
+                        {
+                          "name": "app-release.apk",
+                          "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/$remoteTag/app-release.apk",
+                          "size": 15000000
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 11,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+
+        // When GitHub still serves the same downloaded version, ReadyToInstall remains intact
+        val sameStatus = manager.checkForUpdate(isManual = false)
+        assertTrue(sameStatus is AppUpdateStatus.ReadyToInstall)
+        assertTrue(manager.uiState.value.showHomeInstallBanner)
+
+        // When GitHub publishes a strictly newer version, switch cleanly to Available
+        remoteTag = "v1.0.2"
+        remoteCode = 13
+        val newerStatus = manager.checkForUpdate(isManual = false)
+        assertTrue(newerStatus is AppUpdateStatus.Available)
+        assertEquals("1.0.2", (newerStatus as AppUpdateStatus.Available).manifest.versionName)
+        assertTrue(manager.uiState.value.showUpdateDialog)
+        assertFalse(manager.uiState.value.showHomeInstallBanner)
     }
 }

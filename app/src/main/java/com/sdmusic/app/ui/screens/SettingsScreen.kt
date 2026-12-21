@@ -185,7 +185,7 @@ fun SettingsScreen(
     val currentUser = authState.user
     val isSignedIn = currentUser != null
     val displayName = currentUser?.displayName ?: "Not signed in"
-    val appVersion = BuildConfig.VERSION_NAME.ifBlank { "2.5.0" }
+    val appVersion = BuildConfig.VERSION_NAME.ifBlank { updateState.currentVersionName }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val q = searchQuery.trim().lowercase()
