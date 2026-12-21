@@ -20,6 +20,11 @@ jobs:
           minor_pattern: "(MINOR)"
           format: "${major}.${minor}.${patch}-${inc}"
 
+      - name: Bump version
+        uses: phips28/gh-action-bump-version@master
+        with:
+          target-branch: 'main'
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
@@ -38,16 +43,12 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ ! -f "${{ github.workspace }}/my-release.jks" ]; then
-            if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-              printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-release.jks"
-            else
-              echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub repository secrets."
-              exit 1
-            fi
-          fi
-          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::One or more release signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing."
+          if [ -f "${{ github.workspace }}/my-release.jks" ]; then
+            echo "Keystore already exists."
+          elif [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf "%s" "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-release.jks"
+          else
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing."
             exit 1
           fi
 
@@ -56,15 +57,15 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ ! -f "${{ github.workspace }}/app/google-services.json" ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > "${{ github.workspace }}/app/google-services.json"
-            elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "${{ github.workspace }}/app/google-services.json"
-            else
-              echo "::error::app/google-services.json is missing. Commit app/google-services.json to the repository or add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub repository secrets."
-              exit 1
-            fi
+          if [ -f "${{ github.workspace }}/app/google-services.json" ]; then
+            echo "Config already exists."
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf "%s" "$GOOGLE_SERVICES_JSON" > "${{ github.workspace }}/app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf "%s" "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "${{ github.workspace }}/app/google-services.json"
+          else
+            echo "::error::google-services.json is missing."
+            exit 1
           fi
 
       - name: Build signed release APK
@@ -95,7 +96,6 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v1.0.0
-          files: "**/*.apk"
+          files: app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
