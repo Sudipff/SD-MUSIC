@@ -232,4 +232,9 @@ class ListenTogetherTest {
         store.clear()
         assertNull(store.load())
     }
+
+    @Test
+    fun listenTogetherRoomEnforcesMaxEightParticipants() {
+        assertEquals(8, ListenTogetherRoomDoc.MAX_PARTICIPANTS)
+    }
 }

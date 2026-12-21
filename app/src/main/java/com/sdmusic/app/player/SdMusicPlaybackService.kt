@@ -635,24 +635,39 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val keepAlive = shouldKeepPlaybackWhenAppClosed()
+        val hasActiveRoom = playbackDelegate()?.hasActiveListenTogetherRoom() == true
+        val shouldStick = keepAlive || hasActiveRoom
+        val hasPlayback = hasActiveOrPendingPlayback()
+        if (intent == null && !shouldStick) {
+            stoppedForTaskRemoval = true
+            isServiceExplicitlyStarted = false
+            clearPendingNotificationWork()
+            cancelKeepAliveTick()
+            releaseBackgroundLocksSafe()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(PLAYBACK_NOTIFICATION_ID)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         stoppedForTaskRemoval = false
         isServiceExplicitlyStarted = true
-        val keepAlive = shouldKeepPlaybackWhenAppClosed()
-        val hasPlayback = hasActiveOrPendingPlayback()
         if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
             intent.getStringExtra(EXTRA_LOADING_TITLE)?.takeIf { it.isNotBlank() }?.let { lastLoadingTitle = it }
             intent.getStringExtra(EXTRA_LOADING_ARTIST)?.let { lastLoadingArtist = it }
             ensureForegroundNotificationNow()
-        } else if (intent == null && keepAlive && hasPlayback) {
+        } else if (intent == null && shouldStick && hasPlayback) {
             acquireBackgroundLocksSafe()
             scheduleKeepAliveTick()
             ensureForegroundNotificationNow()
         }
-        val result = super.onStartCommand(intent, flags, startId)
-        return if (!stoppedForTaskRemoval && keepAlive && hasPlayback) {
+        super.onStartCommand(intent, flags, startId)
+        return if (!stoppedForTaskRemoval && shouldStick && hasPlayback) {
             START_STICKY
         } else {
-            result
+            START_NOT_STICKY
         }
     }
 
@@ -874,13 +889,20 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val hasActiveRoom = delegate?.hasActiveListenTogetherRoom() == true
         if (!shouldKeepPlaybackWhenAppClosed() && !hasActiveRoom) {
             stoppedForTaskRemoval = true
+            isServiceExplicitlyStarted = false
+            clearPendingNotificationWork()
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
             delegate?.stopPlaybackOnTaskRemoved()
-            player?.let {
-                it.playWhenReady = false
-                it.stop()
-                it.clearMediaItems()
+            player?.let { p ->
+                p.playWhenReady = false
+                p.stop()
+                p.clearMediaItems()
+            }
+            unwrapPlayer(player)?.takeIf { it !== player }?.let { raw ->
+                raw.playWhenReady = false
+                raw.stop()
+                raw.clearMediaItems()
             }
             runCatching {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -924,20 +946,24 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun clearPendingNotificationWork() {
+        notificationBuildGeneration.incrementAndGet()
+        pendingForegroundRecovery = false
+        lastPostedMediaNotification = null
+        lastNotificationDispatchElapsedMs = 0L
+        mainHandler.removeCallbacks(debouncedRefreshRunnable)
+        mainHandler.removeCallbacks(immediateForegroundRefreshRunnable)
+        pendingCoalescedRefreshScheduled = false
+        pendingCoalescedForeground = false
+        mainHandler.removeCallbacks(pendingCoalescedRefreshRunnable)
+        mainHandler.removeCallbacks(notificationVerifyRunnable)
+        seekSettleRefreshScheduled = false
+        mainHandler.removeCallbacks(seekSettleRefreshRunnable)
+    }
+
     private fun dismissNotificationNow() {
         mainHandler.post {
-            notificationBuildGeneration.incrementAndGet()
-            pendingForegroundRecovery = false
-            lastPostedMediaNotification = null
-            lastNotificationDispatchElapsedMs = 0L
-            mainHandler.removeCallbacks(debouncedRefreshRunnable)
-            mainHandler.removeCallbacks(immediateForegroundRefreshRunnable)
-            pendingCoalescedRefreshScheduled = false
-            pendingCoalescedForeground = false
-            mainHandler.removeCallbacks(pendingCoalescedRefreshRunnable)
-            mainHandler.removeCallbacks(notificationVerifyRunnable)
-            seekSettleRefreshScheduled = false
-            mainHandler.removeCallbacks(seekSettleRefreshRunnable)
+            clearPendingNotificationWork()
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -948,17 +974,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        notificationBuildGeneration.incrementAndGet()
-        lastNotificationDispatchElapsedMs = 0L
-        mainHandler.removeCallbacks(debouncedRefreshRunnable)
-        mainHandler.removeCallbacks(immediateForegroundRefreshRunnable)
-        pendingCoalescedRefreshScheduled = false
-        pendingCoalescedForeground = false
-        mainHandler.removeCallbacks(pendingCoalescedRefreshRunnable)
-        mainHandler.removeCallbacks(notificationVerifyRunnable)
-        seekSettleRefreshScheduled = false
-        mainHandler.removeCallbacks(seekSettleRefreshRunnable)
-        lastPostedMediaNotification = null
+        clearPendingNotificationWork()
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (activeService === this) {
             activeService = null

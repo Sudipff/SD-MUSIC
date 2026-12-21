@@ -21,6 +21,7 @@ import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.LyricsStyle
 import com.sdmusic.app.data.model.MusicSearchSource
 import com.sdmusic.app.data.model.NowPlayingStyle
+import com.sdmusic.app.data.model.DEFAULT_MUSIC_LANGUAGES
 import com.sdmusic.app.data.model.normalizeAudioQuality
 import com.sdmusic.app.data.model.normalizeMusicLanguages
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,7 @@ private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDa
 @Immutable
 data class MusicUserPreferences(
     val searchSource: MusicSearchSource = MusicSearchSource.YTMUSIC,
-    val selectedLanguages: List<String> = emptyList(),
+    val selectedLanguages: List<String> = DEFAULT_MUSIC_LANGUAGES,
     val preferredAudioQuality: Int = 64,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val appMode: AppMode = AppMode.MUSIC,
@@ -109,8 +110,12 @@ class MusicPreferencesRepository(private val context: Context) {
         }
         .map { prefs ->
             val source = MusicSearchSource.fromValue(prefs[Keys.SEARCH_SOURCE])
-            val rawLangs = prefs[Keys.SELECTED_LANGUAGES].orEmpty()
-            val languages = normalizeMusicLanguages(rawLangs.split(","))
+            val rawLangs = prefs[Keys.SELECTED_LANGUAGES]
+            val languages = if (rawLangs == null) {
+                DEFAULT_MUSIC_LANGUAGES
+            } else {
+                normalizeMusicLanguages(rawLangs.split(","))
+            }
             val quality = normalizeAudioQuality(prefs[Keys.PREFERRED_AUDIO_QUALITY] ?: 64)
             val theme = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
             val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
@@ -169,7 +174,12 @@ class MusicPreferencesRepository(private val context: Context) {
         val cleanId = langId.trim().lowercase()
         var updated: List<String> = emptyList()
         context.musicPrefsDataStore.edit { prefs ->
-            val current = normalizeMusicLanguages(prefs[Keys.SELECTED_LANGUAGES].orEmpty().split(","))
+            val rawCurrent = prefs[Keys.SELECTED_LANGUAGES]
+            val current = if (rawCurrent == null) {
+                DEFAULT_MUSIC_LANGUAGES
+            } else {
+                normalizeMusicLanguages(rawCurrent.split(","))
+            }
             val next = if (cleanId in current) {
                 current - cleanId
             } else {
@@ -243,6 +253,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
+        lastSyncedKeepPlaybackFlag = enabled
         setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = enabled
@@ -306,6 +317,7 @@ class MusicPreferencesRepository(private val context: Context) {
     suspend fun applyCloudPreferences(cloud: MusicUserPreferences) {
         val normalizedLanguages = normalizeMusicLanguages(cloud.selectedLanguages)
         val safeQuality = normalizeAudioQuality(cloud.preferredAudioQuality)
+        lastSyncedKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
         setKeepPlaybackWhenAppClosedSync(context, cloud.keepPlaybackWhenAppClosed, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SEARCH_SOURCE] = cloud.searchSource.apiValue
@@ -326,6 +338,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun resetToDefaults() {
+        lastSyncedKeepPlaybackFlag = false
         setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs.clear()

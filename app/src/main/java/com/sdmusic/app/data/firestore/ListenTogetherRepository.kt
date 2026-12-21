@@ -186,7 +186,9 @@ class ListenTogetherRepository(
                     throw IllegalStateException("This room has already ended.")
                 }
 
-                val currentMembers = room.parsedParticipants().toMutableList()
+                val currentMembers = room.parsedParticipants()
+                    .distinctBy { it.uid }
+                    .toMutableList()
                 val isHost = room.hostUid == uid
                 val existingIndex = currentMembers.indexOfFirst { it.uid == uid }
                 if (existingIndex >= 0) {
@@ -197,7 +199,10 @@ class ListenTogetherRepository(
                         syncPaused = false
                     )
                 } else {
-                    if (currentMembers.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS) {
+                    val distinctUids = (currentMembers.map { it.uid } + room.participantUids).distinct()
+                    if (currentMembers.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS ||
+                        distinctUids.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS
+                    ) {
                         throw IllegalStateException("Room is full (max ${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listeners).")
                     }
                     currentMembers.add(
@@ -211,7 +216,7 @@ class ListenTogetherRepository(
                     )
                 }
 
-                val newUids = currentMembers.map { it.uid }.distinct()
+                val newUids = currentMembers.map { it.uid }
                 val updateMap = mutableMapOf<String, Any>(
                     "participantUids" to newUids,
                     "participants" to currentMembers.map { it.toFirestoreMap() },

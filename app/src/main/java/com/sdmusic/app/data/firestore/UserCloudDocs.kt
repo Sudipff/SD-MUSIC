@@ -19,6 +19,7 @@ import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.model.normalizeAudioQuality
+import com.sdmusic.app.data.model.DEFAULT_MUSIC_LANGUAGES
 import com.sdmusic.app.data.model.normalizeMusicLanguages
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 
@@ -353,7 +354,7 @@ data class UserPreferencesDoc(
     @DocumentId val id: String = "",
     val userId: String = "",
     val searchSource: String = MusicSearchSource.YTMUSIC.apiValue,
-    val selectedLanguages: List<String> = emptyList(),
+    val selectedLanguages: List<String> = DEFAULT_MUSIC_LANGUAGES,
     val preferredAudioQuality: Long = 64L,
     val themeMode: String = AppThemeMode.DARK.value,
     val appMode: String = AppMode.MUSIC.value,

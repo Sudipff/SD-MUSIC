@@ -142,10 +142,12 @@ service cloud.firestore {
              (!('trackThumbnail' in data) || (data.trackThumbnail is string && data.trackThumbnail.size() <= 1000)) &&
              (!('trackDuration' in data) || (data.trackDuration is string && data.trackDuration.size() <= 32)) &&
              (!('trackDurationSeconds' in data) || (data.trackDurationSeconds is int && data.trackDurationSeconds >= 0 && data.trackDurationSeconds <= 86400)) &&
-             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 16 &&
+             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 8 &&
+             data.participantUids.toSet().size() == data.participantUids.size() &&
              data.participantUids[0] is string &&
              data.hostUid in data.participantUids &&
-             data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 16 &&
+             data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 8 &&
+             data.participantUids.size() == data.participants.size() &&
              data.participants[0] is map &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -430,6 +432,7 @@ service cloud.firestore {
                        incoming().hostUid == request.auth.uid &&
                        incoming().status == 'active' &&
                        incoming().participantUids.size() == 1 &&
+                       incoming().participants.size() == 1 &&
                        incoming().keys().hasAll([
                          'roomCode', 'hostUid', 'hostName', 'status', 'playing',
                          'positionMs', 'syncEpochMs', 'playbackSpeed', 'syncSeq', 'lastAction',
@@ -463,6 +466,10 @@ service cloud.firestore {
                           incoming().status == existing().status &&
                           (request.auth.uid in incoming().participantUids ||
                            request.auth.uid in existing().participantUids) &&
+                          incoming().participantUids.toSet().difference([request.auth.uid].toSet()) ==
+                            existing().participantUids.toSet().difference([request.auth.uid].toSet()) &&
+                          ((request.auth.uid in existing().participantUids) ||
+                           existing().participantUids.size() < 8) &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'participantUids', 'participants', 'updatedAt'
                           ]))

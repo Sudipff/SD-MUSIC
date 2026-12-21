@@ -542,3 +542,74 @@ test("Listen Together rooms: host create/sync, guest join/leave, hijack rejectio
   await assertSucceeds(aliceRooms.doc(roomCode).delete());
 });
 
+test("Listen Together rooms: strictly enforces max 8 participants on server rules", async () => {
+  const created = new Date(Date.now() - 5000);
+  const roomCode = "CAP8ROOM";
+  const hostUid = ALICE_UID;
+  const sevenGuests = ["g1", "g2", "g3", "g4", "g5", "g6", "g7"];
+  const fullUids = [hostUid, ...sevenGuests];
+  const fullParticipants = fullUids.map((uid, idx) => ({
+    uid,
+    displayName: idx === 0 ? "Host" : `Guest ${idx}`,
+    role: idx === 0 ? "admin" : "guest",
+    joinedAtMs: 1700000000000 + idx,
+    syncPaused: false,
+  }));
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listen_together_rooms").doc(roomCode).set({
+      roomCode,
+      hostUid,
+      hostName: "Host",
+      status: "active",
+      playing: true,
+      positionMs: 1000,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      participantUids: fullUids,
+      participants: fullParticipants,
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  // 9th user cannot join
+  const ninthDb = testEnv.authenticatedContext("g8_overflow").firestore();
+  await assertFails(
+    ninthDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [...fullUids, "g8_overflow"],
+      participants: [
+        ...fullParticipants,
+        { uid: "g8_overflow", displayName: "Overflow", role: "guest", joinedAtMs: 1700000009999, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 9th user cannot kick an existing listener to sneak in at size 8
+  await assertFails(
+    ninthDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [...fullUids.slice(0, 7), "g8_overflow"],
+      participants: [
+        ...fullParticipants.slice(0, 7),
+        { uid: "g8_overflow", displayName: "Overflow", role: "guest", joinedAtMs: 1700000009999, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Existing listener can still update their own syncPaused state when room is at 8/8
+  const g1Db = testEnv.authenticatedContext("g1").firestore();
+  const updatedParticipants = fullParticipants.map((p) =>
+    p.uid === "g1" ? { ...p, syncPaused: true } : p
+  );
+  await assertSucceeds(
+    g1Db.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: fullUids,
+      participants: updatedParticipants,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+});

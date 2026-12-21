@@ -1634,6 +1634,107 @@ class BackgroundPlaybackBehaviorTest {
         assertTrue(afterSkip3 > afterSkip2)
     }
 
+    @Test
+    fun defaultMusicLanguages_areBengaliHindiPunjabi_andCanBeUnselectedOrCleared() = runBlocking {
+        // Fresh DataStore (resetToDefaults cleared Keys.SELECTED_LANGUAGES)
+        val defaultLangs = listOf("bengali", "hindi", "punjabi")
+        assertEquals(defaultLangs, MusicUserPreferences().selectedLanguages)
+        assertEquals(defaultLangs, com.sdmusic.app.data.firestore.UserPreferencesDoc().selectedLanguages)
+        assertEquals(defaultLangs, prefsRepository.preferencesFlow.first().selectedLanguages)
+
+        // First toggle removes Bengali from default trio instead of treating missing key as empty
+        val afterToggle = prefsRepository.toggleLanguage("bengali")
+        assertEquals(listOf("hindi", "punjabi"), afterToggle)
+        assertEquals(listOf("hindi", "punjabi"), prefsRepository.preferencesFlow.first().selectedLanguages)
+
+        // Explicit clear persists empty list ("All languages") and does not snap back to defaults
+        prefsRepository.setSelectedLanguages(emptyList())
+        assertEquals(emptyList<String>(), prefsRepository.preferencesFlow.first().selectedLanguages)
+    }
+
+    @Test
+    fun onStartCommand_whenDisabled_returnsNotSticky_andNullIntentStopsSelfImmediately() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+
+        val startResult = service.onStartCommand(
+            Intent(context, TestablePlaybackService::class.java).apply {
+                action = SdMusicPlaybackService.ACTION_START_FOREGROUND_PLAYBACK
+            },
+            0,
+            10
+        )
+        assertEquals(android.app.Service.START_NOT_STICKY, startResult)
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf)
+
+        val nullResult = service.onStartCommand(null, 0, 11)
+        assertEquals(android.app.Service.START_NOT_STICKY, nullResult)
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        assertNull(Shadows.shadowOf(nm).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun onTaskRemoved_whenDisabled_cancelsPendingNotificationRefreshes() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+        // Schedule a delayed notification refresh right before task removal
+        service.triggerNotificationRefresh(forceForeground = false)
+        val updatesBefore = service.updateNotificationCalls
+
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(1_000L, TimeUnit.MILLISECONDS)
+
+        assertEquals(updatesBefore, service.updateNotificationCalls)
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        assertNull(Shadows.shadowOf(nm).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun listenTogetherSessionManager_withStalePersistedRecord_doesNotReportActiveRoom() {
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            com.google.firebase.FirebaseApp.initializeApp(context)
+        }
+        val app = ApplicationProvider.getApplicationContext<com.sdmusic.app.SdMusicApplication>()
+        val store = com.sdmusic.app.data.firestore.ListenTogetherSessionStore(context)
+        store.save(
+            roomCode = "STALE123",
+            role = com.sdmusic.app.data.firestore.ListenTogetherRole.GUEST,
+            displayName = "Listener"
+        )
+        val manager = com.sdmusic.app.player.ListenTogetherSessionManager(
+            listenTogetherRepository = com.sdmusic.app.data.firestore.ListenTogetherRepository(context),
+            playerController = app.playerController,
+            networkMonitor = app.networkMonitor,
+            authClient = app.authClient,
+            sessionStore = store
+        )
+        assertFalse(manager.hasActiveRoom)
+        assertFalse(app.playerController.hasActiveListenTogetherRoom())
+        store.clear()
+    }
+
+    @Test
+    fun musicPlayerController_stopPlaybackOnTaskRemoved_marksPausedAndClearsPlayerFlow() {
+        val app = ApplicationProvider.getApplicationContext<com.sdmusic.app.SdMusicApplication>()
+        val controller = app.playerController
+        controller.stopPlaybackOnTaskRemoved()
+        assertTrue(controller.isUserPaused())
+        assertNull(controller.activePlayerFlow.value)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller

@@ -229,7 +229,7 @@ data class ListenTogetherRoomDoc(
 
     companion object {
         const val ROOM_CODE_LENGTH = 8
-        const val MAX_PARTICIPANTS = 16
+        const val MAX_PARTICIPANTS = 8
         private const val CODE_CHARSET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
         private val VALID_ROOM_CODE_REGEX = Regex("^[A-Z0-9]{8}$")
         private val EMBEDDED_CODE_REGEX = Regex("[A-Z0-9]{8}")

@@ -490,7 +490,7 @@ private fun ConnectionStatusRow(
         else -> stringResource(R.string.listen_together_not_connected)
     }
     val statusSubtitle = when {
-        uiState.isInRoom -> "Room ${uiState.roomCode} · ${uiState.participants.size} listening"
+        uiState.isInRoom -> "Room ${uiState.roomCode} · ${uiState.participants.size}/${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listening"
         isSignedIn -> "${user!!.displayName.ifBlank { user.email }} · Ready"
         else -> stringResource(R.string.listen_together_server_subtitle)
     }
@@ -1649,7 +1649,7 @@ private fun ListenersPopupDialog(
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = "Listeners (${participants.size})",
+                    text = "Listeners (${participants.size}/${ListenTogetherRoomDoc.MAX_PARTICIPANTS})",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold
                 )

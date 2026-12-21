@@ -557,11 +557,11 @@
         },
         "participantUids": {
           "type": "array",
-          "description": "Bounded list (max 16) of authenticated participant UIDs currently in the room."
+          "description": "Bounded list (max 8) of authenticated participant UIDs currently in the room."
         },
         "participants": {
           "type": "array",
-          "description": "Bounded list (max 16) of participant summary objects {uid, displayName, role, joinedAtMs}."
+          "description": "Bounded list (max 8) of participant summary objects {uid, displayName, role, joinedAtMs, syncPaused}."
         },
         "createdAt": {
           "type": "string",

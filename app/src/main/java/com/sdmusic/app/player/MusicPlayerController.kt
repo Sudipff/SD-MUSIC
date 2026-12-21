@@ -1500,10 +1500,29 @@ class MusicPlayerController(
             prefetchJob?.isActive != true
     }
 
+    private fun disconnectMediaControllerForTaskRemoval() {
+        attachedDirectPlayer?.removeListener(playerListener)
+        attachedDirectPlayer = null
+        mediaController?.let { controller ->
+            runCatching { controller.removeListener(playerListener) }
+        }
+        mediaController = null
+        _mediaControllerFlow.value = null
+        _activePlayerFlow.value = null
+        controllerFuture?.let { future ->
+            runCatching { MediaController.releaseFuture(future) }
+        }
+        controllerFuture = null
+    }
+
     override fun stopPlaybackOnTaskRemoved() {
         onTaskRemovedListener?.invoke()
         persistPlaybackSession(commitImmediately = true)
         stopAndDismissPlayer(clearPersistedSession = false)
+        userPausedPlayback = true
+        controllerReconnectJob?.cancel()
+        controllerReconnectJob = null
+        disconnectMediaControllerForTaskRemoval()
     }
 
     fun syncPlaybackStateFromController() {
@@ -4944,6 +4963,7 @@ class MusicPlayerController(
         autoPlayRecoveryAttempts = 0
         consecutiveAutoSkipCount = 0
         autoPlayRecoveryJob?.cancel()
+        networkReconnectJob?.cancel()
         offlineReconnectJob?.cancel()
         clearSeekRecoveryPending()
         stopPositionTicker()

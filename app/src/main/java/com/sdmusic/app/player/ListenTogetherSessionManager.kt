@@ -106,7 +106,7 @@ class ListenTogetherSessionManager(
 
     private fun attachControllerProviders() {
         playerController.hasActiveListenTogetherRoomProvider = {
-            hasActiveRoom || sessionStore?.load() != null
+            hasActiveRoom
         }
         playerController.onGuestBlockedAction = { actionLabel, execute ->
             requestGuestControlledAction(actionLabel, execute)
@@ -236,10 +236,15 @@ class ListenTogetherSessionManager(
                 val roomEndedOrMissing = rawMsg.contains("not found") ||
                     rawMsg.contains("already ended") ||
                     rawMsg.contains("invalid")
-                if (roomEndedOrMissing) {
+                val roomFull = rawMsg.contains("room is full")
+                if (roomEndedOrMissing || roomFull) {
                     resetLocalState(
                         clearPersistedSession = true,
-                        statusNote = "Previous room ${persisted.roomCode} has ended."
+                        statusNote = if (roomFull) {
+                            "Room ${persisted.roomCode} is full (max ${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listeners)."
+                        } else {
+                            "Previous room ${persisted.roomCode} has ended."
+                        }
                     )
                 } else {
                     val msg = ErrorMapper.toUserMessage(

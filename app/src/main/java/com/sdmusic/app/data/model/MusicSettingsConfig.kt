@@ -20,6 +20,8 @@ fun normalizeAudioQuality(kbps: Int): Int =
 fun formatAudioQualityLabel(kbps: Int): String =
     if (kbps == 64) "64 kbps (Default)" else "$kbps kbps"
 
+val DEFAULT_MUSIC_LANGUAGES: List<String> = listOf("bengali", "hindi", "punjabi")
+
 private val VALID_MUSIC_LANGUAGE_IDS: Set<String> =
     MUSIC_LANGUAGE_OPTIONS.map { it.id }.toSet()
 
