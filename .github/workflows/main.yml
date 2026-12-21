@@ -6,8 +6,6 @@ on:
 
 jobs:
   build:
-    outputs:
-      version_tag: ${{ steps.semver.outputs.new_tag }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,13 +36,13 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ ! -f apple/google-services.json ]; then
+          if [ ! -f app/google-services.json ]; then
             if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf "%s\n" "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-              printf "%s" "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
             else
-              echo "::error::app/google-services.json is missing. Commit app/google-services.json or set the GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_BASE64 secrets."
+              echo "::error::app/google-services.json is missing. Commit app/google-services.json or add the GOOGLE_SERVICES_JSON GitHub secret."
               exit 1
             fi
           fi
@@ -56,17 +54,16 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ ! -f ${GITHUB_WORKSPACE}/my-release.jks ]; then
+          if [ ! -f "${{ github.workspace }}/my-release.jks" ]; then
             if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-              printf "%s" "$ANDROID_KEYSTORE_BASE64" | base64 -d > ${GITHUB_WORKSPACE}/my-release.jks
+              printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-release.jks"
             else
-              echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing. Add ANDROID_KEYSTORE_BASE64 to your GitHub secrets."
+              echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub repository secrets."
               exit 1
             fi
           fi
-
           if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::One or more release signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing. Add them to your GitHub secrets."
+            echo "::error::One or more release signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing."
             exit 1
           fi
 
@@ -98,7 +95,7 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: ${{ needs.build.outputs.version_tag }}
+          tag_name: v1.0.0
           files: "**/*.apk"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
