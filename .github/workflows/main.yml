@@ -18,8 +18,8 @@ jobs:
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
           minor_pattern: "(MINOR)"
-          format: "${major}.${minor}.${patch}-${inc}" 
-      
+          format: "${major}.${minor}.${patch}-${inc}"
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
@@ -59,7 +59,7 @@ jobs:
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             printf "%s" "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "${{ github.workspace }}/app/google-services.json"
           else
-            echo "::error::google-services.json is missing."
+            echo "Error: google-services.json is missing."
             exit 1
           fi
 
@@ -77,21 +77,21 @@ jobs:
           name: SD MUSIC.APK
           path: app/build/outputs/apk/release/app-release.apk
 
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download Release APK
-        uses: actions/download-artifact@v4
-        with:
-          name:  SD MUSIC.APK
+release:
+  needs: build
+  runs-on: ubuntu-latest
+  permissions:
+    contents: write
+  steps:
+    - name: Download Release APK
+      uses: actions/download-artifact@v4
+      with:
+        name: SD MUSIC.APK
 
-      - name: Publish Release
-        uses: softprops/action-gh-release@v1
-        with:
-             tag_name: ${{ github.ref_name }}
-          files:  SD MUSIC.APK
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Publish Release
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: ${{ github.ref_name }}
+        files: SD MUSIC.APK
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
