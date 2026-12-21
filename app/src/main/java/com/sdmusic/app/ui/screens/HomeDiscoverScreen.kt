@@ -193,15 +193,10 @@ fun HomeDiscoverScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val isCompactLandscapeHeader = responsive.isLandscape
-        val compactLandscapeTopClearance = if (statusTopPad > 0.dp) {
-            (statusTopPad * 0.35f).coerceIn(6.dp, 12.dp)
-        } else {
-            2.dp
-        }
         val effectiveHeaderTopPad = maxOf(
             measuredHeaderTopPad,
             if (isCompactLandscapeHeader) {
-                compactLandscapeTopClearance + 50.dp
+                statusTopPad + 56.dp
             } else {
                 statusTopPad + 62.dp
             }
@@ -901,8 +896,8 @@ fun HomeDiscoverScreen(
                     .padding(
                         start = hPad,
                         end = hPad,
-                        top = if (isCompactLandscapeHeader) 2.dp else 9.dp,
-                        bottom = if (isCompactLandscapeHeader) 2.dp else 9.dp
+                        top = if (isCompactLandscapeHeader) 4.dp else 9.dp,
+                        bottom = if (isCompactLandscapeHeader) 4.dp else 9.dp
                     )
             )
         }

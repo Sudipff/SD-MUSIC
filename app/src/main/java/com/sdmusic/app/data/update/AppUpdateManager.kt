@@ -1056,7 +1056,15 @@ class AppUpdateManager(
         val safeApkUrl = bestApkAsset?.downloadUrl?.let { validateSafeHttpsUrl(it) }
 
         val cleanNotes = bodyText
+            .lineSequence()
+            .filterNot { line ->
+                val trimmedLine = line.trim()
+                VERSION_CODE_LINE_REGEX.matches(trimmedLine) ||
+                    RELEASE_HEADER_LINE_REGEX.matches(trimmedLine)
+            }
+            .joinToString("\n")
             .replace(Regex("^#+\\s*", RegexOption.MULTILINE), "")
+            .replace(Regex("\n{3,}"), "\n\n")
             .trim()
             .take(MAX_RELEASE_NOTES_LEN)
 
@@ -1113,6 +1121,8 @@ class AppUpdateManager(
         private const val MAX_RELEASE_NOTES_LEN = 1_200
         private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
         private val VERSION_CODE_BODY_REGEX = Regex("(?:versionCode|version_code)\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        private val VERSION_CODE_LINE_REGEX = Regex("^(?:\\*{1,2})?(?:versionCode|version_code)(?:\\*{1,2})?\\s*[:=]\\s*\\d+(?:\\*{1,2})?$", RegexOption.IGNORE_CASE)
+        private val RELEASE_HEADER_LINE_REGEX = Regex("^Release\\s+v?\\d+(?:\\.\\d+)+(?:[-+][A-Za-z0-9._-]+)?$", RegexOption.IGNORE_CASE)
 
         internal fun isGitHubApiUrl(url: String): Boolean {
             val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false

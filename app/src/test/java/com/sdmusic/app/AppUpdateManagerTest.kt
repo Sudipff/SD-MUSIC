@@ -316,9 +316,9 @@ class AppUpdateManagerTest {
         )
 
         val available = manager.checkForUpdate(isManual = false) as AppUpdateStatus.Available
+        manager.setAppForegroundState(false)
         assertTrue(manager.startApkDownload(available.manifest))
         manager.moveDownloadToBackground()
-        manager.setAppForegroundState(false)
 
         var attempts = 0
         while (manager.uiState.value.status !is AppUpdateStatus.ReadyToInstall && attempts < 100) {
@@ -525,5 +525,38 @@ class AppUpdateManagerTest {
         assertEquals("1.0.2", (newerStatus as AppUpdateStatus.Available).manifest.versionName)
         assertTrue(manager.uiState.value.showUpdateDialog)
         assertFalse(manager.uiState.value.showHomeInstallBanner)
+    }
+
+    @Test
+    fun parseManifest_hidesVersionCodeAndReleaseHeaderFromDisplayedNotes() {
+        val manager = AppUpdateManager(
+            baseHttpClient = OkHttpClient(),
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 10,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+        val rawJson = """
+            {
+              "tag_name": "v1.0.3",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v1.0.3",
+              "body": "Release v1.0.3\n• Landscape header status bar fix\n• More playlists in From the community\n\nversionCode: 15",
+              "assets": [
+                {
+                  "name": "app-release.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v1.0.3/app-release.apk",
+                  "size": 15200000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val manifest = manager.parseManifest(rawJson)
+        assertEquals(15, manifest.versionCode)
+        assertEquals("1.0.3", manifest.versionName)
+        assertFalse(manifest.releaseNotes.contains("versionCode", ignoreCase = true))
+        assertFalse(manifest.releaseNotes.contains("Release v1.0.3", ignoreCase = true))
+        assertTrue(manifest.releaseNotes.contains("• Landscape header status bar fix"))
+        assertTrue(manifest.releaseNotes.contains("• More playlists in From the community"))
     }
 }

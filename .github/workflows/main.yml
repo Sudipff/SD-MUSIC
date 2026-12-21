@@ -45,6 +45,28 @@ jobs:
             exit 1
           fi
 
+      - name: Generate release notes
+        env:
+          VERSION_TAG: ${{ steps.semver.outputs.version_tag }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$VERSION_TAG" | head -n 1 || true)"
+          echo "Previous tag: ${PREV_TAG:-<none>}"
+          if [ -n "$PREV_TAG" ] && git rev-parse "$PREV_TAG" >/dev/null 2>&1; then
+            NOTES="$(git log --no-merges --pretty=format:'• %s' "${PREV_TAG}..HEAD" | grep -vE '^• [[:space:]]*$' | head -n 15 || true)"
+          else
+            NOTES="$(git log --no-merges -n 15 --pretty=format:'• %s' | grep -vE '^• [[:space:]]*$' || true)"
+          fi
+          if [ -z "$NOTES" ]; then
+            NOTES="• Bug fixes and performance improvements."
+          fi
+          {
+            printf '%s\n\n' "$NOTES"
+            printf 'versionCode: %s\n' "$VERSION_CODE"
+          } > release-notes.md
+          echo "--- Generated release-notes.md ---"
+          cat release-notes.md
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
@@ -117,6 +139,13 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
+      - name: Upload Release Notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   release:
     needs: build
     runs-on: ubuntu-latest
@@ -129,6 +158,12 @@ jobs:
           name: app-release
           path: release-apk
 
+      - name: Download Release Notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: release-meta
+
       - name: Publish Release
         uses: softprops/action-gh-release@v3
         with:
@@ -137,9 +172,7 @@ jobs:
           make_latest: "true"
           fail_on_unmatched_files: true
           name: "SD MUSIC ${{ needs.build.outputs.version_tag }}"
-          body: |
-            Release ${{ needs.build.outputs.version_tag }}
-            versionCode: ${{ needs.build.outputs.version_code }}
+          body_path: release-meta/release-notes.md
           files: "release-apk/*.apk"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
