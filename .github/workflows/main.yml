@@ -18,13 +18,8 @@ jobs:
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
           minor_pattern: "(MINOR)"
-          format: "${major}.${minor}.${patch}-${inc}"
-
-      - name: Bump version
-        uses: phips28/gh-action-bump-version@master
-        with:
-          target-branch: 'main'
-
+          format: "${major}.${minor}.${patch}-${inc}" 
+      
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
