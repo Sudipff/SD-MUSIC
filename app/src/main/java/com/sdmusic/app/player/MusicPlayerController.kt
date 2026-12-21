@@ -634,9 +634,8 @@ class MusicPlayerController(
                     !streams[idx].mimeType.startsWith("video/", ignoreCase = true)
             }
             if (_state.value.isMediaTypeVideo && !hasUntriedAudioFallback) {
-                Log.w("SdMusicVideo", "Video playback/codec error encountered; gracefully falling back to artwork/audio", error)
-                _state.update { it.copy(videoPlaybackError = true, isBuffering = false, isPlaying = false) }
-                return
+                Log.w("SdMusicVideo", "Video playback/codec error encountered; continuing recovery/fallback", error)
+                _state.update { it.copy(videoPlaybackError = true) }
             }
             val httpCode = ErrorMapper.findHttpStatusCode(error)
             val currentStreamData = _state.value.streamData
@@ -2028,6 +2027,7 @@ class MusicPlayerController(
                 isPlayableReady = false,
                 isPlayingOffline = false,
                 isActiveTrackCached = false,
+                videoPlaybackError = false,
                 playbackError = null,
                 streamData = null,
                 lyricsData = null
@@ -2744,9 +2744,18 @@ class MusicPlayerController(
         if (stBeforePrepare.selectedStreamIdx != streamIdx ||
             !stBeforePrepare.isBuffering ||
             stBeforePrepare.isPlayableReady ||
+            stBeforePrepare.videoPlaybackError ||
             stBeforePrepare.playbackError != null
         ) {
-            _state.update { it.copy(selectedStreamIdx = streamIdx, isBuffering = true, isPlayableReady = false, playbackError = null) }
+            _state.update {
+                it.copy(
+                    selectedStreamIdx = streamIdx,
+                    isBuffering = true,
+                    isPlayableReady = false,
+                    videoPlaybackError = false,
+                    playbackError = null
+                )
+            }
         }
         if (startPositionMs > 0L) {
             lastSeekTargetSec = startPositionMs / 1000.0
@@ -2890,8 +2899,10 @@ class MusicPlayerController(
                     isBuffering = stNow.isBuffering
                 )
                 if (basicReady) {
+                    val isLongAudio = (track.durationSeconds ?: 0) >= 900 ||
+                        _progressState.value.durationSec >= 900.0
                     val slowYield = shouldYieldBackgroundCacheForSlowNetwork(
-                        isConstrainedNetwork = isConstrainedBandwidthNow(),
+                        isConstrainedNetwork = isConstrainedBandwidthNow() || isLongAudio,
                         bufferedAheadMs = playerBufferedAheadMs(),
                         bufferedPercent = _progressState.value.bufferedPercent
                     )
@@ -4297,10 +4308,10 @@ class MusicPlayerController(
         val clampedMs = (clamped * 1000.0).toLong().coerceAtLeast(0L)
         lastSeekTargetSec = clamped
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
-        if (playerMatchesActive) {
+        val activeTrack = st.activeTrack
+        if (playerMatchesActive && activeTrack != null && player != null && inspectPlayer != null) {
             fullTrackCacheJob?.cancel()
-            val activeTrack = st.activeTrack!!
-            if (inspectPlayer!!.playWhenReady) {
+            if (inspectPlayer.playWhenReady) {
                 isSeekRecoveryPending = true
                 expectingAutoPlay = true
                 seekRecoveryTargetMs = clampedMs
@@ -4310,11 +4321,11 @@ class MusicPlayerController(
                 clearSeekRecoveryPending()
             }
             if (!st.streamLoading) {
-                player!!.volume = 1f
+                player.volume = 1f
             }
             suppressNextExternalSeekCallback = true
             try {
-                player!!.seekTo(clampedMs)
+                player.seekTo(clampedMs)
             } finally {
                 suppressNextExternalSeekCallback = false
             }

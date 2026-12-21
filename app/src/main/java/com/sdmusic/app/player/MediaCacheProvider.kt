@@ -442,14 +442,22 @@ object MediaCacheProvider {
 
         fun cacheRange(pos: Long, len: Long) {
             if (len <= 0L || !shouldContinue()) return
-            val builder = DataSpec.Builder()
-                .setUri(Uri.parse(streamUrl))
-                .setPosition(pos)
-                .setLength(len)
-            if (!customCacheKey.isNullOrBlank()) {
-                builder.setKey(customCacheKey)
+            val chunkSize = 8L * 1024L * 1024L
+            var cursor = pos
+            var remaining = len
+            while (remaining > 0L && shouldContinue()) {
+                val step = minOf(remaining, chunkSize)
+                val builder = DataSpec.Builder()
+                    .setUri(Uri.parse(streamUrl))
+                    .setPosition(cursor)
+                    .setLength(step)
+                if (!customCacheKey.isNullOrBlank()) {
+                    builder.setKey(customCacheKey)
+                }
+                CacheWriter(cacheDataSource, builder.build(), null, progressListener).cache()
+                cursor += step
+                remaining -= step
             }
-            CacheWriter(cacheDataSource, builder.build(), null, progressListener).cache()
         }
 
         return try {

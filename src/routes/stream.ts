@@ -27,11 +27,18 @@ async function fetchAllowlistedWithRedirects(
         blockedHost: safeLogHost(currentUrl),
       };
     }
-    const res = await fetch(currentUrl, {
-      headers: buildUpstreamMediaHeaders(currentUrl, range),
-      redirect: "manual",
-      signal: AbortSignal.timeout(15_000),
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        headers: buildUpstreamMediaHeaders(currentUrl, range),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
       if (!location) {

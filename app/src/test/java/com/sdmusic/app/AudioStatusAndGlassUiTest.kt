@@ -793,7 +793,7 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("listen_together_listeners_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("Listeners (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Listeners (2/8)").assertIsDisplayed()
         composeRule.onNodeWithText("Sayan (You)").assertIsDisplayed()
         composeRule.onNodeWithText("Aritra").assertIsDisplayed()
     }

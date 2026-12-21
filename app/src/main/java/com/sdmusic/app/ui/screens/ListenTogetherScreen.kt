@@ -491,7 +491,7 @@ private fun ConnectionStatusRow(
     }
     val statusSubtitle = when {
         uiState.isInRoom -> "Room ${uiState.roomCode} · ${uiState.participants.size}/${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listening"
-        isSignedIn -> "${user!!.displayName.ifBlank { user.email }} · Ready"
+        isSignedIn -> "${user?.displayName?.ifBlank { user.email }.orEmpty()} · Ready"
         else -> stringResource(R.string.listen_together_server_subtitle)
     }
 
@@ -1292,12 +1292,13 @@ private fun ActiveRoomContent(
                     val hasKnownDuration = stableTotalSec > 0.0
                     val safeMaxSec = max(stableTotalSec, 1.0)
                     val sliderValueRange = 0f..safeMaxSec.toFloat()
+                    val pendingSeekSnapshot = pendingSeekTargetSec
                     val curSec = when {
                         !hasKnownDuration -> 0.0
                         isDraggingSlider && playbackControlsEnabled ->
                             sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
-                        pendingSeekTargetSec != null ->
-                            pendingSeekTargetSec!!.coerceIn(0.0, safeMaxSec)
+                        pendingSeekSnapshot != null ->
+                            pendingSeekSnapshot.coerceIn(0.0, safeMaxSec)
                         else -> effectiveProgressPosSec.coerceIn(0.0, safeMaxSec)
                     }
 

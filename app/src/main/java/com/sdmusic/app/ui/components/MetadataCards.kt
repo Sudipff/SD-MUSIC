@@ -166,7 +166,10 @@ fun TrackMetadataCard(
                         contentDescription = track.title,
                         modifier = Modifier.fillMaxSize(),
                         shape = ArtworkShape.ROUNDED,
-                        decodeSizePx = 192
+                        decodeSizePx = 192,
+                        fallbackUrl = track.videoId.takeIf { it.isNotBlank() }?.let {
+                            "https://i.ytimg.com/vi/$it/hqdefault.jpg"
+                        }
                     )
                 }
 
@@ -285,7 +288,10 @@ fun TrackMetadataCard(
                                     url = rel.thumbnail,
                                     contentDescription = rel.title,
                                     decodeSizePx = 128,
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(38.dp),
+                                    fallbackUrl = rel.videoId?.takeIf { it.isNotBlank() }?.let {
+                                        "https://i.ytimg.com/vi/$it/hqdefault.jpg"
+                                    }
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -572,7 +578,10 @@ fun ArtistMetadataCard(
                                     url = song.thumbnail,
                                     contentDescription = song.title,
                                     decodeSizePx = 128,
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(38.dp),
+                                    fallbackUrl = song.videoId?.takeIf { it.isNotBlank() }?.let {
+                                        "https://i.ytimg.com/vi/$it/hqdefault.jpg"
+                                    }
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

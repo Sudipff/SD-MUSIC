@@ -964,7 +964,8 @@ private fun ListenTogetherScreenRoute(viewModel: MusicViewModel) {
         hasMiniPlayer = false,
         onBack = onBack,
         onConnect = {
-            if (authState.user != null && authState.user!!.id.isNotBlank()) {
+            val currentUser = authState.user
+            if (currentUser != null && currentUser.id.isNotBlank()) {
                 viewModel.openLogin()
             } else {
                 viewModel.connectListenTogetherAccount(context)
@@ -1347,8 +1348,9 @@ private fun TrackOverlaysHost(viewModel: MusicViewModel) {
             },
             onOpenAlbum = {
                 val album = menuTrack.album
-                if (!album?.browseId.isNullOrBlank()) {
-                    viewModel.openAlbum(album!!.browseId!!, album.name)
+                val albumBrowseId = album?.browseId?.takeIf { it.isNotBlank() }
+                if (album != null && albumBrowseId != null) {
+                    viewModel.openAlbum(albumBrowseId, album.name)
                 } else {
                     viewModel.openSearchScreen()
                     viewModel.submitSearch(album?.name?.ifBlank { menuTrack.title } ?: menuTrack.title)

@@ -8,6 +8,7 @@ import com.sdmusic.app.player.MediaCacheProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Observes real-time device network connectivity via ConnectivityManager
@@ -36,7 +37,7 @@ class NetworkMonitor(context: Context) {
             lastNetwork = network
             if (switched) {
                 MediaCacheProvider.evictIdleStreamConnections()
-                _networkEpoch.value = _networkEpoch.value + 1L
+                _networkEpoch.update { it + 1L }
             }
             _isOnline.value = checkCurrentConnectivity()
             _isConstrainedNetwork.value = checkConstrainedNetwork()

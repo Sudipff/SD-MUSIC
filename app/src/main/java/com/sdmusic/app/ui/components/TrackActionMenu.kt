@@ -59,13 +59,14 @@ fun TrackOverflowMenuButton(
                     }
                 )
                 val artistRef = item.artists.firstOrNull { !it.browseId.isNullOrBlank() }
-                if (artistRef != null && onOpenArtist != null) {
+                val artistBrowseId = artistRef?.browseId?.takeIf { it.isNotBlank() }
+                if (artistRef != null && artistBrowseId != null && onOpenArtist != null) {
                     DropdownMenuItem(
                         text = { Text("Go to artist") },
                         leadingIcon = { Icon(Icons.Rounded.Person, null) },
                         onClick = {
                             expanded = false
-                            onOpenArtist(artistRef.browseId!!, artistRef.name)
+                            onOpenArtist(artistBrowseId, artistRef.name)
                         }
                     )
                 }

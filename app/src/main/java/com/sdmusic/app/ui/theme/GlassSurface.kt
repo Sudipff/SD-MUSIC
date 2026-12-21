@@ -1128,7 +1128,7 @@ fun BlurredAlbumBackdrop(
         }
     }
 
-    val rawUrl = artworkUrl.orEmpty()
+    val rawUrl = com.sdmusic.app.ui.components.normalizeArtworkUrl(artworkUrl)
     val effectiveTransitionState = remember(transitionKey, rawUrl) {
         BackdropTransitionState(
             transitionKey = transitionKey ?: rawUrl,

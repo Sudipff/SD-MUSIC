@@ -170,7 +170,7 @@ class CacheFirstAndShimmerUiTest {
                 !vm1.uiState.value.spotlightMetadataLoading &&
                 vm1.uiState.value.songMixes.isNotEmpty() &&
                 vm1.uiState.value.homeSections.isNotEmpty() &&
-                diskCacheStore.loadHomeFeed("ytmusic|all|") != null
+                diskCacheStore.loadHomeFeed("ytmusic|all|bengali,hindi,punjabi") != null
         }
         assertTrue("First launch should hit network", hits1.get() > 0)
         val launch1FirstTitle = vm1.uiState.value.songMixes.first().title
@@ -202,7 +202,7 @@ class CacheFirstAndShimmerUiTest {
                 vm3.uiState.value.loadingNextSectionLabel == null &&
                 !vm3.uiState.value.spotlightMetadataLoading &&
                 vm3.uiState.value.songMixes.firstOrNull()?.title?.startsWith("Gen2") == true &&
-                diskCacheStore.loadHomeFeed("ytmusic|all|")?.discover?.songMixes?.firstOrNull()?.title?.startsWith("Gen2") == true
+                diskCacheStore.loadHomeFeed("ytmusic|all|bengali,hindi,punjabi")?.discover?.songMixes?.firstOrNull()?.title?.startsWith("Gen2") == true
         }
         assertTrue("Manual refresh must hit network", hits3.get() > 0)
 
@@ -329,7 +329,7 @@ class CacheFirstAndShimmerUiTest {
             "Home shelves below should also be refreshed with new Gen2 IDs",
             refreshed.homeSections.flatMap { it.items }.none { it.videoId in gen1ShelfIds }
         )
-        val cachedAfterRefresh = diskCacheStore.loadHomeFeed("ytmusic|all|")
+        val cachedAfterRefresh = diskCacheStore.loadHomeFeed("ytmusic|all|bengali,hindi,punjabi")
         assertTrue(
             "Disk cache snapshot should persist refreshed Gen2 shelves",
             cachedAfterRefresh?.discover?.homeSections?.all { shelf ->

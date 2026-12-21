@@ -13,7 +13,9 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,46 +55,107 @@ private val ARTWORK_CONTAINER_BG = Color(0x1F1E293B)
 
 private val GOOGLE_WH_REGEX = Regex("=w(\\d+)-h(\\d+)")
 private val GOOGLE_S_REGEX = Regex("=s(\\d+)(?=[-?&#]|$)")
+private val YT_LETTERBOX_THUMB_REGEX = Regex(
+    "^(https://i\\d*\\.ytimg\\.com/vi/[^/?#]+/)(hqdefault|sddefault)\\.(jpg|webp)$",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun normalizeArtworkUrl(url: String?): String {
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    return when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+        else -> trimmed
+    }
+}
 
 internal fun upgradeArtworkUrl(url: String, targetSizePx: Int): String {
-    if (url.isBlank()) return url
-    val isGoogleCdn = url.contains("googleusercontent.com", ignoreCase = true) ||
-        url.contains("ggpht.com", ignoreCase = true)
-    if (!isGoogleCdn) return url
+    val normalized = normalizeArtworkUrl(url)
+    if (normalized.isBlank()) return normalized
+    val isGoogleCdn = normalized.contains("googleusercontent.com", ignoreCase = true) ||
+        normalized.contains("ggpht.com", ignoreCase = true)
+    if (!isGoogleCdn) return normalized
 
     val desired = when {
         targetSizePx >= 800 -> 1080
         else -> 544
     }
 
-    GOOGLE_WH_REGEX.find(url)?.let { match ->
+    GOOGLE_WH_REGEX.find(normalized)?.let { match ->
         val w = match.groupValues[1].toIntOrNull() ?: 0
         val h = match.groupValues[2].toIntOrNull() ?: 0
-        if (w in 1 until desired || h in 1 until desired) {
-            return url.replaceRange(match.range, "=w$desired-h$desired")
+        if (w == h && w in 1 until desired) {
+            return normalized.replaceRange(match.range, "=w$desired-h$desired")
         }
-        return url
+        if (w > 0 && h > 0 && minOf(w, h) < desired) {
+            val ratio = desired.toDouble() / minOf(w, h).toDouble()
+            val newW = (w * ratio).roundToInt().coerceAtMost(1440)
+            val newH = (h * ratio).roundToInt().coerceAtMost(1440)
+            return normalized.replaceRange(match.range, "=w$newW-h$newH")
+        }
+        return normalized
     }
 
-    GOOGLE_S_REGEX.find(url)?.let { match ->
+    GOOGLE_S_REGEX.find(normalized)?.let { match ->
         val s = match.groupValues[1].toIntOrNull() ?: 0
         if (s in 1 until desired) {
-            return url.replaceRange(match.range, "=s$desired")
+            return normalized.replaceRange(match.range, "=s$desired")
         }
     }
 
-    return url
+    return normalized
+}
+
+internal fun buildArtworkCandidateUrls(
+    url: String?,
+    fallbackUrl: String?,
+    targetSizePx: Int
+): List<String> {
+    val candidates = LinkedHashSet<String>()
+
+    fun addExpandedCandidates(rawUrl: String) {
+        val clean = normalizeArtworkUrl(rawUrl)
+        if (clean.isBlank()) return
+
+        val ytMatch = YT_LETTERBOX_THUMB_REGEX.matchEntire(clean)
+        if (ytMatch != null) {
+            val prefix = ytMatch.groupValues[1]
+            val ext = ytMatch.groupValues[3].lowercase()
+            if (targetSizePx >= 240) {
+                candidates.add("${prefix}hq720.$ext")
+            }
+            candidates.add("${prefix}mqdefault.$ext")
+            candidates.add(clean)
+            return
+        }
+
+        val upgraded = upgradeArtworkUrl(clean, targetSizePx)
+        if (upgraded.isNotBlank()) {
+            candidates.add(upgraded)
+        }
+        candidates.add(clean)
+    }
+
+    if (!url.isNullOrBlank()) {
+        addExpandedCandidates(url)
+    }
+    if (!fallbackUrl.isNullOrBlank()) {
+        addExpandedCandidates(fallbackUrl)
+    }
+    return candidates.toList()
 }
 
 private fun isLowResYoutubeFallback(url: String): Boolean =
-    url.contains("i.ytimg.com/", ignoreCase = true) && url.contains("/hqdefault.jpg", ignoreCase = true)
+    url.contains("i.ytimg.com/", ignoreCase = true) &&
+        (url.contains("/hqdefault.jpg", ignoreCase = true) || url.contains("/mqdefault.jpg", ignoreCase = true))
 
 internal fun resolvePreferredTrackArtworkUrl(
     trackThumbnail: String,
     detailsThumbnail: String?
 ): String {
-    val base = trackThumbnail.trim()
-    val detail = detailsThumbnail?.trim().orEmpty()
+    val base = normalizeArtworkUrl(trackThumbnail)
+    val detail = normalizeArtworkUrl(detailsThumbnail)
     if (base.isBlank()) return detail
     if (detail.isBlank()) return base
     if (isLowResYoutubeFallback(base) && !isLowResYoutubeFallback(detail)) {
@@ -108,7 +171,10 @@ fun ArtworkImage(
     modifier: Modifier = Modifier,
     shape: ArtworkShape = ArtworkShape.ROUNDED,
     fallbackIconSize: Dp = 24.dp,
-    decodeSizePx: Int = 256
+    decodeSizePx: Int = 256,
+    fallbackUrl: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    isOffline: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -125,25 +191,42 @@ fun ArtworkImage(
             .coerceIn(256, 1080)
     }
 
-    val resolvedUrl = remember(url, crispDecodePx) {
-        if (url.isNullOrBlank()) null
-        else upgradeArtworkUrl(url, if (crispDecodePx > 0) crispDecodePx else 544)
+    val candidateUrls = remember(url, fallbackUrl, crispDecodePx) {
+        buildArtworkCandidateUrls(
+            url = url,
+            fallbackUrl = fallbackUrl,
+            targetSizePx = if (crispDecodePx > 0) crispDecodePx else 544
+        )
     }
 
-    var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
-    var isImageLoading by remember(resolvedUrl) { mutableStateOf(!resolvedUrl.isNullOrBlank()) }
+    var candidateIndex by remember(candidateUrls) { mutableIntStateOf(0) }
+    var loadFailed by remember(candidateUrls) { mutableStateOf(false) }
 
-    val imageRequest = remember(context, resolvedUrl, crispDecodePx) {
-        if (resolvedUrl.isNullOrBlank()) null
+    val activeUrl = candidateUrls.getOrNull(candidateIndex)
+    var isImageLoading by remember(candidateUrls, candidateIndex) { mutableStateOf(!activeUrl.isNullOrBlank()) }
+
+    LaunchedEffect(isOffline, candidateUrls) {
+        if (!isOffline && loadFailed && candidateUrls.isNotEmpty()) {
+            candidateIndex = 0
+            loadFailed = false
+            isImageLoading = true
+        }
+    }
+
+    val coilScale = if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL
+
+    val imageRequest = remember(context, activeUrl, crispDecodePx, coilScale) {
+        if (activeUrl.isNullOrBlank()) null
         else {
-            val cacheKey = if (crispDecodePx > 0) "${resolvedUrl}_$crispDecodePx" else resolvedUrl
+            val scaleTag = if (coilScale == Scale.FIT) "fit" else "fill"
+            val cacheKey = if (crispDecodePx > 0) "${activeUrl}_${crispDecodePx}_$scaleTag" else "${activeUrl}_$scaleTag"
             ImageRequest.Builder(context)
-                .data(resolvedUrl)
+                .data(activeUrl)
                 .memoryCacheKey(cacheKey)
-                .diskCacheKey(resolvedUrl)
+                .diskCacheKey(activeUrl)
                 .allowRgb565(false)
                 .precision(Precision.AUTOMATIC)
-                .scale(Scale.FIT)
+                .scale(coilScale)
                 .crossfade(100)
                 .apply {
                     if (crispDecodePx > 0) size(crispDecodePx)
@@ -179,13 +262,18 @@ fun ArtworkImage(
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
                 filterQuality = FilterQuality.High,
                 onLoading = { isImageLoading = true },
                 onSuccess = { isImageLoading = false },
                 onError = {
-                    isImageLoading = false
-                    loadFailed = true
+                    if (candidateIndex + 1 < candidateUrls.size) {
+                        candidateIndex += 1
+                        isImageLoading = true
+                    } else {
+                        isImageLoading = false
+                        loadFailed = true
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )

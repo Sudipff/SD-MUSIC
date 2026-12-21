@@ -2286,11 +2286,11 @@ class MusicViewModel(
                             )
                             newTracks = withContext(Dispatchers.Default) {
                                 fresh.recommendations
-                                    .filter { it.videoId != null && it.videoId !in existingIds && it.videoId !in hiddenIds }
-                                    .take(8)
-                                    .map { item ->
+                                    .mapNotNull { item ->
+                                        val vid = item.videoId ?: return@mapNotNull null
+                                        if (vid in existingIds || vid in hiddenIds) return@mapNotNull null
                                         MusicAlbumTrack(
-                                            videoId = item.videoId!!,
+                                            videoId = vid,
                                             title = item.title,
                                             artists = item.artists,
                                             duration = item.duration,
@@ -2299,6 +2299,7 @@ class MusicViewModel(
                                             isExplicit = item.isExplicit
                                         )
                                     }
+                                    .take(8)
                             }
                         }
 

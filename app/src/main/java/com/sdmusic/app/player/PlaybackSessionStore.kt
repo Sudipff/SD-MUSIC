@@ -159,7 +159,6 @@ class PlaybackSessionStore(private val context: Context) {
         if (queue.isEmpty()) return listOf(activeTrack) to 0
         val idx = currentTrackIndex.takeIf { it in queue.indices && queue[it].videoId == activeTrack.videoId }
             ?: queue.indexOfFirst { it.videoId == activeTrack.videoId }
-            ?: -1
         if (idx < 0) {
             val combined = (listOf(activeTrack) + queue).take(MAX_PERSISTED_QUEUE_SIZE)
             return combined to 0

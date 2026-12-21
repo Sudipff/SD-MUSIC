@@ -351,6 +351,7 @@ fun HomeDiscoverScreen(
                                                 HomeSongMixRow(
                                                     item = item,
                                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
                                                     onClick = { onItemClick(item, filteredSongMixes) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -367,6 +368,7 @@ fun HomeDiscoverScreen(
                                     HomeSongMixRow(
                                         item = item,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isOffline = uiState.isOffline,
                                         hPad = hPad,
                                         onClick = { onItemClick(item, filteredSongMixes) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -410,7 +412,8 @@ fun HomeDiscoverScreen(
                                             contentDescription = artist.title,
                                             modifier = Modifier.size(artistCircleSize),
                                             shape = ArtworkShape.CIRCLE,
-                                            decodeSizePx = 240
+                                            decodeSizePx = 240,
+                                            isOffline = uiState.isOffline
                                         )
                                         Text(
                                             text = artist.title,
@@ -475,6 +478,7 @@ fun HomeDiscoverScreen(
                                         item = item,
                                         cardSize = shelfCardSize,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isOffline = uiState.isOffline,
                                         onClick = { onItemClick(item, shelf.items) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -544,6 +548,7 @@ fun HomeDiscoverScreen(
                                         item = item,
                                         cardSize = shelfCardSize,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isOffline = uiState.isOffline,
                                         onClick = { onItemClick(item, batchItems) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -624,6 +629,7 @@ fun HomeDiscoverScreen(
                                                 HomeSongMixRow(
                                                     item = item,
                                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
                                                     onClick = { onItemClick(item, spotlightTrackList) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -640,6 +646,7 @@ fun HomeDiscoverScreen(
                                     HomeSongMixRow(
                                         item = item,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isOffline = uiState.isOffline,
                                         hPad = hPad,
                                         onClick = { onItemClick(item, spotlightTrackList) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -710,6 +717,7 @@ fun HomeDiscoverScreen(
                             FeaturedSpotlightCard(
                                 spotlight = spotlight,
                                 cardPadding = cardPad,
+                                isOffline = uiState.isOffline,
                                 onPlaySpotlight = {
                                     onItemClick(
                                         spotlight.track,
@@ -1225,6 +1233,7 @@ private fun HomeFloatingLiquidHeader(
 private fun HomeSongMixRow(
     item: MusicSearchItem,
     isCurrent: Boolean,
+    isOffline: Boolean = false,
     hPad: Dp,
     onClick: () -> Unit,
     onMoreClick: () -> Unit
@@ -1233,6 +1242,9 @@ private fun HomeSongMixRow(
         val artist = item.artists.displayNames(item.subtitle)
         val dur = item.duration?.takeIf { it.isNotBlank() }
         if (dur != null && artist.isNotBlank()) "$artist · $dur" else artist.ifBlank { dur.orEmpty() }
+    }
+    val fallbackPosterUrl = remember(item.videoId) {
+        item.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     }
 
     Row(
@@ -1248,7 +1260,9 @@ private fun HomeSongMixRow(
             contentDescription = item.title,
             modifier = Modifier.size(52.dp),
             shape = ArtworkShape.ROUNDED,
-            decodeSizePx = 180
+            decodeSizePx = 180,
+            fallbackUrl = fallbackPosterUrl,
+            isOffline = isOffline
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -1291,11 +1305,15 @@ private fun SquareHomeCard(
     item: MusicSearchItem,
     cardSize: Dp,
     isCurrent: Boolean,
+    isOffline: Boolean = false,
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
     val subLabel = remember(item) {
         item.artists.displayNames(item.subtitle).ifBlank { item.subtitle }
+    }
+    val fallbackPosterUrl = remember(item.videoId) {
+        item.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     }
     Column(
         modifier = Modifier
@@ -1311,7 +1329,9 @@ private fun SquareHomeCard(
             contentDescription = item.title,
             modifier = Modifier.size(cardSize),
             shape = ArtworkShape.ROUNDED,
-            decodeSizePx = 360
+            decodeSizePx = 360,
+            fallbackUrl = fallbackPosterUrl,
+            isOffline = isOffline
         )
         Text(
             text = item.title,
@@ -1335,11 +1355,15 @@ private fun SquareHomeCard(
 private fun FeaturedSpotlightCard(
     spotlight: MusicDiscoverSpotlight,
     cardPadding: Dp = 12.dp,
+    isOffline: Boolean = false,
     onPlaySpotlight: () -> Unit,
     onPlayNext: () -> Unit
 ) {
     val artistLabel = remember(spotlight) {
         spotlight.track.artists.displayNames(spotlight.track.subtitle)
+    }
+    val fallbackPosterUrl = remember(spotlight.track.videoId) {
+        spotlight.track.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     }
     val shape = RoundedCornerShape(22.dp)
 
@@ -1413,7 +1437,9 @@ private fun FeaturedSpotlightCard(
                     contentDescription = spotlight.headline,
                     modifier = Modifier.size(88.dp),
                     shape = ArtworkShape.ROUNDED,
-                    decodeSizePx = 280
+                    decodeSizePx = 280,
+                    fallbackUrl = fallbackPosterUrl,
+                    isOffline = isOffline
                 )
                 Column(
                     modifier = Modifier.weight(1f),
