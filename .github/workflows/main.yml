@@ -19,12 +19,7 @@ jobs:
           major_pattern: "(MAJOR)"
           minor_pattern: "(MINOR)"
           format: "${major}.${minor}.${patch}-${inc}"
-
-      - name: Bump version
-        uses: phips28/gh-action-bump-version@master
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
+          
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
