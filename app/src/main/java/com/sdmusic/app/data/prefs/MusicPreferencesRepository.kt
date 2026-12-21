@@ -165,6 +165,22 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun toggleLanguage(langId: String): List<String> {
+        val cleanId = langId.trim().lowercase()
+        var updated: List<String> = emptyList()
+        context.musicPrefsDataStore.edit { prefs ->
+            val current = normalizeMusicLanguages(prefs[Keys.SELECTED_LANGUAGES].orEmpty().split(","))
+            val next = if (cleanId in current) {
+                current - cleanId
+            } else {
+                normalizeMusicLanguages(current + cleanId)
+            }
+            updated = next
+            prefs[Keys.SELECTED_LANGUAGES] = next.joinToString(",")
+        }
+        return updated
+    }
+
     suspend fun setPreferredAudioQuality(kbps: Int) {
         val safeQuality = normalizeAudioQuality(kbps)
         context.musicPrefsDataStore.edit { prefs ->

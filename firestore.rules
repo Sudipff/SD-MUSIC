@@ -102,6 +102,7 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              (!('keepPlaybackWhenAppClosed' in data) || data.keepPlaybackWhenAppClosed is bool) &&
+             (!('strictPlaylistMatch' in data) || data.strictPlaylistMatch is bool) &&
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60));
     }
 
@@ -363,8 +364,9 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'searchSource', 'selectedLanguages', 'preferredAudioQuality',
                          'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
-                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'keepPlaybackWhenAppClosed',
-                         'mainLyricsProvider', 'displayName', 'preferencesUpdatedAtMs', 'createdAt', 'updatedAt'
+                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'strictPlaylistMatch',
+                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'displayName',
+                         'preferencesUpdatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserPreferences(incoming());
 
@@ -376,8 +378,9 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'searchSource', 'selectedLanguages', 'preferredAudioQuality',
                          'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
-                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'keepPlaybackWhenAppClosed',
-                         'mainLyricsProvider', 'displayName', 'preferencesUpdatedAtMs', 'updatedAt'
+                         'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'strictPlaylistMatch',
+                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'displayName',
+                         'preferencesUpdatedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && settingId == 'preferences';

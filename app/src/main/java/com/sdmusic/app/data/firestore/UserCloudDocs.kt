@@ -537,7 +537,10 @@ data class TrackAudioStatusDoc(
 
 data class CloudUserSettings(
     val prefs: MusicUserPreferences,
-    val displayName: String? = null
+    val displayName: String? = null,
+    val updatedAtMs: Long = 0L,
+    val hasStrictPlaylistMatch: Boolean = true,
+    val hasKeepPlaybackWhenAppClosed: Boolean = true
 )
 
 data class CloudAccountSnapshot(

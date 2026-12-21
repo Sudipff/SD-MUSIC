@@ -622,13 +622,54 @@ class FirestoreUserDataRepository(
                         doc?.let {
                             CloudUserSettings(
                                 prefs = it.toMusicUserPreferences(),
-                                displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() }
+                                displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() },
+                                updatedAtMs = it.preferencesUpdatedAtMs,
+                                hasStrictPlaylistMatch = snapshot.contains("strictPlaylistMatch"),
+                                hasKeepPlaybackWhenAppClosed = snapshot.contains("keepPlaybackWhenAppClosed")
                             )
                         }
                     }
                 }
                 .catch { error -> handleStreamError(error, OperationType.GET, path, uid) }
         )
+    }
+
+    private suspend fun writePreferencesWithLegacyFallback(
+        docRef: com.google.firebase.firestore.DocumentReference,
+        payload: Map<String, Any>,
+        isUpdate: Boolean
+    ) {
+        val attempts = buildList {
+            add(payload)
+            if (payload.containsKey("strictPlaylistMatch")) {
+                add(payload - "strictPlaylistMatch")
+            }
+            if (payload.containsKey("keepPlaybackWhenAppClosed")) {
+                add(payload - "keepPlaybackWhenAppClosed")
+            }
+            if (payload.containsKey("strictPlaylistMatch") || payload.containsKey("keepPlaybackWhenAppClosed")) {
+                add(payload - "strictPlaylistMatch" - "keepPlaybackWhenAppClosed")
+            }
+        }.distinct()
+
+        var lastPermissionError: FirebaseFirestoreException? = null
+        for (attempt in attempts) {
+            try {
+                if (isUpdate) {
+                    docRef.update(attempt).await()
+                } else {
+                    docRef.set(attempt).await()
+                }
+                return
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    lastPermissionError = e
+                    continue
+                }
+                throw e
+            }
+        }
+        throw lastPermissionError ?: IllegalStateException("Failed to save preferences.")
     }
 
     suspend fun savePreferences(
@@ -645,11 +686,13 @@ class FirestoreUserDataRepository(
             docPath = docRef.path
             opType = OperationType.UPDATE
             try {
-                docRef.update(UserPreferencesDoc.toUpdateMap(prefs, displayName, updatedAtMs)).await()
+                val updateMap = UserPreferencesDoc.toUpdateMap(prefs, displayName, updatedAtMs)
+                writePreferencesWithLegacyFallback(docRef, updateMap, isUpdate = true)
             } catch (e: FirebaseFirestoreException) {
                 if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
                     opType = OperationType.CREATE
-                    docRef.set(UserPreferencesDoc.toCreateMap(uid, prefs, displayName, updatedAtMs)).await()
+                    val createMap = UserPreferencesDoc.toCreateMap(uid, prefs, displayName, updatedAtMs)
+                    writePreferencesWithLegacyFallback(docRef, createMap, isUpdate = false)
                 } else {
                     throw e
                 }
@@ -734,7 +777,10 @@ class FirestoreUserDataRepository(
                     )?.let {
                         CloudUserSettings(
                             prefs = it.toMusicUserPreferences(),
-                            displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() }
+                            displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() },
+                            updatedAtMs = it.preferencesUpdatedAtMs,
+                            hasStrictPlaylistMatch = prefsSnap.contains("strictPlaylistMatch"),
+                            hasKeepPlaybackWhenAppClosed = prefsSnap.contains("keepPlaybackWhenAppClosed")
                         )
                     }
                 } else {

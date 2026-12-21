@@ -378,6 +378,9 @@
         "endlessQueue": {
           "type": "boolean"
         },
+        "strictPlaylistMatch": {
+          "type": "boolean"
+        },
         "keepPlaybackWhenAppClosed": {
           "type": "boolean"
         },

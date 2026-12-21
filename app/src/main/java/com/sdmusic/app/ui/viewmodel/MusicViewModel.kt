@@ -17,6 +17,7 @@ import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.cache.StorageCacheSnapshot
+import com.sdmusic.app.data.firestore.CloudUserSettings
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
 import com.sdmusic.app.data.firestore.FirestoreUserDataRepository
 import com.sdmusic.app.data.firestore.ListenTogetherParticipant
@@ -698,11 +699,37 @@ class MusicViewModel(
 
     private fun activeUid(): String? = authClient.currentUser()?.id?.takeIf { it.isNotBlank() }
 
-    private suspend fun persistPreferencesToCloudIfSignedIn() {
+    @Volatile
+    private var lastLocalPreferencesEditMs: Long = 0L
+
+    private fun beginLocalPreferencesEdit(): Long {
+        val editMs = maxOf(System.currentTimeMillis(), lastLocalPreferencesEditMs + 1L)
+        lastLocalPreferencesEditMs = editMs
+        return editMs
+    }
+
+    private fun mergeRemotePreferences(
+        currentPrefs: MusicUserPreferences,
+        remoteSettings: CloudUserSettings
+    ): MusicUserPreferences = remoteSettings.prefs.copy(
+        strictPlaylistMatch = if (remoteSettings.hasStrictPlaylistMatch) {
+            remoteSettings.prefs.strictPlaylistMatch
+        } else {
+            currentPrefs.strictPlaylistMatch
+        },
+        keepPlaybackWhenAppClosed = if (remoteSettings.hasKeepPlaybackWhenAppClosed) {
+            remoteSettings.prefs.keepPlaybackWhenAppClosed
+        } else {
+            currentPrefs.keepPlaybackWhenAppClosed
+        }
+    )
+
+    private suspend fun persistPreferencesToCloudIfSignedIn(updatedAtMs: Long = System.currentTimeMillis()) {
+        lastLocalPreferencesEditMs = maxOf(lastLocalPreferencesEditMs, updatedAtMs)
         val uid = activeUid() ?: return
         val latest = preferencesRepository.preferencesFlow.first()
         val displayName = authClient.currentUser()?.displayName
-        firestoreUserDataRepository.savePreferences(uid, latest, displayName)
+        firestoreUserDataRepository.savePreferences(uid, latest, displayName, updatedAtMs = updatedAtMs)
     }
 
     private suspend fun migrateGuestDataIfPresent(uid: String) {
@@ -804,8 +831,11 @@ class MusicViewModel(
                             }
                         } else {
                             val currentPrefs = preferencesRepository.preferencesFlow.first()
-                            if (!currentPrefs.sameSettingsAs(remoteSettings.prefs)) {
-                                preferencesRepository.applyCloudPreferences(remoteSettings.prefs)
+                            val isStaleSnapshot = lastLocalPreferencesEditMs > 0L &&
+                                remoteSettings.updatedAtMs < lastLocalPreferencesEditMs
+                            val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
+                            if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
+                                preferencesRepository.applyCloudPreferences(mergedCloudPrefs)
                             }
                             val cloudName = remoteSettings.displayName
                             val currentUser = authClient.currentUser()
@@ -1338,11 +1368,12 @@ class MusicViewModel(
     // Preferences
     // -------------------------------------------------------------------------
     fun setSearchSource(source: MusicSearchSource) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSearchSource(source)
-                persistPreferencesToCloudIfSignedIn()
                 showNotice("Music source switched to ${source.displayName}")
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1352,12 +1383,10 @@ class MusicViewModel(
     }
 
     fun toggleLanguage(langId: String) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                val current = preferences.value.selectedLanguages
-                val next = if (langId in current) current - langId else (current + langId).take(8)
-                preferencesRepository.setSelectedLanguages(next)
-                persistPreferencesToCloudIfSignedIn()
+                val next = preferencesRepository.toggleLanguage(langId)
                 val labels = next.map { id ->
                     MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
                 }
@@ -1365,6 +1394,7 @@ class MusicViewModel(
                     if (labels.isNotEmpty()) "Prioritizing ${labels.joinToString(", ")} songs"
                     else "Music languages reset to All Languages"
                 )
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1374,11 +1404,12 @@ class MusicViewModel(
     }
 
     fun resetLanguages() {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSelectedLanguages(emptyList())
-                persistPreferencesToCloudIfSignedIn()
                 showNotice("Music languages reset to All Languages")
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1388,10 +1419,11 @@ class MusicViewModel(
     }
 
     fun setThemeMode(mode: AppThemeMode) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setThemeMode(mode)
-                persistPreferencesToCloudIfSignedIn()
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1532,11 +1564,12 @@ class MusicViewModel(
     }
 
     fun setAppMode(mode: AppMode) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setAppMode(mode)
-                persistPreferencesToCloudIfSignedIn()
                 showNotice("Switched to ${getAppModeLabel(mode)}")
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -3261,8 +3294,11 @@ class MusicViewModel(
                     firestoreUserDataRepository.savePreferences(uid, currentPrefs, user.displayName)
                 } else {
                     val currentPrefs = preferencesRepository.preferencesFlow.first()
-                    if (!currentPrefs.sameSettingsAs(remoteSettings.prefs)) {
-                        preferencesRepository.applyCloudPreferences(remoteSettings.prefs)
+                    val isStaleSnapshot = lastLocalPreferencesEditMs > 0L &&
+                        remoteSettings.updatedAtMs < lastLocalPreferencesEditMs
+                    val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
+                    if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
+                        preferencesRepository.applyCloudPreferences(mergedCloudPrefs)
                     }
                 }
                 startObservingCloudAccount(uid)
@@ -3282,68 +3318,76 @@ class MusicViewModel(
     }
 
     fun setNowPlayingStyle(style: NowPlayingStyle) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setNowPlayingStyle(style)
-            persistPreferencesToCloudIfSignedIn()
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setAppIconStyle(style: AppIconStyle) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAppIconStyle(style)
-            persistPreferencesToCloudIfSignedIn()
             showNotice("App icon theme set to ${style.label}")
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setLyricsStyle(style: LyricsStyle) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setLyricsStyle(style)
-            persistPreferencesToCloudIfSignedIn()
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setAnimatedLyricsBackground(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAnimatedLyricsBackground(enabled)
-            persistPreferencesToCloudIfSignedIn()
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setPulseToTheBeat(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setPulseToTheBeat(enabled)
-            persistPreferencesToCloudIfSignedIn()
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setEndlessQueue(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
         playerController.setEndlessQueue(enabled)
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setEndlessQueue(enabled)
-            persistPreferencesToCloudIfSignedIn()
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setStrictPlaylistMatch(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setStrictPlaylistMatch(enabled)
-            persistPreferencesToCloudIfSignedIn()
             showNotice(
                 if (enabled) "Strict playlist match enabled"
                 else "Strict playlist match turned off"
             )
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setKeepPlaybackWhenAppClosed(enabled)
-            persistPreferencesToCloudIfSignedIn()
             showNotice(
                 if (enabled) "Background playback on app close enabled"
                 else "Music will stop when app is closed"
             )
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
@@ -3368,23 +3412,25 @@ class MusicViewModel(
     }
 
     fun setPreferredAudioQuality(kbps: Int) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setPreferredAudioQuality(kbps)
-            persistPreferencesToCloudIfSignedIn()
             showNotice("Audio quality set to $kbps kbps")
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setMainLyricsProvider(provider: LyricsProviderPreference) {
+        val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setMainLyricsProvider(provider)
-            persistPreferencesToCloudIfSignedIn()
             playerState.value.activeTrack?.videoId?.let { vid ->
                 userLibraryRepository.unmarkLyricsDeleted(vid)
                 activeUid()?.let { uid -> firestoreUserDataRepository.unmarkLyricsDeleted(uid, vid) }
             }
             playerController.setLyricsProvider(provider, reloadNow = true)
             showNotice("Lyrics provider: ${provider.label}")
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
