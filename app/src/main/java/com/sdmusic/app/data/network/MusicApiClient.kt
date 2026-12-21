@@ -4284,7 +4284,7 @@ class MusicApiClient(
             var fromCommunity = dedupeCommunityItems(
                 prioritizeItemsByLanguage(communityRaw, effectiveLangs),
                 180
-            )
+            ).sortedByDescending { PlaylistRelevanceFilter.scorePlaylistAuthority(it) }
             if (fromCommunity.isEmpty()) {
                 fromCommunity = UserTasteAnalyzer.rankAndDiversify(
                     dedupePlayableTracks(
@@ -4972,7 +4972,7 @@ class MusicApiClient(
             batch1.await() + batch2.await() + batch3.await() + batch4.await() + batch5.await()
         }
         val orderedCommunity = prioritizeItemsByLanguage(communityRaw, effectiveLangs)
-        var fromCommunity = if (softExcludeIds.isNotEmpty()) {
+        var fromCommunity = (if (softExcludeIds.isNotEmpty()) {
             val freshCommunity = dedupeCommunityItems(
                 orderedCommunity.filter { (it.playlistId ?: it.browseId ?: it.videoId) !in softExcludeIds },
                 180
@@ -4980,7 +4980,7 @@ class MusicApiClient(
             if (freshCommunity.size >= 36) freshCommunity else dedupeCommunityItems(orderedCommunity, 180)
         } else {
             dedupeCommunityItems(orderedCommunity, 180)
-        }
+        }).sortedByDescending { PlaylistRelevanceFilter.scorePlaylistAuthority(it) }
         if (fromCommunity.isEmpty()) {
             fromCommunity = selectSectionTracks(
                 prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, effectiveLangs),

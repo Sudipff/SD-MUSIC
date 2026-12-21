@@ -152,6 +152,7 @@ fun SettingsScreen(
     onSetAnimatedLyricsBackground: (Boolean) -> Unit,
     onSetPulseToTheBeat: (Boolean) -> Unit,
     onSetEndlessQueue: (Boolean) -> Unit,
+    onSetStrictPlaylistMatch: (Boolean) -> Unit = {},
     onSetKeepPlaybackWhenAppClosed: (Boolean) -> Unit = {},
     onSetAutoSaveSongsEnabled: (Boolean) -> Unit = {},
     onSetAutoSaveSongsMode: (AutoSaveSongsMode) -> Unit = {},
@@ -231,13 +232,14 @@ fun SettingsScreen(
     val showEqualizerRow = matches("equalizer", "eq", "audio effects", "bass", "sound", "audio", "system equalizer")
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
+    val showStrictPlaylistRow = matches("strict playlist", "playlist match", "playlist filter", "mood", "language", "sad", "devotional")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
     val showBatteryRow = matches("battery", "unrestricted", "optimization", "background data", "doze", "kill", "power", "restriction")
     val showSongsAutoSaveRow = matches("songs auto save", "auto save", "download", "cache", "2 gb", "offline", "30s", "fully cached")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
-        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showBackgroundPlayRow ||
+        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showStrictPlaylistRow || showBackgroundPlayRow ||
         showBatteryRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
@@ -634,6 +636,18 @@ fun SettingsScreen(
                                     colors = colors,
                                     onCheckedChange = onSetEndlessQueue,
                                     testTag = "settings_endless_queue_toggle"
+                                )
+                                added = true
+                            }
+                            if (showStrictPlaylistRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsToggleRow(
+                                    title = "Strict playlist match",
+                                    subtitle = "Hide clearly mismatched mood or language songs in playlists",
+                                    checked = prefs.strictPlaylistMatch,
+                                    colors = colors,
+                                    onCheckedChange = onSetStrictPlaylistMatch,
+                                    testTag = "settings_strict_playlist_match_toggle"
                                 )
                                 added = true
                             }

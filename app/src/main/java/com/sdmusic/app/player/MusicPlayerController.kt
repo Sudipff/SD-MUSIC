@@ -183,6 +183,8 @@ class MusicPlayerController(
 
     private var sleepTimerJob: Job? = null
     private var endlessQueueJob: Job? = null
+    @Volatile
+    private var activePlaylistIntent: PlaylistIntent? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable is CancellationException) return@CoroutineExceptionHandler
         val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
@@ -526,7 +528,9 @@ class MusicPlayerController(
                             midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
                         }
                         prefetchJob?.cancel()
-                        MediaCacheProvider.abortActivePrebuffers()
+                        fullTrackCacheJob?.cancel()
+                        cachedFullTrackKey = null
+                        MediaCacheProvider.abortActiveCacheWritersForKey(activeTrackCachedKey, activeTrack.videoId)
                         if (bufferingWatchdogJob?.isActive != true) {
                             val targetMs = seekRecoveryTargetMs ?: max(0L, player.currentPosition)
                             startSeekBufferingWatchdog(activeTrack, targetMs, playbackSessionCounter.get())
@@ -551,11 +555,26 @@ class MusicPlayerController(
                     }
                     if (inspectPlayer == null || !inspectPlayer.playWhenReady || inspectPlayer.isPlaying || !isSeekRecoveryPending) {
                         isPreparingResolvedStream = false
+                        midSongBufferingStartedElapsedMs = 0L
                         clearSeekRecoveryPending()
                         bufferingWatchdogJob?.cancel()
                     }
                     if (!userPausedPlayback && (inspectPlayer == null || inspectPlayer.playWhenReady)) {
                         ensureNextTrackPrequeuedIfMissing()
+                        val stReady = _state.value
+                        val readyTrack = activeTrackCachedItem ?: stReady.activeTrack
+                        val readyOption = activeTrackCachedOption
+                        val readyKey = activeTrackCachedKey
+                        if (!stReady.isPlayingOffline &&
+                            !stReady.isActiveTrackCached &&
+                            readyTrack != null &&
+                            readyOption != null &&
+                            !readyKey.isNullOrBlank() &&
+                            readyTrack.videoId == stReady.activeTrack?.videoId &&
+                            fullTrackCacheJob?.isActive != true
+                        ) {
+                            scheduleActiveTrackFullCache(readyTrack, readyOption, readyKey, playbackSessionCounter.get())
+                        }
                     }
                 }
                 Player.STATE_ENDED -> {
@@ -949,18 +968,43 @@ class MusicPlayerController(
         val monitor = networkMonitor ?: return
         networkReconnectJob?.cancel()
         networkReconnectJob = scope.launch {
-            var wasOnline = monitor.isOnline.value
-            monitor.isOnline.collect { nowOnline ->
-                val st = _state.value
-                if (shouldAutoResumeOnReconnect(wasOnline, nowOnline, st.isPlayingOffline) &&
-                    st.activeTrack != null &&
-                    !st.isPlaying &&
-                    !st.streamLoading
-                ) {
-                    pausedForNetworkDrop = false
-                    retryCurrentTrack()
+            launch {
+                var wasOnline = monitor.isOnline.value
+                monitor.isOnline.collect { nowOnline ->
+                    val st = _state.value
+                    if (shouldAutoResumeOnReconnect(wasOnline, nowOnline, st.isPlayingOffline) &&
+                        st.activeTrack != null &&
+                        !st.isPlaying &&
+                        !st.streamLoading
+                    ) {
+                        pausedForNetworkDrop = false
+                        retryCurrentTrack()
+                    }
+                    wasOnline = nowOnline
                 }
-                wasOnline = nowOnline
+            }
+            launch {
+                var lastEpoch = monitor.networkEpoch.value
+                monitor.networkEpoch.collect { epoch ->
+                    if (epoch <= lastEpoch) return@collect
+                    lastEpoch = epoch
+                    val st = _state.value
+                    val inspect = rawPlayer()
+                    val stalledBuffering = inspect != null &&
+                        inspect.playbackState == Player.STATE_BUFFERING &&
+                        inspect.playWhenReady &&
+                        !inspect.isPlaying
+                    if (!userPausedPlayback &&
+                        !isListenTogetherGuest &&
+                        st.activeTrack != null &&
+                        !st.isPlayingOffline &&
+                        !st.streamLoading &&
+                        (pausedForNetworkDrop || stalledBuffering)
+                    ) {
+                        pausedForNetworkDrop = false
+                        retryCurrentTrack()
+                    }
+                }
             }
         }
     }
@@ -1524,7 +1568,9 @@ class MusicPlayerController(
                 midSongBufferingStartedElapsedMs = SystemClock.elapsedRealtime()
             }
             prefetchJob?.cancel()
-            MediaCacheProvider.abortActivePrebuffers()
+            fullTrackCacheJob?.cancel()
+            cachedFullTrackKey = null
+            MediaCacheProvider.abortActiveCacheWritersForKey(activeTrackCachedKey, st.activeTrack?.videoId)
             if (hasCurrentTrackReachedPlayable && !userPausedPlayback) {
                 markSlowNetworkObserved()
             }
@@ -3302,6 +3348,8 @@ class MusicPlayerController(
             if (midPlayer != null &&
                 midInspect != null &&
                 onlineMid &&
+                isSeekRecoveryPending &&
+                seekRecoveryTargetMs != null &&
                 midInspect.playbackState == Player.STATE_BUFFERING &&
                 midInspect.playWhenReady &&
                 max(0L, midInspect.bufferedPosition) <= targetPositionMs + 512L &&
@@ -3332,11 +3380,16 @@ class MusicPlayerController(
                     !inspectPlayer.playWhenReady ||
                     (inspectPlayer.playbackState == Player.STATE_READY && !isSeekRecoveryPending)
                 ) {
+                    midSongBufferingStartedElapsedMs = 0L
                     clearSeekRecoveryPending()
                     syncPlaybackStateFromController()
                     return@launch
                 }
-                if (inspectPlayer.playbackState == Player.STATE_READY && inspectPlayer.playWhenReady && !inspectPlayer.isPlaying) {
+                if (inspectPlayer.playbackState == Player.STATE_READY &&
+                    inspectPlayer.playWhenReady &&
+                    !inspectPlayer.isPlaying &&
+                    inspectPlayer.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                ) {
                     livePlayer.volume = 1f
                     runCatching { playPlayerInternally(livePlayer, setPlayWhenReady = true) }
                 }
@@ -4429,6 +4482,14 @@ class MusicPlayerController(
         }
     }
 
+    fun setActivePlaylistContext(intent: PlaylistIntent?) {
+        activePlaylistIntent = intent?.takeIf { it.hasConstraints }
+    }
+
+    fun clearActivePlaylistContext() {
+        activePlaylistIntent = null
+    }
+
     fun setPlaybackSpeedAndPitch(speed: Float, pitch: Float) {
         val safeSpeed = speed.coerceIn(0.5f, 2.0f)
         val safePitch = pitch.coerceIn(0.5f, 2.0f)
@@ -4576,24 +4637,72 @@ class MusicPlayerController(
                                 add(q[(st.currentTrackIndex - 1 + q.size) % q.size].videoId)
                             }
                         }.distinct()
+                        val playlistIntent = activePlaylistIntent?.takeIf { it.hasConstraints }
                         var related: List<QueueTrack> = emptyList()
+                        var unmatchedRelatedFallback: List<QueueTrack> = emptyList()
                         for ((attemptIdx, seedId) in candidateSeedIds.withIndex()) {
                             if (!isActive || userPausedPlayback) break
                             if (attemptIdx > 0) delay(900L)
-                            val fetched = runCatching {
+                            val fetchedRaw = try {
                                 withTimeoutOrNull(12_000L) {
                                     withContext(Dispatchers.Default) {
                                         val details = repository.getSongDetails(seedId)
                                         val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
                                         details.related.mapNotNull { it.toQueueTrack() }
                                             .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
-                                            .take(12)
+                                    }
+                                }.orEmpty()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                emptyList()
+                            }
+                            if (fetchedRaw.isNotEmpty()) {
+                                if (playlistIntent == null) {
+                                    related = fetchedRaw.take(12)
+                                    break
+                                } else {
+                                    if (unmatchedRelatedFallback.isEmpty()) {
+                                        unmatchedRelatedFallback = fetchedRaw.take(12)
+                                    }
+                                    val filtered = fetchedRaw
+                                        .filter { PlaylistRelevanceFilter.matchesIntent(playlistIntent, it.title, it.artist) }
+                                        .take(12)
+                                    if (filtered.size >= 3) {
+                                        related = filtered
+                                        break
+                                    } else if (filtered.size > related.size) {
+                                        related = filtered
                                     }
                                 }
-                            }.getOrNull().orEmpty()
-                            if (fetched.isNotEmpty()) {
-                                related = fetched
-                                break
+                            }
+                        }
+                        if (isActive && !userPausedPlayback && playlistIntent != null && related.size < 3) {
+                            val fallbackQuery = PlaylistRelevanceFilter.buildFallbackSearchQuery(playlistIntent)
+                            if (!fallbackQuery.isNullOrBlank()) {
+                                val searchCandidates = try {
+                                    withTimeoutOrNull(10_000L) {
+                                        withContext(Dispatchers.Default) {
+                                            val resp = repository.search(fallbackQuery, MusicSearchSource.YTMUSIC, "songs")
+                                            val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
+                                            resp.results.mapNotNull { it.toQueueTrack() }
+                                                .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
+                                                .filter { PlaylistRelevanceFilter.matchesIntent(playlistIntent, it.title, it.artist) }
+                                                .take(12)
+                                        }
+                                    }.orEmpty()
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    emptyList()
+                                }
+                                if (searchCandidates.isNotEmpty()) {
+                                    val seen = related.mapTo(HashSet()) { it.videoId }
+                                    related = (related + searchCandidates.filter { it.videoId !in seen }).take(12)
+                                }
+                            }
+                            if (related.isEmpty()) {
+                                related = unmatchedRelatedFallback
                             }
                         }
                         if (!isActive || userPausedPlayback || _state.value.sleepTimerEndOfTrack) return@launch
@@ -4820,6 +4929,7 @@ class MusicPlayerController(
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         endlessQueueJob?.cancel()
+        activePlaylistIntent = null
         sleepTimerJob?.cancel()
         bufferingWatchdogJob?.cancel()
         controllerConnectTimeoutJob?.cancel()

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.sdmusic.app.player.MediaCacheProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,13 +24,26 @@ class NetworkMonitor(context: Context) {
     private val _isConstrainedNetwork = MutableStateFlow(checkConstrainedNetwork())
     val isConstrainedNetwork: StateFlow<Boolean> = _isConstrainedNetwork.asStateFlow()
 
+    @Volatile
+    private var lastNetwork: Network? = null
+
+    private val _networkEpoch = MutableStateFlow(0L)
+    val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            val switched = lastNetwork != null && lastNetwork != network
+            lastNetwork = network
+            if (switched) {
+                MediaCacheProvider.evictIdleStreamConnections()
+                _networkEpoch.value = _networkEpoch.value + 1L
+            }
             _isOnline.value = checkCurrentConnectivity()
             _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
 
         override fun onLost(network: Network) {
+            MediaCacheProvider.evictIdleStreamConnections()
             _isOnline.value = checkCurrentConnectivity()
             _isConstrainedNetwork.value = checkConstrainedNetwork()
         }

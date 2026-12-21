@@ -508,12 +508,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (stoppedForTaskRemoval) return
                 if ((playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
-                    exoPlayer.playWhenReady &&
-                    (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext))
+                    exoPlayer.playWhenReady
                 ) {
                     acquireBackgroundLocksSafe()
                     scheduleKeepAliveTick()
-                    triggerNotificationRefresh(forceForeground = true)
+                    if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
+                        triggerNotificationRefresh(forceForeground = true)
+                    }
                 }
             }
         })
@@ -1353,9 +1354,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
             if (service != null && !service.stoppedForTaskRemoval) {
                 if (title.isNotBlank()) service.lastLoadingTitle = title
                 if (artist.isNotBlank()) service.lastLoadingArtist = artist
+                service.acquireBackgroundLocksSafe()
+                service.scheduleKeepAliveTick()
                 if (pendingForegroundRecovery || !notificationActive) {
-                    service.acquireBackgroundLocksSafe()
-                    service.scheduleKeepAliveTick()
                     service.triggerNotificationRefresh(forceForeground = true)
                     clearPendingRecoveryIfNotificationActive(appCtx)
                 } else {

@@ -52,6 +52,7 @@ fun PlaylistDetailScreen(
     error: UiError?,
     activeVideoId: String?,
     excludedVideoIds: Set<String> = emptySet(),
+    strictPlaylistMatch: Boolean = false,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onRefreshPrepend: () -> Unit,
@@ -126,9 +127,11 @@ fun PlaylistDetailScreen(
 
             2 -> {
                 if (playlistDetails == null) return@AnimatedContent
-                val visibleTracks = remember(playlistDetails.tracks, excludedVideoIds) {
-                    if (excludedVideoIds.isEmpty()) playlistDetails.tracks
+                val visibleTracks = remember(playlistDetails, excludedVideoIds, strictPlaylistMatch) {
+                    val base = if (excludedVideoIds.isEmpty()) playlistDetails.tracks
                     else playlistDetails.tracks.filter { it.videoId !in excludedVideoIds }
+                    if (strictPlaylistMatch) PlaylistRelevanceFilter.filterTracks(playlistDetails, base)
+                    else base
                 }
                 val queueTracks = remember(visibleTracks, playlistDetails.thumbnail) {
                     visibleTracks.map { track ->

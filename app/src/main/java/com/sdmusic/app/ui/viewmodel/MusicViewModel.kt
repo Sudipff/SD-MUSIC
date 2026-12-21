@@ -2952,7 +2952,12 @@ class MusicViewModel(
         }
     }
 
-    fun playTracksQueue(tracks: List<QueueTrack>, startIndex: Int = 0, openPlayer: Boolean = true) {
+    fun playTracksQueue(
+        tracks: List<QueueTrack>,
+        startIndex: Int = 0,
+        openPlayer: Boolean = true,
+        playlistContext: PlaylistIntent? = null
+    ) {
         val hiddenIds = effectiveHiddenIds()
         val targetTrack = tracks.getOrNull(startIndex)
         val filtered = tracks.filter { it.videoId !in hiddenIds }
@@ -2965,6 +2970,11 @@ class MusicViewModel(
                 ?: startIndex.coerceIn(0, filtered.lastIndex)
         } else {
             startIndex.coerceIn(0, filtered.lastIndex)
+        }
+        if (playlistContext != null && playlistContext.hasConstraints) {
+            playerController.setActivePlaylistContext(playlistContext)
+        } else {
+            playerController.clearActivePlaylistContext()
         }
         runPlaybackControlOrWarn("play a different song") {
             playerController.loadAndPlayTrack(filtered[resolvedIdx], filtered, resolvedIdx)
@@ -3312,6 +3322,17 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setEndlessQueue(enabled)
             persistPreferencesToCloudIfSignedIn()
+        }
+    }
+
+    fun setStrictPlaylistMatch(enabled: Boolean) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setStrictPlaylistMatch(enabled)
+            persistPreferencesToCloudIfSignedIn()
+            showNotice(
+                if (enabled) "Strict playlist match enabled"
+                else "Strict playlist match turned off"
+            )
         }
     }
 

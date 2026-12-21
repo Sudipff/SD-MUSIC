@@ -17,6 +17,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.WeakHashMap
@@ -88,8 +89,16 @@ object MediaCacheProvider {
         }
     }
 
+    private val streamConnectionPool = ConnectionPool(4, 60, TimeUnit.SECONDS)
+
+    fun evictIdleStreamConnections() {
+        runCatching { streamConnectionPool.evictAll() }
+    }
+
     fun buildStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
         return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectionPool(streamConnectionPool)
+            .pingInterval(20, TimeUnit.SECONDS)
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(MEDIA_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

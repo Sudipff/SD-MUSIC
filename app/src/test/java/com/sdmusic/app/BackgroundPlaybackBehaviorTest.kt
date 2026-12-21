@@ -87,35 +87,36 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
-    fun preferenceDefaultsTrueAndPersistsTogglesAndCloudSync() = runBlocking {
+    fun preferenceDefaultsFalseAndPersistsTogglesAndCloudSync() = runBlocking {
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
         val initial = prefsRepository.preferencesFlow.first()
-        assertTrue(initial.keepPlaybackWhenAppClosed)
-        assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
-
-        prefsRepository.setKeepPlaybackWhenAppClosed(false)
-        val afterDisable = prefsRepository.preferencesFlow.first()
-        assertFalse(afterDisable.keepPlaybackWhenAppClosed)
+        assertFalse(initial.keepPlaybackWhenAppClosed)
         assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
 
-        // Cloud roundtrip preserves keepPlaybackWhenAppClosed = false
+        prefsRepository.setKeepPlaybackWhenAppClosed(true)
+        val afterEnable = prefsRepository.preferencesFlow.first()
+        assertTrue(afterEnable.keepPlaybackWhenAppClosed)
+        assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+
+        // Cloud roundtrip preserves keepPlaybackWhenAppClosed = true
         val createMap = UserPreferencesDoc.toCreateMap(
             userId = "user_1",
-            prefs = afterDisable,
+            prefs = afterEnable,
             displayName = "Sudip",
             updatedAtMs = 1700000000000L
         )
-        assertEquals(false, createMap["keepPlaybackWhenAppClosed"])
+        assertEquals(true, createMap["keepPlaybackWhenAppClosed"])
 
         val doc = UserPreferencesDoc(
             userId = "user_1",
-            keepPlaybackWhenAppClosed = false
+            keepPlaybackWhenAppClosed = true
         )
-        assertFalse(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
+        assertTrue(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
 
-        // Apply cloud preferences back to true and verify sync mirror
-        prefsRepository.applyCloudPreferences(MusicUserPreferences(keepPlaybackWhenAppClosed = true))
-        assertTrue(prefsRepository.preferencesFlow.first().keepPlaybackWhenAppClosed)
-        assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+        // Apply cloud preferences back to false and verify sync mirror
+        prefsRepository.applyCloudPreferences(MusicUserPreferences(keepPlaybackWhenAppClosed = false))
+        assertFalse(prefsRepository.preferencesFlow.first().keepPlaybackWhenAppClosed)
+        assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
     }
 
     @Test

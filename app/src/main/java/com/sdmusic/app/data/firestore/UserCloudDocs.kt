@@ -363,7 +363,8 @@ data class UserPreferencesDoc(
     val animatedLyricsBackground: Boolean = true,
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
-    val keepPlaybackWhenAppClosed: Boolean = true,
+    val strictPlaylistMatch: Boolean = false,
+    val keepPlaybackWhenAppClosed: Boolean = false,
     val mainLyricsProvider: String = LyricsProviderPreference.AUTO.value,
     val displayName: String? = null,
     val preferencesUpdatedAtMs: Long = 0L,
@@ -383,6 +384,7 @@ data class UserPreferencesDoc(
         animatedLyricsBackground = animatedLyricsBackground,
         pulseToTheBeat = pulseToTheBeat,
         endlessQueue = endlessQueue,
+        strictPlaylistMatch = strictPlaylistMatch,
         keepPlaybackWhenAppClosed = keepPlaybackWhenAppClosed,
         mainLyricsProvider = LyricsProviderPreference.fromValue(mainLyricsProvider)
     )
@@ -428,6 +430,7 @@ data class UserPreferencesDoc(
                 "animatedLyricsBackground" to prefs.animatedLyricsBackground,
                 "pulseToTheBeat" to prefs.pulseToTheBeat,
                 "endlessQueue" to prefs.endlessQueue,
+                "strictPlaylistMatch" to prefs.strictPlaylistMatch,
                 "keepPlaybackWhenAppClosed" to prefs.keepPlaybackWhenAppClosed,
                 "mainLyricsProvider" to prefs.mainLyricsProvider.value,
                 "displayName" to cleanName,

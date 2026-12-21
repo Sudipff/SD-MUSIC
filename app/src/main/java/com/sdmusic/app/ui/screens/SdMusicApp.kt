@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import com.sdmusic.app.data.model.MusicSearchItem
+import com.sdmusic.app.data.model.PlaylistRelevanceFilter
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.RepeatMode
 import com.sdmusic.app.data.update.AppUpdateManager
@@ -95,6 +97,7 @@ import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicScreen
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -109,7 +112,8 @@ private data class NavTransitionState(
 private data class NavRouterSlice(
     val navDepth: Int,
     val currentScreen: MusicScreen,
-    val canNavigateBack: Boolean
+    val canNavigateBack: Boolean,
+    val navStackKeys: Set<String>
 )
 
 @Immutable
@@ -148,7 +152,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             canNavigateBack = st.navStack.size > 1 ||
                 st.currentScreen !is MusicScreen.Home ||
                 st.submittedQuery.isNotBlank() ||
-                st.isHeaderSearchOpen
+                st.isHeaderSearchOpen,
+            navStackKeys = st.navStack.mapTo(HashSet()) { it.toString() }
         )
     }
 
@@ -227,6 +232,28 @@ fun SdMusicApp(viewModel: MusicViewModel) {
     val appBackgroundColor = MaterialTheme.colorScheme.background
     val navTransitionState = remember(navSlice.navDepth, currentScreen) {
         NavTransitionState(depth = navSlice.navDepth, screen = currentScreen)
+    }
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val retainedScreenKeys = remember { mutableSetOf<String>() }
+    val persistentTabKeys = remember {
+        setOf(
+            MusicScreen.Home.toString(),
+            MusicScreen.Mix.toString(),
+            MusicScreen.Library.toString(),
+            MusicScreen.Search.toString()
+        )
+    }
+    LaunchedEffect(navSlice.navStackKeys) {
+        val activeKeys = navSlice.navStackKeys + persistentTabKeys
+        retainedScreenKeys.addAll(activeKeys)
+        val staleKeys = retainedScreenKeys.filter { it !in activeKeys }
+        if (staleKeys.isNotEmpty()) {
+            delay(400L)
+            staleKeys.forEach { key ->
+                saveableStateHolder.removeState(key)
+                retainedScreenKeys.remove(key)
+            }
+        }
     }
 
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
@@ -391,18 +418,21 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                                     }
                                 }
                         ) { state ->
-                            when (val screen = state.screen) {
-                                is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
-                                is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
-                                is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
-                                is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
-                                is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
-                                is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
-                                is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
-                                is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
-                                is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
-                                is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
-                                is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
+                            val screen = state.screen
+                            saveableStateHolder.SaveableStateProvider(key = screen.toString()) {
+                                when (screen) {
+                                    is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
+                                    is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
+                                    is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
+                                    is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
+                                }
                             }
                         }
 
@@ -761,6 +791,7 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
 @Composable
 private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val strictPlaylistMatch by viewModel.preferences.collectSliceWithLifecycle { it.strictPlaylistMatch }
     val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
@@ -770,8 +801,20 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
     val onRetry = remember(viewModel, screen.playlistId, screen.titleHint) {
         { viewModel.openPlaylist(screen.playlistId, screen.titleHint, forceRefresh = true) }
     }
-    val onPlayTracks = remember(viewModel) {
-        { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
+    val playlistContext = remember(uiState.playlistDetails, screen.titleHint) {
+        val details = uiState.playlistDetails
+        val title = details?.title ?: screen.titleHint.orEmpty()
+        if (title.isBlank()) null
+        else PlaylistRelevanceFilter.detectIntent(
+            title = title,
+            author = details?.author,
+            description = details?.description
+        ).takeIf { it.hasConstraints }
+    }
+    val onPlayTracks = remember(viewModel, playlistContext) {
+        { tracks: List<QueueTrack>, idx: Int ->
+            viewModel.playTracksQueue(tracks, idx, playlistContext = playlistContext)
+        }
     }
 
     PlaylistDetailScreen(
@@ -782,6 +825,7 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         error = uiState.playlistError,
         activeVideoId = activeVideoId,
         excludedVideoIds = excludedVideoIds,
+        strictPlaylistMatch = strictPlaylistMatch,
         onBack = onBack,
         onRetry = onRetry,
         onRefreshPrepend = viewModel::pullToRefreshPrepend,
@@ -851,6 +895,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSetAnimatedLyricsBackground = viewModel::setAnimatedLyricsBackground,
         onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
         onSetEndlessQueue = viewModel::setEndlessQueue,
+        onSetStrictPlaylistMatch = viewModel::setStrictPlaylistMatch,
         onSetKeepPlaybackWhenAppClosed = viewModel::setKeepPlaybackWhenAppClosed,
         onSetAutoSaveSongsEnabled = viewModel::setAutoSaveSongsEnabled,
         onSetAutoSaveSongsMode = viewModel::setAutoSaveSongsMode,

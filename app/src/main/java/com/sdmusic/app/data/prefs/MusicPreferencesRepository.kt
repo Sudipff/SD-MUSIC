@@ -51,7 +51,8 @@ data class MusicUserPreferences(
     val animatedLyricsBackground: Boolean = true,
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
-    val keepPlaybackWhenAppClosed: Boolean = true,
+    val strictPlaylistMatch: Boolean = false,
+    val keepPlaybackWhenAppClosed: Boolean = false,
     val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
     val liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
@@ -70,6 +71,7 @@ data class MusicUserPreferences(
             animatedLyricsBackground == other.animatedLyricsBackground &&
             pulseToTheBeat == other.pulseToTheBeat &&
             endlessQueue == other.endlessQueue &&
+            strictPlaylistMatch == other.strictPlaylistMatch &&
             keepPlaybackWhenAppClosed == other.keepPlaybackWhenAppClosed &&
             mainLyricsProvider == other.mainLyricsProvider
 }
@@ -89,7 +91,8 @@ class MusicPreferencesRepository(private val context: Context) {
         val ANIMATED_LYRICS_BG = booleanPreferencesKey("animated_lyrics_bg_v1")
         val PULSE_TO_BEAT = booleanPreferencesKey("pulse_to_beat_v1")
         val ENDLESS_QUEUE = booleanPreferencesKey("endless_queue_v1")
-        val KEEP_PLAYBACK_WHEN_APP_CLOSED = booleanPreferencesKey("keep_playback_when_app_closed_v1")
+        val STRICT_PLAYLIST_MATCH = booleanPreferencesKey("strict_playlist_match_v1")
+        val KEEP_PLAYBACK_WHEN_APP_CLOSED = booleanPreferencesKey("keep_playback_when_app_closed_v2")
         val MAIN_LYRICS_PROVIDER = stringPreferencesKey("main_lyrics_provider_v1")
         val LIQUID_GLASS_INTENSITY = floatPreferencesKey("liquid_glass_intensity_v1")
         val LIQUID_GLASS_OPACITY = floatPreferencesKey("liquid_glass_opacity_v1")
@@ -112,7 +115,7 @@ class MusicPreferencesRepository(private val context: Context) {
             val theme = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
             val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
             val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
-            val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] ?: true
+            val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] ?: false
 
             MusicUserPreferences(
                 searchSource = source,
@@ -127,6 +130,7 @@ class MusicPreferencesRepository(private val context: Context) {
                 animatedLyricsBackground = prefs[Keys.ANIMATED_LYRICS_BG] ?: true,
                 pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT] ?: false,
                 endlessQueue = prefs[Keys.ENDLESS_QUEUE] ?: true,
+                strictPlaylistMatch = prefs[Keys.STRICT_PLAYLIST_MATCH] ?: false,
                 keepPlaybackWhenAppClosed = keepPlayback,
                 mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER]),
                 liquidGlassIntensity = normalizeLiquidGlassIntensity(
@@ -216,6 +220,12 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setStrictPlaylistMatch(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.STRICT_PLAYLIST_MATCH] = enabled
+        }
+    }
+
     suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
         setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
@@ -293,13 +303,14 @@ class MusicPreferencesRepository(private val context: Context) {
             prefs[Keys.ANIMATED_LYRICS_BG] = cloud.animatedLyricsBackground
             prefs[Keys.PULSE_TO_BEAT] = cloud.pulseToTheBeat
             prefs[Keys.ENDLESS_QUEUE] = cloud.endlessQueue
+            prefs[Keys.STRICT_PLAYLIST_MATCH] = cloud.strictPlaylistMatch
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = cloud.keepPlaybackWhenAppClosed
             prefs[Keys.MAIN_LYRICS_PROVIDER] = cloud.mainLyricsProvider.value
         }
     }
 
     suspend fun resetToDefaults() {
-        setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs.clear()
         }
@@ -325,11 +336,11 @@ class MusicPreferencesRepository(private val context: Context) {
         }
 
         private const val SERVICE_FLAGS_PREFS = "sd_music_service_flags"
-        private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed"
+        private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed_v2"
 
         fun isKeepPlaybackWhenAppClosedSync(context: Context): Boolean {
             return context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, true)
+                .getBoolean(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, false)
         }
 
         fun setKeepPlaybackWhenAppClosedSync(
