@@ -71,6 +71,7 @@ interface PlaybackActionDelegate {
     fun isRecoveryPending(): Boolean = false
     fun hasActiveListenTogetherRoom(): Boolean = false
     fun isListenTogetherGuestLocked(): Boolean = false
+    fun isLocalOrFullyCachedPlayback(): Boolean = false
     fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean
     fun skipToNextFromSession()
     fun skipToPreviousFromSession()
@@ -304,6 +305,17 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 wakeLockAcquireCount += 1
             }
         }
+        val localOrCachedOnly = playbackDelegate()?.isLocalOrFullyCachedPlayback() == true
+        if (localOrCachedOnly) {
+            runCatching {
+                wifiLock?.let { lock ->
+                    if (lock.isHeld) {
+                        lock.release()
+                    }
+                }
+            }
+            return
+        }
         runCatching {
             val lock = wifiLock ?: run {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -323,6 +335,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }
         }
     }
+
+    internal fun isWifiLockHeldForTest(): Boolean = wifiLock?.isHeld == true
 
     private fun releaseBackgroundLocksSafe() {
         runCatching {
@@ -1158,7 +1172,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         internal const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 600L
         internal const val NOTIFICATION_VERIFY_DELAY_MS = 350L
         internal const val SEEK_NOTIFICATION_SETTLE_MS = 2_200L
-        internal const val KEEP_ALIVE_INTERVAL_MS = 5_000L
+        internal const val KEEP_ALIVE_INTERVAL_MS = 20_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
         private const val BITMAP_CONNECT_TIMEOUT_SECONDS = 8L
         private const val BITMAP_READ_TIMEOUT_SECONDS = 10L

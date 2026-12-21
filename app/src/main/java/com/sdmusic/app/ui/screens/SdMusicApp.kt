@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,12 +79,14 @@ import com.sdmusic.app.ui.components.AppUpdatePromptHost
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
+import com.sdmusic.app.ui.components.LiquidNavigationRail
 import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
@@ -289,112 +292,154 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 calculateResponsiveSpec(maxWidth, maxHeight)
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
+            val useNavRail = responsive.useNavigationRail && showBottomChrome
+            val activeBottomTab = when (currentScreen) {
+                is MusicScreen.Mix -> BottomNavTab.MIX
+                is MusicScreen.Library -> BottomNavTab.LIBRARY
+                is MusicScreen.Search -> BottomNavTab.SEARCH
+                else -> BottomNavTab.HOME
+            }
             val backTranslationPx = with(density) { 32.dp.toPx() }
             val backCornerPx = with(density) { 24.dp.toPx() }
 
-            AnimatedContent(
-                targetState = navTransitionState,
-                contentKey = { it.screen },
-                transitionSpec = {
-                    val enteringPlayer =
-                        targetState.screen is MusicScreen.NowPlaying &&
-                            initialState.screen !is MusicScreen.NowPlaying
-                    val exitingPlayer =
-                        initialState.screen is MusicScreen.NowPlaying &&
-                            targetState.screen !is MusicScreen.NowPlaying
-
-                    fun tabOrder(screen: MusicScreen): Int? = when (screen) {
-                        is MusicScreen.Home -> 0
-                        is MusicScreen.Mix -> 1
-                        is MusicScreen.Library -> 2
-                        is MusicScreen.Search -> 3
-                        else -> null
+            CompositionLocalProvider(LocalUseNavigationRail provides useNavRail) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = useNavRail,
+                        enter = fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = SdMotion.EmphasizedDecelerate)) { -it / 2 },
+                        exit = fadeOut(tween(150)) + slideOutHorizontally(tween(180, easing = SdMotion.EmphasizedAccelerate)) { -it / 2 }
+                    ) {
+                        LiquidNavigationRail(
+                            activeTab = activeBottomTab,
+                            onSelectHome = viewModel::openHomeTab,
+                            onSelectMix = viewModel::openMixTab,
+                            onSelectLibrary = viewModel::openLibraryTab,
+                            onSelectSearch = viewModel::openSearchScreen
+                        )
                     }
-                    val fromTab = tabOrder(initialState.screen)
-                    val toTab = tabOrder(targetState.screen)
-                    val isTabSwitch = fromTab != null && toTab != null && fromTab != toTab
 
-                    when {
-                        enteringPlayer -> SdMotion.modalPlayerEnterTransition(reducedMotion)
-                        exitingPlayer -> SdMotion.modalPlayerExitTransition(reducedMotion)
-                        isTabSwitch && !reducedMotion -> {
-                            val dir = if (toTab!! > fromTab!!) 1 else -1
-                            (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
-                                slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { w -> (w * 0.08f * dir).toInt() } +
-                                scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
-                                (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
-                                    slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { w -> (-w * 0.06f * dir).toInt() } +
-                                    scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.985f))
-                        }
-                        targetState.depth > initialState.depth -> SdMotion.screenPushTransition(reducedMotion)
-                        targetState.depth < initialState.depth -> SdMotion.screenPopTransition(reducedMotion)
-                        else -> SdMotion.contentCrossfade(reducedMotion)
-                    }
-                },
-                label = "sd_music_screen_router",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(bottomChromeScrollConnection)
-                    .then(
-                        if (showBottomChrome) {
-                            Modifier.backdropBlurSource(
-                                state = appBackdropBlurState,
-                                backgroundColor = appBackgroundColor
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .then(
+                                if (useNavRail) {
+                                    Modifier.consumeWindowInsets(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .graphicsLayer {
-                        val p = animatedBackProgress
-                        if (p > 0.002f && !reducedMotion) {
-                            val scale = 1f - (0.055f * p)
-                            scaleX = scale
-                            scaleY = scale
-                            if (currentScreen is MusicScreen.NowPlaying) {
-                                translationY = backTranslationPx * 1.4f * p
-                            } else {
-                                val edgeDir = if (predictiveBackEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                                translationX = edgeDir * backTranslationPx * p
+                            .clipToBounds()
+                    ) {
+                        AnimatedContent(
+                            targetState = navTransitionState,
+                            contentKey = { it.screen },
+                            transitionSpec = {
+                                val enteringPlayer =
+                                    targetState.screen is MusicScreen.NowPlaying &&
+                                        initialState.screen !is MusicScreen.NowPlaying
+                                val exitingPlayer =
+                                    initialState.screen is MusicScreen.NowPlaying &&
+                                        targetState.screen !is MusicScreen.NowPlaying
+
+                                fun tabOrder(screen: MusicScreen): Int? = when (screen) {
+                                    is MusicScreen.Home -> 0
+                                    is MusicScreen.Mix -> 1
+                                    is MusicScreen.Library -> 2
+                                    is MusicScreen.Search -> 3
+                                    else -> null
+                                }
+                                val fromTab = tabOrder(initialState.screen)
+                                val toTab = tabOrder(targetState.screen)
+                                val isTabSwitch = fromTab != null && toTab != null && fromTab != toTab
+
+                                when {
+                                    enteringPlayer -> SdMotion.modalPlayerEnterTransition(reducedMotion)
+                                    exitingPlayer -> SdMotion.modalPlayerExitTransition(reducedMotion)
+                                    isTabSwitch && !reducedMotion -> {
+                                        val dir = if (toTab!! > fromTab!!) 1 else -1
+                                        (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { w -> (w * 0.08f * dir).toInt() } +
+                                            scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                                            (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { w -> (-w * 0.06f * dir).toInt() } +
+                                                scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.985f))
+                                    }
+                                    targetState.depth > initialState.depth -> SdMotion.screenPushTransition(reducedMotion)
+                                    targetState.depth < initialState.depth -> SdMotion.screenPopTransition(reducedMotion)
+                                    else -> SdMotion.contentCrossfade(reducedMotion)
+                                }
+                            },
+                            label = "sd_music_screen_router",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(bottomChromeScrollConnection)
+                                .then(
+                                    if (showBottomChrome) {
+                                        Modifier.backdropBlurSource(
+                                            state = appBackdropBlurState,
+                                            backgroundColor = appBackgroundColor
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .graphicsLayer {
+                                    val p = animatedBackProgress
+                                    if (p > 0.002f && !reducedMotion) {
+                                        val scale = 1f - (0.055f * p)
+                                        scaleX = scale
+                                        scaleY = scale
+                                        if (currentScreen is MusicScreen.NowPlaying) {
+                                            translationY = backTranslationPx * 1.4f * p
+                                        } else {
+                                            val edgeDir = if (predictiveBackEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                                            translationX = edgeDir * backTranslationPx * p
+                                        }
+                                        shape = RoundedCornerShape(backCornerPx * p)
+                                        clip = true
+                                    }
+                                }
+                        ) { state ->
+                            when (val screen = state.screen) {
+                                is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
+                                is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
+                                is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
+                                is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
+                                is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
+                                is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
+                                is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
+                                is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
+                                is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                             }
-                            shape = RoundedCornerShape(backCornerPx * p)
-                            clip = true
                         }
+
+                        // Bottom Overlay: Update/Offline Banners + Floating Liquid Glass Mini-Player (+ Bottom Nav when rail is hidden)
+                        BottomOverlayHost(
+                            viewModel = viewModel,
+                            currentScreen = currentScreen,
+                            hasActiveTrack = hasActiveTrack,
+                            showBottomChrome = showBottomChrome,
+                            isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
+                            isLandscapeCompact = isLandscapeCompact,
+                            useNavRail = useNavRail,
+                            appBackdropBlurState = appBackdropBlurState,
+                            triggerRestartApp = triggerRestartApp,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+
+                        // Floating feedback toast/notice pill
+                        NoticeOverlayHost(
+                            viewModel = viewModel,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
                     }
-            ) { state ->
-                when (val screen = state.screen) {
-                    is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
-                    is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
-                    is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
-                    is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
-                    is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
-                    is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
-                    is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
-                    is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
-                    is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
-                    is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
-                    is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                 }
             }
-
-            // Bottom Overlay: Update/Offline Banners + Floating Liquid Glass Mini-Player + Liquid Bottom Nav Bar
-            BottomOverlayHost(
-                viewModel = viewModel,
-                currentScreen = currentScreen,
-                hasActiveTrack = hasActiveTrack,
-                showBottomChrome = showBottomChrome,
-                isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
-                isLandscapeCompact = isLandscapeCompact,
-                appBackdropBlurState = appBackdropBlurState,
-                triggerRestartApp = triggerRestartApp,
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
-
-            // Floating feedback toast/notice pill
-            NoticeOverlayHost(
-                viewModel = viewModel,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
 
             // Global 14-option Track Action Sheet, Add-to-Playlist Picker, and Create Playlist Dialog
             TrackOverlaysHost(viewModel = viewModel)
@@ -447,6 +492,12 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         }
     )
 
+    val context = LocalContext.current
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdateOnHome()
+    }
+
     val onRetryDiscovery = remember(viewModel) { { viewModel.loadInitialDiscovery(bypassCache = true) } }
     val onItemClick = remember(viewModel) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
@@ -477,7 +528,11 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onOpenListenTogether = viewModel::openListenTogether,
         onOpenSettings = viewModel::openSettings,
         onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata,
-        onUpdateHomeScroll = viewModel::updateHomeScroll
+        onUpdateHomeScroll = viewModel::updateHomeScroll,
+        updateState = updateState,
+        onInstallReadyUpdate = { viewModel.installReadyAppUpdate(context) },
+        onOpenUpdateProgress = viewModel::openAppUpdateDownloadProgress,
+        onDismissUpdateBanner = viewModel::dismissHomeInstallBanner
     )
 }
 
@@ -852,6 +907,8 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         {
             when (viewModel.updateState.value.status) {
                 is AppUpdateStatus.Available,
+                is AppUpdateStatus.Downloading,
+                is AppUpdateStatus.ReadyToInstall,
                 is AppUpdateStatus.ReadyToRestart -> viewModel.showPendingUpdatePrompt()
                 else -> viewModel.checkForAppUpdate(isManual = true)
             }
@@ -992,6 +1049,7 @@ private fun BottomOverlayHost(
     showBottomChrome: Boolean,
     isBottomNavHiddenByScroll: Boolean,
     isLandscapeCompact: Boolean,
+    useNavRail: Boolean,
     appBackdropBlurState: BackdropBlurState,
     triggerRestartApp: () -> Unit,
     modifier: Modifier = Modifier
@@ -1002,8 +1060,8 @@ private fun BottomOverlayHost(
     } else {
         false
     }
-    val showBottomNav = showBottomChrome && !hideForKeyboard
-    val showMiniPlayer = hasActiveTrack && showBottomNav
+    val showBottomNav = showBottomChrome && !hideForKeyboard && !useNavRail
+    val showMiniPlayer = hasActiveTrack && showBottomChrome && !hideForKeyboard
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val activeBottomTab = when (currentScreen) {
@@ -1034,12 +1092,68 @@ private fun BottomOverlayHost(
             .fillMaxWidth()
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(
-                    WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                    if (useNavRail) {
+                        WindowInsetsSides.Bottom + WindowInsetsSides.End
+                    } else {
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                    }
                 )
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        if (isLandscapeCompact && showMiniPlayer && showBottomNav) {
+        if (useNavRail) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedVisibility(
+                    visible = showUpdateBanner,
+                    enter = slideInVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeIn(tween(200, easing = SdMotion.EmphasizedDecelerate)),
+                    exit = slideOutVertically(animationSpec = SdMotion.intOffsetSpring()) { it } +
+                        fadeOut(tween(150, easing = SdMotion.EmphasizedAccelerate))
+                ) {
+                    if (pendingRestart != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UpdateRestartBanner(
+                                versionName = pendingRestart.manifest.versionName,
+                                onRestartApp = triggerRestartApp,
+                                modifier = Modifier.widthIn(max = 580.dp)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = slideInVertically(
+                        animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
+                    ) { it / 2 } +
+                        fadeIn(tween(durationMillis = 220, delayMillis = 50, easing = SdMotion.StandardEasing)) +
+                        scaleIn(tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.94f),
+                    exit = slideOutVertically(
+                        animationSpec = tween(durationMillis = 220, easing = SdMotion.EmphasizedAccelerate)
+                    ) { it / 2 } +
+                        fadeOut(tween(durationMillis = 160, easing = SdMotion.EmphasizedAccelerate)) +
+                        scaleOut(tween(durationMillis = 200, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.95f)
+                ) {
+                    MiniPlayerOverlaySlot(
+                        viewModel = viewModel,
+                        appBackdropBlurState = appBackdropBlurState,
+                        dockedEndPadding = 0.dp,
+                        maxWidthDp = 580.dp
+                    )
+                }
+            }
+        } else if (isLandscapeCompact && showMiniPlayer && showBottomNav) {
             // Compact landscape phone dock: place MiniPlayer and LiquidBottomNavBar side-by-side in one row
             Column(
                 modifier = Modifier
@@ -1193,6 +1307,7 @@ private fun MiniPlayerOverlaySlot(
     viewModel: MusicViewModel,
     appBackdropBlurState: BackdropBlurState,
     dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    maxWidthDp: androidx.compose.ui.unit.Dp = 720.dp,
     modifier: Modifier = Modifier
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
@@ -1235,7 +1350,7 @@ private fun MiniPlayerOverlaySlot(
             onDismiss = onDismiss,
             backdropBlurState = appBackdropBlurState,
             modifier = Modifier
-                .widthIn(max = 720.dp)
+                .widthIn(max = maxWidthDp)
                 .fillMaxWidth()
                 .padding(end = dockedEndPadding)
         )
@@ -1447,16 +1562,19 @@ private fun UpdatePromptOverlayHost(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val onStartUpdate = remember(context, viewModel) {
         { manifest: com.sdmusic.app.data.update.AppVersionManifest ->
-            val safeUrl = manifest.updateUrl?.let { AppUpdateManager.validateSafeHttpsUrl(it) }
-            if (safeUrl != null) {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
-                    .addCategory(Intent.CATEGORY_BROWSABLE)
-                runCatching { context.startActivity(intent) }
-                    .onFailure {
-                        viewModel.showErrorNotice("No browser available to open the update link.")
-                    }
+            val startedDownload = viewModel.startAppUpdateDownload(manifest)
+            if (!startedDownload) {
+                val safeUrl = manifest.updateUrl?.let { AppUpdateManager.validateSafeHttpsUrl(it) }
+                if (safeUrl != null) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                    runCatching { context.startActivity(intent) }
+                        .onFailure {
+                            viewModel.showErrorNotice("No browser available to open the update link.")
+                        }
+                }
+                viewModel.markAppUpdateApplied(manifest)
             }
-            viewModel.markAppUpdateApplied(manifest)
         }
     }
 
@@ -1464,6 +1582,10 @@ private fun UpdatePromptOverlayHost(
         updateState = updateState,
         onStartUpdate = onStartUpdate,
         onDismissUpdate = viewModel::dismissUpdateDialog,
+        onMoveToBackground = viewModel::moveAppUpdateDownloadToBackground,
+        onCancelDownload = viewModel::cancelAppUpdateDownload,
+        onInstallReadyApk = { viewModel.installReadyAppUpdate(context) },
+        onDismissReadyToInstall = viewModel::dismissReadyToInstallDialog,
         onRestartApp = triggerRestartApp,
         onDismissRestart = viewModel::dismissRestartDialog
     )

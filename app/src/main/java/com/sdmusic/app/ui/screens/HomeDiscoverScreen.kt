@@ -55,10 +55,13 @@ import com.sdmusic.app.data.auth.AuthUser
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
+import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.ArtistMetadataCard
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.components.HomeUpdateNotificationBanner
 import com.sdmusic.app.ui.components.ShimmerArtistsRail
 import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
 import com.sdmusic.app.ui.components.ShimmerSquareShelf
@@ -69,6 +72,7 @@ import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -106,7 +110,11 @@ fun HomeDiscoverScreen(
     onOpenListenTogether: () -> Unit,
     onOpenSettings: () -> Unit,
     onRetrySpotlightMetadata: () -> Unit,
-    onUpdateHomeScroll: (Int, Int) -> Unit = { _, _ -> }
+    onUpdateHomeScroll: (Int, Int) -> Unit = { _, _ -> },
+    updateState: AppUpdateUiState = AppUpdateUiState(),
+    onInstallReadyUpdate: () -> Unit = {},
+    onOpenUpdateProgress: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {}
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -187,7 +195,10 @@ fun HomeDiscoverScreen(
         val hPad = responsive.horizontalMargin
         val cardPad = if (responsive.isNarrow) 10.dp else 12.dp
         val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 14.dp else 18.dp
-        val feedBottomPad = navBottomPad + if (hasActiveTrack) {
+        val useNavRail = LocalUseNavigationRail.current
+        val feedBottomPad = navBottomPad + if (useNavRail) {
+            if (hasActiveTrack) 92.dp else 20.dp
+        } else if (hasActiveTrack) {
             if (responsive.isLandscapeCompactPhone) 94.dp else 166.dp
         } else {
             98.dp
@@ -241,6 +252,22 @@ fun HomeDiscoverScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
+                // In-app update notification / background download progress banner
+                val showHomeUpdateBanner = (updateState.status is AppUpdateStatus.ReadyToInstall && updateState.showHomeInstallBanner) ||
+                    (updateState.status is AppUpdateStatus.Downloading && updateState.isDownloadingInBackground)
+                if (showHomeUpdateBanner) {
+                    item(key = "home_update_notification_banner") {
+                        Box(modifier = Modifier.padding(horizontal = hPad)) {
+                            HomeUpdateNotificationBanner(
+                                updateState = updateState,
+                                onInstallNow = onInstallReadyUpdate,
+                                onOpenProgress = onOpenUpdateProgress,
+                                onDismiss = onDismissUpdateBanner
+                            )
+                        }
+                    }
+                }
+
                 // Error banner (suppress offline indicator below header)
                 if (uiState.recError != null && uiState.recError.category != ErrorCategory.OFFLINE) {
                     item(key = "home_rec_error") {
@@ -292,21 +319,49 @@ fun HomeDiscoverScreen(
                     }
                 }
 
-                // 1. Song mixes vertical track list (limited to 6 songs; header, refresh & Play all removed)
+                // 1. Song mixes vertical track list (limited to 6 songs; 2 columns on landscape & tablets)
                 if (filteredSongMixes.isNotEmpty()) {
+                    val topMixes = filteredSongMixes.take(6)
+                    val gridColumns = if (responsive.trackColumns >= 2) 2 else 1
                     item(key = "home_song_mixes_list") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            filteredSongMixes.take(6).forEach { item ->
-                                HomeSongMixRow(
-                                    item = item,
-                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                                    hPad = hPad,
-                                    onClick = { onItemClick(item, filteredSongMixes) },
-                                    onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
-                                )
+                            if (gridColumns == 2) {
+                                topMixes.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = hPad),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        pair.forEach { item ->
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                HomeSongMixRow(
+                                                    item = item,
+                                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    hPad = 4.dp,
+                                                    onClick = { onItemClick(item, filteredSongMixes) },
+                                                    onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                                )
+                                            }
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            } else {
+                                topMixes.forEach { item ->
+                                    HomeSongMixRow(
+                                        item = item,
+                                        isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        hPad = hPad,
+                                        onClick = { onItemClick(item, filteredSongMixes) },
+                                        onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -375,6 +430,13 @@ fun HomeDiscoverScreen(
 
                 // 4. Horizontal Square Shelves (Speed dial, Listen together, Covers and remixes, From the community, etc.)
                 itemsIndexed(filteredSections, key = { idx, shelf -> "shelf_${shelf.id.id}_$idx" }) { _, shelf ->
+                    val shelfRows = remember(shelf.id, shelf.items) {
+                        if (shelf.id == MusicHomeShelfId.FROM_COMMUNITY) {
+                            splitIntoBalancedRows(shelf.items, targetRowCount = 3)
+                        } else {
+                            listOf(shelf.items)
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = shelf.title,
@@ -383,21 +445,30 @@ fun HomeDiscoverScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(horizontal = hPad)
                         )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            itemsIndexed(
-                                items = shelf.items.take(12),
-                                key = { idx, item -> "sh_${shelf.id.id}_${item.videoId ?: item.browseId ?: item.title}_$idx" }
-                            ) { _, item ->
-                                SquareHomeCard(
-                                    item = item,
-                                    cardSize = shelfCardSize,
-                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                                    onClick = { onItemClick(item, shelf.items) },
-                                    onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
-                                )
+                        shelfRows.forEachIndexed { rowIdx, rowItems ->
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = hPad),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = if (shelf.id == MusicHomeShelfId.FROM_COMMUNITY) {
+                                    Modifier.testTag("home_community_row_$rowIdx")
+                                } else {
+                                    Modifier.testTag("home_shelf_row_${shelf.id.id}")
+                                }
+                            ) {
+                                itemsIndexed(
+                                    items = rowItems,
+                                    key = { idx, item ->
+                                        "sh_${shelf.id.id}_r${rowIdx}_${item.videoId ?: item.browseId ?: item.title}_$idx"
+                                    }
+                                ) { _, item ->
+                                    SquareHomeCard(
+                                        item = item,
+                                        cardSize = shelfCardSize,
+                                        isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        onClick = { onItemClick(item, shelf.items) },
+                                        onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -525,18 +596,45 @@ fun HomeDiscoverScreen(
                         }
                     }
                     item(key = "home_spotlight_track_list") {
+                        val spotlightGridCols = if (responsive.trackColumns >= 2) 2 else 1
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            spotlightTrackList.forEach { item ->
-                                HomeSongMixRow(
-                                    item = item,
-                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                                    hPad = hPad,
-                                    onClick = { onItemClick(item, spotlightTrackList) },
-                                    onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
-                                )
+                            if (spotlightGridCols == 2) {
+                                spotlightTrackList.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = hPad),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        pair.forEach { item ->
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                HomeSongMixRow(
+                                                    item = item,
+                                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    hPad = 4.dp,
+                                                    onClick = { onItemClick(item, spotlightTrackList) },
+                                                    onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                                )
+                                            }
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            } else {
+                                spotlightTrackList.forEach { item ->
+                                    HomeSongMixRow(
+                                        item = item,
+                                        isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        hPad = hPad,
+                                        onClick = { onItemClick(item, spotlightTrackList) },
+                                        onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -614,56 +712,116 @@ fun HomeDiscoverScreen(
                     }
                 }
 
-                // 7. Artist Information Card
-                if (effectiveMetadata?.artist != null || effectiveMetadataLoading) {
-                    item(key = "home_artist_information") {
-                        Column(
-                            modifier = Modifier.padding(horizontal = hPad),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                // 7 & 8. Artist Information + Track Metadata Cards (side-by-side on Expanded tablets)
+                val showArtistCard = effectiveMetadata?.artist != null || effectiveMetadataLoading
+                val showTrackMetadataCard = effectiveMetadata != null &&
+                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
+                if (responsive.isExpanded && showArtistCard && (showTrackMetadataCard || effectiveMetadataLoading)) {
+                    item(key = "home_expanded_metadata_pair") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Text(
-                                text = "Artist Information",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            ArtistMetadataCard(
-                                metadata = effectiveMetadata,
-                                loading = effectiveMetadataLoading,
-                                activeVideoId = activeVideoId,
-                                onPlayTrack = onItemClick,
-                                onOpenArtist = onOpenArtist,
-                                onOpenAlbum = onOpenAlbum,
-                                glassStyle = false,
-                                excludedVideoIds = excludedIds
-                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Artist Information",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                ArtistMetadataCard(
+                                    metadata = effectiveMetadata,
+                                    loading = effectiveMetadataLoading,
+                                    activeVideoId = activeVideoId,
+                                    onPlayTrack = onItemClick,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                    glassStyle = false,
+                                    excludedVideoIds = excludedIds
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Track Details",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                TrackMetadataCard(
+                                    metadata = effectiveMetadata,
+                                    loading = effectiveMetadataLoading,
+                                    contextLabel = spotlightContextLabel,
+                                    activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
+                                    streamQualityLabel = null,
+                                    onPlayTrack = onItemClick,
+                                    onQueueTrack = onAddToQueue,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                    glassStyle = false,
+                                    excludedVideoIds = excludedIds
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (showArtistCard) {
+                        item(key = "home_artist_information") {
+                            Column(
+                                modifier = Modifier.padding(horizontal = hPad),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Artist Information",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                ArtistMetadataCard(
+                                    metadata = effectiveMetadata,
+                                    loading = effectiveMetadataLoading,
+                                    activeVideoId = activeVideoId,
+                                    onPlayTrack = onItemClick,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                    glassStyle = false,
+                                    excludedVideoIds = excludedIds
+                                )
+                            }
+                        }
+                    }
+
+                    if (showTrackMetadataCard || effectiveMetadataLoading) {
+                        item(key = "home_spotlight_track_card") {
+                            Box(modifier = Modifier.padding(horizontal = hPad)) {
+                                TrackMetadataCard(
+                                    metadata = effectiveMetadata,
+                                    loading = effectiveMetadataLoading,
+                                    contextLabel = spotlightContextLabel,
+                                    activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
+                                    streamQualityLabel = null,
+                                    onPlayTrack = onItemClick,
+                                    onQueueTrack = onAddToQueue,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                    glassStyle = false,
+                                    excludedVideoIds = excludedIds
+                                )
+                            }
                         }
                     }
                 }
-
-                // 8. SPOTLIGHT TRACK / NOW PLAYING Metadata Card (bottom of Home screen)
-                val showTrackMetadataCard = effectiveMetadata != null &&
-                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
-                if (showTrackMetadataCard || effectiveMetadataLoading) {
-                    item(key = "home_spotlight_track_card") {
-                        Box(modifier = Modifier.padding(horizontal = hPad)) {
-                            TrackMetadataCard(
-                                metadata = effectiveMetadata,
-                                loading = effectiveMetadataLoading,
-                                contextLabel = spotlightContextLabel,
-                                activeVideoId = activeVideoId,
-                                isPlaying = isPlaying,
-                                streamQualityLabel = null,
-                                onPlayTrack = onItemClick,
-                                onQueueTrack = onAddToQueue,
-                                onOpenArtist = onOpenArtist,
-                                onOpenAlbum = onOpenAlbum,
-                                glassStyle = false,
-                                excludedVideoIds = excludedIds
-                            )
-                        }
-                    }
-                } else if (uiState.spotlightMetadataError != null) {
+                if (!showTrackMetadataCard && !effectiveMetadataLoading && uiState.spotlightMetadataError != null) {
                     item(key = "home_spotlight_metadata_retry") {
                         Row(
                             modifier = Modifier
@@ -1328,4 +1486,23 @@ private fun FeaturedSpotlightCard(
             }
         }
     }
+}
+
+internal fun splitIntoBalancedRows(
+    items: List<MusicSearchItem>,
+    targetRowCount: Int = 3
+): List<List<MusicSearchItem>> {
+    if (items.isEmpty()) return emptyList()
+    if (targetRowCount <= 1) return listOf(items)
+    val rowCount = minOf(targetRowCount, items.size)
+    val baseSize = items.size / rowCount
+    val remainder = items.size % rowCount
+    val rows = ArrayList<List<MusicSearchItem>>(rowCount)
+    var start = 0
+    for (rowIdx in 0 until rowCount) {
+        val count = baseSize + if (rowIdx < remainder) 1 else 0
+        rows.add(items.subList(start, start + count))
+        start += count
+    }
+    return rows
 }

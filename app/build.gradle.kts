@@ -11,7 +11,7 @@ val musicApiBaseUrlProp: String = ((project.findProperty("SD_MUSIC_API_BASE_URL"
 
 val updateVersionUrlProp: String = ((project.findProperty("SD_MUSIC_UPDATE_VERSION_URL") as String?)
     ?: System.getenv("SD_MUSIC_UPDATE_VERSION_URL")
-    ?: "$musicApiBaseUrlProp/version.json").trim()
+    ?: "https://api.github.com/repos/Sudipff/SD-MUSIC/releases/latest").trim()
 
 val ciVersionCode: Int = ((project.findProperty("ANDROID_VERSION_CODE") as String?)
     ?: System.getenv("ANDROID_VERSION_CODE"))

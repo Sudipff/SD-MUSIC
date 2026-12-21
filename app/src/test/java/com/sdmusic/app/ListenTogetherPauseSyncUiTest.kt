@@ -3,12 +3,14 @@ package com.sdmusic.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.AuthUser
+import com.sdmusic.app.data.firestore.ListenTogetherParticipant
 import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.model.QueueTrack
@@ -345,10 +348,11 @@ class ListenTogetherPauseSyncUiTest {
             }
         }
 
-        // Top-right End room button is present, old header End button is gone, and bottom listeners card/subtitle are removed
+        // Top-right End room icon-only button is present without visible text, old header End button is gone, and bottom listeners card/subtitle are removed
         composeRule.onNodeWithTag("listen_together_leave_room_button")
             .assertIsDisplayed()
-            .assertTextContains("End room", substring = true)
+            .assertContentDescriptionEquals("End room")
+        composeRule.onNodeWithText("End room").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_header_leave_button").assertDoesNotExist()
         composeRule.onNodeWithText("You are Host").assertDoesNotExist()
         composeRule.onNodeWithText("Connected · Host").assertIsDisplayed()
@@ -711,5 +715,208 @@ class ListenTogetherPauseSyncUiTest {
         composeRule.onNodeWithTag("listen_together_host_waiting_message").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_host_browse_button").performScrollTo().assertIsEnabled().performClick()
         assertEquals(1, browseClicks)
+    }
+
+    @Test
+    fun listenTogetherParticipant_syncPausedRoundTripsForGuestAndNeverForAdmin() {
+        val pausedGuest = ListenTogetherParticipant(
+            uid = "guest_1",
+            displayName = "Alice",
+            role = "guest",
+            joinedAtMs = 1234L,
+            syncPaused = true
+        )
+        val parsedGuest = ListenTogetherParticipant.fromRawMap(pausedGuest.toFirestoreMap())
+        assertEquals(true, parsedGuest?.syncPaused)
+        assertEquals("guest", parsedGuest?.role)
+
+        val adminAttemptPaused = ListenTogetherParticipant(
+            uid = "host_1",
+            displayName = "HostUser",
+            role = "admin",
+            joinedAtMs = 1234L,
+            syncPaused = true
+        )
+        assertEquals(false, adminAttemptPaused.toFirestoreMap()["syncPaused"])
+        val parsedAdmin = ListenTogetherParticipant.fromRawMap(
+            mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin", "syncPaused" to true)
+        )
+        assertEquals(false, parsedAdmin?.syncPaused)
+    }
+
+    @Test
+    fun hostPlaybackCard_disabledWhenAllListenersPauseSync_andEnabledWhenOneResumes() {
+        var playPauseClicks = 0
+        var nextClicks = 0
+        var prevClicks = 0
+        var browseClicks = 0
+        val allPausedRoom = sampleRoom().copy(
+            participantUids = listOf("host_1", "guest_1", "guest_2"),
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin", "syncPaused" to false),
+                mapOf("uid" to "guest_1", "displayName" to "Alice", "role" to "guest", "syncPaused" to true),
+                mapOf("uid" to "guest_2", "displayName" to "Bob", "role" to "guest", "syncPaused" to true)
+            )
+        )
+        var roomState by mutableStateOf(allPausedRoom)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "HostUser",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.ADMIN,
+                        roomDoc = roomState
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "host_1",
+                            email = "host@example.com",
+                            fullName = "HostUser",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(activeTrack = roomState.toTrackOrNull(), isPlaying = true),
+                    progressState = PlaybackProgressState(currentTimeSec = 30.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = { playPauseClicks++ },
+                    onNextTrack = { nextClicks++ },
+                    onPreviousTrack = { prevClicks++ },
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = { browseClicks++ },
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        // All listeners paused sync -> host controls disabled with paused message
+        composeRule.onNodeWithText("LISTENERS PAUSED SYNC").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_seek_slider").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_next_button").performScrollTo().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").performScrollTo().assertIsNotEnabled().performClick()
+        assertEquals(0, prevClicks)
+        assertEquals(0, playPauseClicks)
+        assertEquals(0, nextClicks)
+        assertEquals(0, browseClicks)
+
+        // Open listeners dialog and confirm paused label appears
+        composeRule.onNodeWithTag("listen_together_listeners_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Sync paused").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("Close").performClick()
+
+        // One listener resumes sync while the other stays paused -> host controls immediately re-enable
+        roomState = allPausedRoom.copy(
+            participants = listOf(
+                mapOf("uid" to "host_1", "displayName" to "HostUser", "role" to "admin", "syncPaused" to false),
+                mapOf("uid" to "guest_1", "displayName" to "Alice", "role" to "guest", "syncPaused" to false),
+                mapOf("uid" to "guest_2", "displayName" to "Bob", "role" to "guest", "syncPaused" to true)
+            )
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("NOW SYNCING").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_waiting_message").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_seek_slider").performScrollTo().assertIsEnabled()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_next_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(1, prevClicks)
+        assertEquals(1, playPauseClicks)
+        assertEquals(1, nextClicks)
+        assertEquals(1, browseClicks)
+    }
+
+    @Test
+    fun guestJoiningRoom_rendersHostTrackImmediately_andKeepsSliderSlotLockedBeforeDurationResolves() {
+        val room = sampleRoom().copy(
+            positionMs = 42_000L,
+            trackDurationSeconds = null
+        )
+        val staleLocalTrack = QueueTrack(
+            videoId = "staleLocal777",
+            title = "Old Local Song",
+            artist = "Old Local Artist",
+            thumbnail = "",
+            durationSeconds = 200
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "Listener",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.GUEST,
+                        roomDoc = room,
+                        isGuestSyncPaused = false
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "guest_1",
+                            email = "listener@example.com",
+                            fullName = "Listener",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(
+                        activeTrack = staleLocalTrack,
+                        isPlaying = true,
+                        streamLoading = true
+                    ),
+                    progressState = PlaybackProgressState(currentTimeSec = 123.0, durationSec = 200.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onOpenNowPlaying = {},
+                    onBrowseMusic = {},
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        // Icon-only leave button for guest has accessibility label and no visible text
+        composeRule.onNodeWithTag("listen_together_leave_room_button")
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("Leave room")
+        composeRule.onNodeWithText("Leave room").assertDoesNotExist()
+
+        // Active synced guest immediately shows Host Song (never flashes Old Local Song)
+        composeRule.onNodeWithText("Host Song").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Old Local Song").assertDoesNotExist()
+
+        // Seek slider and placeholder timestamps stay mounted so card height never jumps once duration resolves
+        composeRule.onNodeWithTag("listen_together_seek_slider").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("--:--").performScrollTo().assertIsDisplayed()
     }
 }

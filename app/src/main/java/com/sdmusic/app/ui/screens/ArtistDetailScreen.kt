@@ -38,6 +38,7 @@ import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
@@ -79,10 +80,15 @@ fun ArtistDetailScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val useNavRail = LocalUseNavigationRail.current
         val hPad = responsive.horizontalMargin
         val heroAvatarSize = responsive.artistCircleSize
         val releaseCardWidth = responsive.shelfCardSize
-        val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+        val bottomPad = if (useNavRail) {
+            navBottomPad + if (activeVideoId != null) 92.dp else 24.dp
+        } else {
+            navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+        }
 
         val stateKey = when {
             isLoading && artistDetails == null -> 0
@@ -236,78 +242,53 @@ fun ArtistDetailScreen(
                             )
                         }
 
-                        itemsIndexed(
-                            items = visibleTopSongs,
-                            key = { idx, item -> "top_${item.videoId ?: item.title}_$idx" },
-                            contentType = { _, _ -> "artist_song_row" }
-                        ) { _, song ->
-                            val isCurrent = song.videoId != null && song.videoId == activeVideoId
-                            val rowBg = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                            Surface(
-                                onClick = { onItemClick(song, visibleTopSongs) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = rowBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                                )
-                            ) {
+                        if (responsive.trackColumns >= 2) {
+                            val rows = visibleTopSongs.chunked(2)
+                            itemsIndexed(
+                                items = rows,
+                                key = { rIdx, pair -> "top_row_${rIdx}_${pair.first().videoId ?: pair.first().title}" },
+                                contentType = { _, _ -> "artist_song_row_grid" }
+                            ) { _, pair ->
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
                                 ) {
-                                    ArtworkImage(
-                                        url = song.thumbnail,
-                                        contentDescription = song.title,
-                                        modifier = Modifier.size(48.dp),
-                                        shape = ArtworkShape.ROUNDED,
-                                        decodeSizePx = 160
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = song.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val songSubtitle = remember(song.album?.name, song.artists, song.subtitle, artistDetails.name) {
-                                            song.album?.name
-                                                ?: song.artists.displayNames(song.subtitle.ifBlank { artistDetails.name })
+                                    pair.forEach { song ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            ArtistTopSongRow(
+                                                song = song,
+                                                visibleTopSongs = visibleTopSongs,
+                                                artistName = artistDetails.name,
+                                                activeVideoId = activeVideoId,
+                                                onItemClick = onItemClick,
+                                                onPlayNext = onPlayNext,
+                                                onAddToQueue = onAddToQueue,
+                                                onOpenAlbum = onOpenAlbum
+                                            )
                                         }
-                                        Text(
-                                            text = songSubtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
-                                    if (!song.duration.isNullOrBlank()) {
-                                        Text(
-                                            text = song.duration,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
                                     }
-                                    TrackOverflowMenuButton(
-                                        item = song,
-                                        onPlayNow = { onItemClick(song, visibleTopSongs) },
-                                        onPlayNext = { onPlayNext(song) },
-                                        onAddToQueue = { onAddToQueue(song) },
-                                        onOpenAlbum = onOpenAlbum
-                                    )
                                 }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = visibleTopSongs,
+                                key = { idx, item -> "top_${item.videoId ?: item.title}_$idx" },
+                                contentType = { _, _ -> "artist_song_row" }
+                            ) { _, song ->
+                                ArtistTopSongRow(
+                                    song = song,
+                                    visibleTopSongs = visibleTopSongs,
+                                    artistName = artistDetails.name,
+                                    activeVideoId = activeVideoId,
+                                    onItemClick = onItemClick,
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onOpenAlbum = onOpenAlbum
+                                )
                             }
                         }
                     }
@@ -482,6 +463,87 @@ private fun ArtistReleaseStrip(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArtistTopSongRow(
+    song: MusicSearchItem,
+    visibleTopSongs: List<MusicSearchItem>,
+    artistName: String,
+    activeVideoId: String?,
+    onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
+    onPlayNext: (MusicSearchItem) -> Unit,
+    onAddToQueue: (MusicSearchItem) -> Unit,
+    onOpenAlbum: (String, String?) -> Unit
+) {
+    val isCurrent = song.videoId != null && song.videoId == activeVideoId
+    val rowBg = if (isCurrent) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    Surface(
+        onClick = { onItemClick(song, visibleTopSongs) },
+        shape = RoundedCornerShape(16.dp),
+        color = rowBg,
+        border = BorderStroke(
+            1.dp,
+            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ArtworkImage(
+                url = song.thumbnail,
+                contentDescription = song.title,
+                modifier = Modifier.size(48.dp),
+                shape = ArtworkShape.ROUNDED,
+                decodeSizePx = 160
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val songSubtitle = remember(song.album?.name, song.artists, song.subtitle, artistName) {
+                    song.album?.name
+                        ?: song.artists.displayNames(song.subtitle.ifBlank { artistName })
+                }
+                Text(
+                    text = songSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!song.duration.isNullOrBlank()) {
+                Text(
+                    text = song.duration,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TrackOverflowMenuButton(
+                item = song,
+                onPlayNow = { onItemClick(song, visibleTopSongs) },
+                onPlayNext = { onPlayNext(song) },
+                onAddToQueue = { onAddToQueue(song) },
+                onOpenAlbum = onOpenAlbum
+            )
         }
     }
 }

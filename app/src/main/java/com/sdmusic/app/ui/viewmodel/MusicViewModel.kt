@@ -1,5 +1,6 @@
 package com.sdmusic.app.ui.viewmodel
 
+import android.app.Activity
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
@@ -428,13 +429,38 @@ class MusicViewModel(
                 }
         }
 
-        // Check Cloudflare version.json silently on app startup when online (deferred off first frame)
+        // Configure in-app update completion & error callbacks and check GitHub releases cleanly.
+        appUpdateManager.onInAppDownloadCompleteNotice = { manifest ->
+            showNotice("SD MUSIC v${manifest.versionName} downloaded · Ready to install!")
+        }
+        appUpdateManager.onDownloadFailedNotice = { message ->
+            showErrorNotice(message)
+        }
         viewModelScope.launch(vmErrorHandler) {
             delay(1_200L)
             val isOnline = withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
             if (isOnline) {
                 appUpdateManager.checkForUpdate(isManual = false)
             }
+        }
+    }
+
+    fun checkForAppUpdateOnHome() {
+        val snapshot = appUpdateManager.uiState.value
+        val now = System.currentTimeMillis()
+        val lastChecked = snapshot.lastCheckedAtMs
+        if (snapshot.status is AppUpdateStatus.Checking ||
+            snapshot.status is AppUpdateStatus.Downloading ||
+            snapshot.status is AppUpdateStatus.ReadyToInstall
+        ) {
+            return
+        }
+        if (lastChecked != null && (now - lastChecked) < 15L * 60L * 1000L) {
+            return
+        }
+        if (!networkMonitor.checkCurrentConnectivity()) return
+        viewModelScope.launch(vmErrorHandler) {
+            appUpdateManager.checkForUpdate(isManual = false)
         }
     }
 
@@ -456,6 +482,52 @@ class MusicViewModel(
         }
     }
 
+    fun startAppUpdateDownload(manifest: AppVersionManifest): Boolean {
+        return appUpdateManager.startApkDownload(manifest)
+    }
+
+    fun moveAppUpdateDownloadToBackground() {
+        appUpdateManager.moveDownloadToBackground()
+        showNotice("Downloading update in background...")
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateManager.cancelDownload()
+        showNotice("Update download cancelled")
+    }
+
+    fun openAppUpdateDownloadProgress() {
+        appUpdateManager.openDownloadProgressDialog()
+    }
+
+    fun installReadyAppUpdate(context: Context): AppUpdateManager.InstallLaunchOutcome {
+        val outcome = appUpdateManager.installDownloadedApk(context)
+        when (outcome) {
+            AppUpdateManager.InstallLaunchOutcome.NEEDS_INSTALL_PERMISSION -> {
+                showNotice("Allow SD MUSIC to install updates, then return to continue.")
+            }
+            AppUpdateManager.InstallLaunchOutcome.APK_MISSING -> {
+                showErrorNotice("Downloaded installer not found. Please download again.")
+            }
+            AppUpdateManager.InstallLaunchOutcome.FAILED -> {
+                showErrorNotice("Unable to open Android package installer.")
+            }
+            else -> Unit
+        }
+        return outcome
+    }
+
+    fun onAppResumedForUpdate(activity: Activity) {
+        val updatedVersion = appUpdateManager.onAppResumed(activity)
+        if (!updatedVersion.isNullOrBlank()) {
+            showNotice("SD MUSIC updated to v$updatedVersion!")
+        }
+    }
+
+    fun onUpdateInstallNotificationOpened() {
+        appUpdateManager.onExternalInstallNotificationOpened()
+    }
+
     fun markAppUpdateApplied(manifest: AppVersionManifest) {
         appUpdateManager.markUpdateApplied(manifest)
     }
@@ -466,6 +538,14 @@ class MusicViewModel(
 
     fun dismissUpdateDialog() {
         appUpdateManager.dismissUpdateDialog()
+    }
+
+    fun dismissReadyToInstallDialog() {
+        appUpdateManager.dismissReadyToInstallDialog()
+    }
+
+    fun dismissHomeInstallBanner() {
+        appUpdateManager.dismissHomeInstallBanner()
     }
 
     fun dismissRestartDialog() {
@@ -878,10 +958,14 @@ class MusicViewModel(
     }
 
     fun onAppEnteredBackground() {
+        playerController.setAppForegroundState(false)
+        appUpdateManager.setAppForegroundState(false)
         // Keep Listen Together connected continuously until the user taps Leave or End room.
     }
 
     fun onAppEnteredForeground() {
+        playerController.setAppForegroundState(true)
+        appUpdateManager.setAppForegroundState(true)
         listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
     }
 

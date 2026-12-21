@@ -1,0 +1,352 @@
+package com.sdmusic.app
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.sdmusic.app.data.update.AppUpdateManager
+import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.data.update.PackageReplacedReceiver
+import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AppUpdateManagerTest {
+
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences("sd_music_app_update", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        File(context.filesDir, "updates").deleteRecursively()
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm?.cancelAll()
+    }
+
+    @Test
+    fun githubLatestRelease_selectsBestNonDebugApkAsset_andSurfacesAvailablePrompt() = runBlocking {
+        val githubJson = """
+            {
+              "tag_name": "v2.4.0",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.4.0",
+              "body": "## What's New\nFaster streaming engine & battery saver\nversionCode: 240",
+              "assets": [
+                {
+                  "name": "sd-music-v2.4.0-debug.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v2.4.0/sd-music-v2.4.0-debug.apk",
+                  "size": 18000000
+                },
+                {
+                  "name": "sd-music-v2.4.0-arm64-v8a-release.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v2.4.0/sd-music-v2.4.0-arm64-v8a-release.apk",
+                  "size": 15200000
+                },
+                {
+                  "name": "sd-music-v2.4.0-armeabi-v7a-release.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v2.4.0/sd-music-v2.4.0-armeabi-v7a-release.apk",
+                  "size": 14100000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(githubJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 100,
+            currentVersionName = "1.0.0",
+            appContext = context,
+            supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a")
+        )
+
+        val status = manager.checkForUpdate(isManual = false)
+        assertTrue(status is AppUpdateStatus.Available)
+        val manifest = (status as AppUpdateStatus.Available).manifest
+        assertEquals("2.4.0", manifest.versionName)
+        assertEquals(240, manifest.versionCode)
+        assertEquals("sd-music-v2.4.0-arm64-v8a-release.apk", manifest.apkFileName)
+        assertEquals(15200000L, manifest.apkSizeBytes)
+        assertTrue(manager.uiState.value.showUpdateDialog)
+    }
+
+    @Test
+    fun githubLatest404_fallsBackToReleasesListAndSkipsDrafts() = runBlocking {
+        val listJson = """
+            [
+              {
+                "tag_name": "v9.9.9",
+                "draft": true,
+                "assets": []
+              },
+              {
+                "tag_name": "v1.5.0",
+                "draft": false,
+                "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v1.5.0",
+                "body": "Stable build",
+                "assets": [
+                  {
+                    "name": "sd-music-v1.5.0-universal.apk",
+                    "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v1.5.0/sd-music-v1.5.0-universal.apk",
+                    "size": 12000000
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls += url
+                if (url.endsWith("/releases/latest")) {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"message":"Not Found"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(listJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 1,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+
+        val status = manager.checkForUpdate(isManual = true)
+        assertTrue(status is AppUpdateStatus.Available)
+        assertEquals("1.5.0", (status as AppUpdateStatus.Available).manifest.versionName)
+        assertTrue(requestedUrls.any { it.endsWith("/releases/latest") })
+        assertTrue(requestedUrls.any { it.contains("/releases?per_page=1") })
+    }
+
+    @Test
+    fun backgroundDownload_foregroundNotifiesHomeBanner_andPersistsAcrossRestart() = runBlocking {
+        Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val fakeApkPayload = ByteArray(16 * 1024) { (it % 127).toByte() }
+        val latestJson = """
+            {
+              "tag_name": "v2.0.0",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.0.0",
+              "body": "APK download test\nversionCode: 200",
+              "assets": [
+                {
+                  "name": "sd-music-v2.0.0.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v2.0.0/sd-music-v2.0.0.apk",
+                  "size": ${fakeApkPayload.size}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.endsWith(".apk")) {
+                    Thread.sleep(150)
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(fakeApkPayload.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(latestJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 100,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+        manager.setAppForegroundState(true)
+
+        var inAppCompleteVersion: String? = null
+        manager.onInAppDownloadCompleteNotice = { manifest ->
+            inAppCompleteVersion = manifest.versionName
+        }
+
+        val available = manager.checkForUpdate(isManual = false) as AppUpdateStatus.Available
+        assertTrue(manager.startApkDownload(available.manifest))
+        manager.moveDownloadToBackground()
+        assertTrue(manager.uiState.value.isDownloadingInBackground)
+        assertFalse(manager.uiState.value.showDownloadDialog)
+
+        // Wait for download job completion
+        var attempts = 0
+        while (manager.uiState.value.status !is AppUpdateStatus.ReadyToInstall && attempts < 100) {
+            delay(30)
+            attempts++
+        }
+        delay(50)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val ready = manager.uiState.value.status as? AppUpdateStatus.ReadyToInstall
+        assertNotNull("Expected ReadyToInstall status", ready)
+        assertEquals("2.0.0", ready!!.manifest.versionName)
+        assertTrue(File(ready.apkFilePath).exists())
+        assertTrue(manager.uiState.value.showHomeInstallBanner)
+        assertEquals("2.0.0", inAppCompleteVersion)
+
+        // Re-creating AppUpdateManager restores the persisted APK immediately for Settings & Home
+        val restoredManager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 100,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+        val restoredStatus = restoredManager.uiState.value.status as? AppUpdateStatus.ReadyToInstall
+        assertNotNull(restoredStatus)
+        assertEquals("2.0.0", restoredStatus!!.manifest.versionName)
+        assertEquals(ready.apkFilePath, restoredStatus.apkFilePath)
+    }
+
+    @Test
+    fun backgroundDownload_whenOutsideApp_postsSystemNotification() = runBlocking {
+        Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val fakeApkPayload = ByteArray(8 * 1024) { 42 }
+        val latestJson = """
+            {
+              "tag_name": "v2.1.0",
+              "html_url": "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.1.0",
+              "body": "Background system notification test\nversionCode: 210",
+              "assets": [
+                {
+                  "name": "sd-music-v2.1.0.apk",
+                  "browser_download_url": "https://github.com/Sudipff/SD-MUSIC/releases/download/v2.1.0/sd-music-v2.1.0.apk",
+                  "size": ${fakeApkPayload.size}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.endsWith(".apk")) {
+                    Thread.sleep(150)
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(fakeApkPayload.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(latestJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 100,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+
+        val available = manager.checkForUpdate(isManual = false) as AppUpdateStatus.Available
+        assertTrue(manager.startApkDownload(available.manifest))
+        manager.moveDownloadToBackground()
+        manager.setAppForegroundState(false)
+
+        var attempts = 0
+        while (manager.uiState.value.status !is AppUpdateStatus.ReadyToInstall && attempts < 100) {
+            delay(30)
+            attempts++
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        val notifications = Shadows.shadowOf(nm).allNotifications
+        assertTrue(notifications.isNotEmpty())
+        val extras = notifications.last().extras
+        val title = extras.getString(android.app.Notification.EXTRA_TITLE).orEmpty()
+        assertTrue(title.contains("2.1.0"))
+        assertTrue(title.contains("Ready to Install"))
+    }
+
+    @Test
+    fun packageReplacedReceiver_cleansApkFilesAndMarksJustUpdated() {
+        val updatesDir = File(context.filesDir, "updates").apply { mkdirs() }
+        val dummyApk = File(updatesDir, "sd-music-v2.0.0.apk").apply { writeText("apk-bytes") }
+        assertTrue(dummyApk.exists())
+
+        val receiver = PackageReplacedReceiver()
+        receiver.onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        assertFalse("Downloaded APK should be deleted after update install", dummyApk.exists())
+        val justUpdated = AppUpdateManager.consumeJustUpdatedVersion(context)
+        assertNotNull(justUpdated)
+    }
+}

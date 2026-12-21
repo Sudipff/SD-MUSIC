@@ -37,6 +37,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -134,7 +135,10 @@ fun LibraryScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
-        val bottomClearance = navBottom + if (hasActiveTrack) {
+        val useNavRail = LocalUseNavigationRail.current
+        val bottomClearance = navBottom + if (useNavRail) {
+            if (hasActiveTrack) 92.dp else 20.dp
+        } else if (hasActiveTrack) {
             if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
         } else {
             94.dp
@@ -281,7 +285,7 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = hPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -302,47 +306,41 @@ fun LibraryScreen(
                         item(key = "sec_playlists_empty") {
                             EmptyLibraryHint(
                                 text = "No custom playlists yet. Tap + to create your first playlist.",
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
-                    } else {
-                        items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
+                    } else if (responsive.trackColumns >= 2) {
+                        val pairedPlaylists = visiblePlaylists.chunked(2)
+                        itemsIndexed(pairedPlaylists, key = { idx, pair -> "pl_pair_${pair.first().id}_$idx" }) { _, pair ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { openPlaylistId = pl.id }
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = hPad),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                ArtworkImage(
-                                    url = pl.tracks.firstOrNull()?.thumbnail,
-                                    contentDescription = pl.name,
-                                    modifier = Modifier.size(54.dp),
-                                    shape = ArtworkShape.ROUNDED,
-                                    decodeSizePx = 180
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${pl.tracks.size} songs",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                pair.forEach { pl ->
+                                    LibraryPlaylistRow(
+                                        playlist = pl,
+                                        hPad = 4.dp,
+                                        onOpen = { openPlaylistId = pl.id },
+                                        onRename = { renamingPlaylist = pl },
+                                        onDelete = { onDeletePlaylist(pl.id) },
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                                IconButton(onClick = { renamingPlaylist = pl }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Rename", modifier = Modifier.size(20.dp))
-                                }
-                                IconButton(onClick = { onDeletePlaylist(pl.id) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(20.dp))
-                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                             }
+                        }
+                    } else {
+                        items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
+                            LibraryPlaylistRow(
+                                playlist = pl,
+                                hPad = hPad,
+                                onOpen = { openPlaylistId = pl.id },
+                                onRename = { renamingPlaylist = pl },
+                                onDelete = { onDeletePlaylist(pl.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -353,7 +351,7 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = hPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -373,22 +371,50 @@ fun LibraryScreen(
                         item(key = "sec_liked_empty") {
                             EmptyLibraryHint(
                                 text = "Tap the heart icon on any song to save it here.",
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
                     } else {
                         val visibleLikedSlice = if (selectedFilter == LibraryFilter.ALL) {
                             visibleLikedTracks.take(6)
                         } else visibleLikedTracks
-                        items(visibleLikedSlice, key = { "liked_${it.videoId}" }) { track ->
-                            val idx = visibleLikedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
-                            LibraryTrackRow(
-                                track = track,
-                                isActive = track.videoId == activeVideoId,
-                                badge = null,
-                                onClick = { onPlayTracks(visibleLikedTracks, idx) },
-                                onMenu = { onOpenTrackMenu(track) }
-                            )
+                        if (responsive.trackColumns >= 2) {
+                            val pairedLiked = visibleLikedSlice.chunked(2)
+                            itemsIndexed(pairedLiked, key = { idx, pair -> "liked_pair_${pair.first().videoId}_$idx" }) { _, pair ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = hPad),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    pair.forEach { track ->
+                                        val idx = visibleLikedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            LibraryTrackRow(
+                                                track = track,
+                                                isActive = track.videoId == activeVideoId,
+                                                badge = null,
+                                                hPad = 4.dp,
+                                                onClick = { onPlayTracks(visibleLikedTracks, idx) },
+                                                onMenu = { onOpenTrackMenu(track) }
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            items(visibleLikedSlice, key = { "liked_${it.videoId}" }) { track ->
+                                val idx = visibleLikedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
+                                LibraryTrackRow(
+                                    track = track,
+                                    isActive = track.videoId == activeVideoId,
+                                    badge = null,
+                                    hPad = hPad,
+                                    onClick = { onPlayTracks(visibleLikedTracks, idx) },
+                                    onMenu = { onOpenTrackMenu(track) }
+                                )
+                            }
                         }
                     }
                 }
@@ -399,7 +425,7 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = hPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -422,7 +448,7 @@ fun LibraryScreen(
                     if (downloadProgress.isNotEmpty()) {
                         item(key = "sec_active_downloads") {
                             Column(
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = Modifier.padding(horizontal = hPad),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 downloadProgress.forEach { (vid, pct) ->
@@ -451,30 +477,68 @@ fun LibraryScreen(
                         item(key = "sec_downloads_empty") {
                             EmptyLibraryHint(
                                 text = "Use the 3-dot menu -> Download on any song to save it for offline playback.",
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
                     } else {
                         val offlineQueue = libraryState.offlineTracks.map { it.track }
-                        items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
-                            val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
-                            val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
-                            LibraryTrackRow(
-                                track = item.track,
-                                isActive = item.track.videoId == activeVideoId,
-                                badge = "Offline · $mb",
-                                onClick = { onPlayTracks(offlineQueue, idx) },
-                                onMenu = { onOpenTrackMenu(item.track) },
-                                trailingAction = {
-                                    IconButton(onClick = { onDeleteDownload(item.track) }) {
-                                        Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Remove download",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                        if (responsive.trackColumns >= 2) {
+                            val pairedDl = libraryState.offlineTracks.chunked(2)
+                            itemsIndexed(pairedDl, key = { idx, pair -> "dl_pair_${pair.first().track.videoId}_$idx" }) { _, pair ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = hPad),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    pair.forEach { item ->
+                                        val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
+                                        val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            LibraryTrackRow(
+                                                track = item.track,
+                                                isActive = item.track.videoId == activeVideoId,
+                                                badge = "Offline · $mb",
+                                                hPad = 4.dp,
+                                                onClick = { onPlayTracks(offlineQueue, idx) },
+                                                onMenu = { onOpenTrackMenu(item.track) },
+                                                trailingAction = {
+                                                    IconButton(onClick = { onDeleteDownload(item.track) }) {
+                                                        Icon(
+                                                            Icons.Rounded.DeleteOutline,
+                                                            contentDescription = "Remove download",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                                 }
-                            )
+                            }
+                        } else {
+                            items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
+                                val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
+                                val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                LibraryTrackRow(
+                                    track = item.track,
+                                    isActive = item.track.videoId == activeVideoId,
+                                    badge = "Offline · $mb",
+                                    hPad = hPad,
+                                    onClick = { onPlayTracks(offlineQueue, idx) },
+                                    onMenu = { onOpenTrackMenu(item.track) },
+                                    trailingAction = {
+                                        IconButton(onClick = { onDeleteDownload(item.track) }) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Remove download",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -485,7 +549,7 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = hPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -503,21 +567,49 @@ fun LibraryScreen(
                         item(key = "sec_history_empty") {
                             EmptyLibraryHint(
                                 text = "Songs you listen to will automatically appear here.",
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
                     } else {
                         val visibleHistorySlice = visibleHistory.take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
                         val historyQueue = visibleHistorySlice.map { it.track }
-                        itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
-                            val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
-                            LibraryTrackRow(
-                                track = entry.track,
-                                isActive = entry.track.videoId == activeVideoId,
-                                badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
-                                onClick = { onPlayTracks(historyQueue, idx) },
-                                onMenu = { onOpenTrackMenu(entry.track) }
-                            )
+                        if (responsive.trackColumns >= 2) {
+                            val pairedHist = visibleHistorySlice.chunked(2)
+                            itemsIndexed(pairedHist, key = { idx, pair -> "hist_pair_${pair.first().track.videoId}_$idx" }) { _, pair ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = hPad),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    pair.forEach { entry ->
+                                        val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            LibraryTrackRow(
+                                                track = entry.track,
+                                                isActive = entry.track.videoId == activeVideoId,
+                                                badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                                hPad = 4.dp,
+                                                onClick = { onPlayTracks(historyQueue, idx) },
+                                                onMenu = { onOpenTrackMenu(entry.track) }
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
+                                val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
+                                LibraryTrackRow(
+                                    track = entry.track,
+                                    isActive = entry.track.videoId == activeVideoId,
+                                    badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                    hPad = hPad,
+                                    onClick = { onPlayTracks(historyQueue, idx) },
+                                    onMenu = { onOpenTrackMenu(entry.track) }
+                                )
+                            }
                         }
                     }
                 }
@@ -529,15 +621,42 @@ fun LibraryScreen(
                             text = "Disliked Songs (${libraryState.dislikedTracks.size})",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(horizontal = hPad)
                         )
                     }
                     if (libraryState.dislikedTracks.isEmpty()) {
                         item(key = "sec_disliked_empty") {
                             EmptyLibraryHint(
                                 text = "No disliked songs.",
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier.padding(horizontal = hPad)
                             )
+                        }
+                    } else if (responsive.trackColumns >= 2) {
+                        val pairedDis = libraryState.dislikedTracks.chunked(2)
+                        itemsIndexed(pairedDis, key = { idx, pair -> "dis_pair_${pair.first().videoId}_$idx" }) { _, pair ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { track ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        LibraryTrackRow(
+                                            track = track,
+                                            isActive = false,
+                                            badge = "Hidden from mixes",
+                                            hPad = 4.dp,
+                                            onClick = { onUndoDislike(track) },
+                                            onMenu = { onOpenTrackMenu(track) },
+                                            trailingAction = {
+                                                TextButton(onClick = { onUndoDislike(track) }) { Text("Undo") }
+                                            }
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     } else {
                         itemsIndexed(libraryState.dislikedTracks, key = { idx, tr -> "dis_${tr.videoId}_$idx" }) { _, track ->
@@ -545,6 +664,7 @@ fun LibraryScreen(
                                 track = track,
                                 isActive = false,
                                 badge = "Hidden from mixes",
+                                hPad = hPad,
                                 onClick = { onUndoDislike(track) },
                                 onMenu = { onOpenTrackMenu(track) },
                                 trailingAction = {
@@ -790,10 +910,57 @@ private fun UserPlaylistDetailView(
 }
 
 @Composable
+private fun LibraryPlaylistRow(
+    playlist: UserPlaylist,
+    hPad: androidx.compose.ui.unit.Dp,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clickable(onClick = onOpen)
+            .padding(horizontal = hPad, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ArtworkImage(
+            url = playlist.tracks.firstOrNull()?.thumbnail,
+            contentDescription = playlist.name,
+            modifier = Modifier.size(54.dp),
+            shape = ArtworkShape.ROUNDED,
+            decodeSizePx = 180
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = playlist.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${playlist.tracks.size} songs",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(onClick = onRename) {
+            Icon(Icons.Rounded.Edit, contentDescription = "Rename", modifier = Modifier.size(20.dp))
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
 private fun LibraryTrackRow(
     track: QueueTrack,
     isActive: Boolean,
     badge: String?,
+    hPad: androidx.compose.ui.unit.Dp = 16.dp,
     onClick: () -> Unit,
     onMenu: () -> Unit,
     trailingAction: (@Composable () -> Unit)? = null
@@ -802,7 +969,7 @@ private fun LibraryTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = hPad, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

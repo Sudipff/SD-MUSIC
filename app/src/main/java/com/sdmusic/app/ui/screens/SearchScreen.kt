@@ -46,6 +46,7 @@ import com.sdmusic.app.ui.components.ShimmerSearchListSkeleton
 import com.sdmusic.app.ui.components.ShimmerTrackRow
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -100,12 +101,10 @@ fun SearchScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val useNavRail = LocalUseNavigationRail.current
         val hPad = responsive.screenPadding
-        val bottomClearance = if (isImeVisible) 16.dp else navBottom + if (hasActiveTrack) {
-            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
-        } else {
-            94.dp
-        }
+        val navPad = if (useNavRail) navBottom else navBottom + 74.dp
+        val bottomClearance = if (isImeVisible) 16.dp else navPad + if (hasActiveTrack) 92.dp else 20.dp
         val visibleSearchResults = remember(uiState.searchResults, uiState.failedVideoIds) {
             if (uiState.failedVideoIds.isEmpty()) uiState.searchResults
             else uiState.searchResults.filter { it.videoId == null || it.videoId !in uiState.failedVideoIds }
@@ -179,58 +178,53 @@ fun SearchScreen(
                     )
                 }
             } else if (visibleSearchResults.isNotEmpty()) {
-                itemsIndexed(
-                    items = visibleSearchResults,
-                    key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
-                ) { _, item ->
-                    val isCurrent = item.videoId != null && item.videoId == activeVideoId
-                    val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
+                if (responsive.trackColumns >= 2) {
+                    val rows = visibleSearchResults.chunked(2)
+                    itemsIndexed(
+                        items = rows,
+                        key = { rIdx, pair -> "sr_row_${rIdx}_${MusicViewModel.searchItemKey(pair.first())}" }
+                    ) { _, pair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            pair.forEach { item ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SearchResultRow(
+                                        item = item,
+                                        isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        horizontalPadding = 8.dp,
+                                        onClick = {
+                                            keyboard?.hide()
+                                            onItemClick(item, visibleSearchResults)
+                                        },
+                                        onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = visibleSearchResults,
+                        key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
+                    ) { _, item ->
+                        SearchResultRow(
+                            item = item,
+                            isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                            horizontalPadding = 16.dp,
+                            onClick = {
                                 keyboard?.hide()
                                 onItemClick(item, visibleSearchResults)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ArtworkImage(
-                            url = item.thumbnail,
-                            contentDescription = item.title,
-                            modifier = Modifier.size(54.dp),
-                            shape = shape,
-                            decodeSizePx = 180
+                            },
+                            onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${item.type.label} · ${item.subtitle}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (item.videoId != null) {
-                            IconButton(
-                                onClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Track options",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -428,6 +422,59 @@ fun SearchScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    item: MusicSearchItem,
+    isCurrent: Boolean,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onOpenMenu: () -> Unit
+) {
+    val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ArtworkImage(
+            url = item.thumbnail,
+            contentDescription = item.title,
+            modifier = Modifier.size(54.dp),
+            shape = shape,
+            decodeSizePx = 180
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${item.type.label} · ${item.subtitle}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (item.videoId != null) {
+            IconButton(onClick = onOpenMenu) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

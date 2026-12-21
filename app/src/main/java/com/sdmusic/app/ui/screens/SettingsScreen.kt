@@ -72,6 +72,7 @@ import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalLiquidGlassIntensity
 import com.sdmusic.app.ui.theme.LocalLiquidGlassOpacity
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
@@ -254,8 +255,13 @@ fun SettingsScreen(
 
     val updateSubtitle = remember(updateState.status, appVersion) {
         when (val st = updateState.status) {
-            is AppUpdateStatus.Checking -> "Checking for updates..."
-            is AppUpdateStatus.Available -> "Update v${st.manifest.versionName} available · Tap to install"
+            is AppUpdateStatus.Checking -> "Checking GitHub Releases..."
+            is AppUpdateStatus.Available -> "Update v${st.manifest.versionName} available · Tap to download"
+            is AppUpdateStatus.Downloading -> {
+                val pctSuffix = if (st.totalBytes > 0L) "${st.progressPercent}%" else "in progress"
+                "Downloading v${st.manifest.versionName} · $pctSuffix"
+            }
+            is AppUpdateStatus.ReadyToInstall -> "v${st.manifest.versionName} downloaded · Tap to install"
             is AppUpdateStatus.ReadyToRestart -> "Ready to restart · v${st.manifest.versionName}"
             is AppUpdateStatus.UpToDate -> "v$appVersion · Up to date"
             is AppUpdateStatus.Error -> "v$appVersion · Tap to check again"
@@ -291,13 +297,11 @@ fun SettingsScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
-        val bottomClearance = navBottom + if (hasMiniPlayer) {
-            if (responsive.isLandscapeCompactPhone) 94.dp else 156.dp
-        } else {
-            94.dp
-        }
+        val useNavRail = LocalUseNavigationRail.current
+        val navPad = if (useNavRail) navBottom else navBottom + 74.dp
+        val bottomClearance = navPad + if (hasMiniPlayer) 92.dp else 20.dp
         val outerHPad = responsive.horizontalMargin
-        val maxContentW = responsive.contentMaxWidth.coerceAtMost(840.dp)
+        val maxContentW = responsive.contentMaxWidth.coerceAtMost(880.dp)
         val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
         val rowHPad = if (responsive.isNarrow) 10.dp else 12.dp
 

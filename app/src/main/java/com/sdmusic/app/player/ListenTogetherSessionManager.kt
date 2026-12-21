@@ -73,6 +73,7 @@ class ListenTogetherSessionManager(
     private var guestDriftMonitorJob: Job? = null
     private var restoreJob: Job? = null
     private val writeMutex = Mutex()
+    private val syncPausedMutex = Mutex()
     private var hostSyncSeq: Long = 1L
     @Volatile
     private var latestHostPublishGeneration: Long = 0L
@@ -499,6 +500,7 @@ class ListenTogetherSessionManager(
     fun pauseGuestSync() {
         val st = _state.value
         if (!st.isGuest || st.isGuestSyncPaused) return
+        val roomCode = st.roomCode
         guestDriftMonitorJob?.cancel()
         guestDriftMonitorJob = null
         playerController.onHostPlaybackEvent = null
@@ -512,12 +514,16 @@ class ListenTogetherSessionManager(
                 statusNote = "Sync paused. You can use the app freely without leaving the room."
             )
         }
+        if (!roomCode.isNullOrBlank()) {
+            publishGuestSyncPausedState(roomCode)
+        }
         onNotice?.invoke("Sync paused")
     }
 
     fun resumeGuestSync() {
         val st = _state.value
         if (!st.isGuest || !st.isGuestSyncPaused) return
+        val roomCode = st.roomCode
         val doc = st.roomDoc
         val playerUi = playerController.state.value
         playerController.onHostPlaybackEvent = null
@@ -542,12 +548,30 @@ class ListenTogetherSessionManager(
                 statusNote = doc?.let { d -> "Synced with ${d.hostName}." } ?: "Resumed sync."
             )
         }
+        if (!roomCode.isNullOrBlank()) {
+            publishGuestSyncPausedState(roomCode)
+        }
         startGuestDriftMonitorLoop()
         if (doc != null) {
             applyGuestPlaybackSync(doc, fromReadyTransition = true)
             onNotice?.invoke("Resumed sync with ${doc.hostName}")
         } else {
             onNotice?.invoke("Resumed sync")
+        }
+    }
+
+    private fun publishGuestSyncPausedState(roomCode: String) {
+        scope.launch {
+            syncPausedMutex.withLock {
+                val latest = _state.value
+                if (!latest.isGuest || latest.roomCode != roomCode) return@withLock
+                runCatching {
+                    listenTogetherRepository.updateParticipantSyncPaused(
+                        roomCode = roomCode,
+                        syncPaused = latest.isGuestSyncPaused
+                    )
+                }
+            }
         }
     }
 
@@ -709,24 +733,43 @@ class ListenTogetherSessionManager(
     private fun startGuestDriftMonitorLoop() {
         guestDriftMonitorJob?.cancel()
         guestDriftMonitorJob = scope.launch(errorHandler) {
+            var nextPollDelayMs = 350L
             while (true) {
-                delay(350L)
+                delay(nextPollDelayMs)
                 val st = _state.value
                 if (!st.isGuest || st.isGuestSyncPaused) break
-                val room = st.roomDoc ?: continue
+                val room = st.roomDoc
+                if (room == null) {
+                    nextPollDelayMs = 1_000L
+                    continue
+                }
                 val snapshot = room.toPlaybackSnapshot()
-                val remoteTrack = snapshot.track ?: continue
+                val remoteTrack = snapshot.track
+                if (remoteTrack == null) {
+                    nextPollDelayMs = 1_000L
+                    continue
+                }
                 val playerUi = playerController.state.value
-                if (playerUi.activeTrack?.videoId != remoteTrack.videoId ||
-                    playerUi.streamLoading ||
-                    playerUi.isBuffering ||
-                    !playerUi.isPlayableReady
-                ) {
+                val trackReadyAndAligned = playerUi.activeTrack?.videoId == remoteTrack.videoId &&
+                    !playerUi.streamLoading &&
+                    !playerUi.isBuffering &&
+                    playerUi.isPlayableReady
+                if (!trackReadyAndAligned) {
+                    nextPollDelayMs = computeGuestDriftPollIntervalMs(
+                        isRoomPlaying = snapshot.playing,
+                        isTrackReadyAndAligned = false,
+                        correctionMode = null
+                    )
                     continue
                 }
                 val baseSpeed = snapshot.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
                 if (!snapshot.playing) {
                     playerController.setPlaybackSpeedFromRemoteSync(baseSpeed)
+                    nextPollDelayMs = computeGuestDriftPollIntervalMs(
+                        isRoomPlaying = false,
+                        isTrackReadyAndAligned = true,
+                        correctionMode = null
+                    )
                     continue
                 }
                 val targetPosMs = snapshot.estimateLivePositionMsWithClockOffset(
@@ -752,6 +795,11 @@ class ListenTogetherSessionManager(
                         playerController.setPlaybackSpeedFromRemoteSync(baseSpeed)
                     }
                 }
+                nextPollDelayMs = computeGuestDriftPollIntervalMs(
+                    isRoomPlaying = true,
+                    isTrackReadyAndAligned = true,
+                    correctionMode = correction.mode
+                )
             }
         }
     }
@@ -876,26 +924,30 @@ class ListenTogetherSessionManager(
         }
 
         val localPlaying = playerController.isPlayingOrStartingPlayback()
+        val canApplyCorrectionNow = shouldApplyGuestSeekCorrection(currentState.streamLoading, currentState.isBuffering)
         if (snapshot.playing != localPlaying || lastAppliedGuestPlaying != snapshot.playing) {
             lastAppliedGuestPlaying = snapshot.playing
             playerController.setPlayingFromRemoteSync(
                 shouldPlay = snapshot.playing,
-                targetPosMs = targetPosMs
+                targetPosMs = if (canApplyCorrectionNow) targetPosMs else null
             )
         }
 
         val localPosMs = playerController.currentPlaybackPositionMs()
-        val explicitNewSeek = fromReadyTransition || (
-            snapshot.syncSeq > lastAppliedGuestSyncSeq &&
-                (snapshot.lastAction == "seek" || isTrackSwitchAction || snapshot.lastAction == "play")
-            )
+        val hasPendingSeekAction = snapshot.syncSeq > lastAppliedGuestSyncSeq &&
+            (snapshot.lastAction == "seek" || isTrackSwitchAction || snapshot.lastAction == "play")
+        val explicitNewSeek = if (fromReadyTransition) {
+            snapshot.syncSeq > lastAppliedGuestSyncSeq && snapshot.lastAction == "seek"
+        } else {
+            hasPendingSeekAction
+        }
         val correction = snapshot.computeGuestSyncCorrection(
             localPositionMs = localPosMs,
             targetPositionMs = targetPosMs,
             baseSpeed = targetSpeed,
             fromExplicitSeekOrReady = explicitNewSeek
         )
-        if (shouldApplyGuestSeekCorrection(currentState.streamLoading, currentState.isBuffering)) {
+        if (canApplyCorrectionNow) {
             when (correction.mode) {
                 GuestSyncCorrectionMode.HARD_SEEK -> {
                     playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
@@ -908,10 +960,10 @@ class ListenTogetherSessionManager(
                     playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
                 }
             }
+            lastAppliedGuestSyncSeq = max(lastAppliedGuestSyncSeq, snapshot.syncSeq)
         } else {
             playerController.setPlaybackSpeedFromRemoteSync(targetSpeed)
         }
-        lastAppliedGuestSyncSeq = max(lastAppliedGuestSyncSeq, snapshot.syncSeq)
     }
 
     internal fun resetLocalState(
@@ -969,5 +1021,16 @@ class ListenTogetherSessionManager(
             streamLoading: Boolean,
             isBuffering: Boolean
         ): Boolean = !streamLoading && !isBuffering
+
+        internal fun computeGuestDriftPollIntervalMs(
+            isRoomPlaying: Boolean,
+            isTrackReadyAndAligned: Boolean,
+            correctionMode: GuestSyncCorrectionMode?
+        ): Long = when {
+            !isRoomPlaying || !isTrackReadyAndAligned -> 1_000L
+            correctionMode == GuestSyncCorrectionMode.HARD_SEEK ||
+                correctionMode == GuestSyncCorrectionMode.MICRO_SPEED -> 350L
+            else -> 750L
+        }
     }
 }

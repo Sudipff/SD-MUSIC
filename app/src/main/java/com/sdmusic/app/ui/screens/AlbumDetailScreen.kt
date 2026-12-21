@@ -35,6 +35,7 @@ import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
@@ -75,9 +76,14 @@ fun AlbumDetailScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val useNavRail = LocalUseNavigationRail.current
         val hPad = responsive.horizontalMargin
         val heroArtSize = responsive.heroArtSize
-        val bottomPad = navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+        val bottomPad = if (useNavRail) {
+            navBottomPad + if (activeVideoId != null) 92.dp else 24.dp
+        } else {
+            navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+        }
 
         val stateKey = when {
             isLoading && albumDetails == null -> 0
@@ -285,128 +291,59 @@ fun AlbumDetailScreen(
                     }
 
                     // Tracklist
-                    itemsIndexed(
-                        items = visibleTracks,
-                        key = { idx, tr -> "alb_${tr.videoId}_$idx" },
-                        contentType = { _, _ -> "album_track" }
-                    ) { index, track ->
-                        val isCurrent = activeVideoId == track.videoId
-                        val resolvedArtists = remember(track.artists, albumDetails.artists) {
-                            track.artists.ifEmpty { albumDetails.artists }
-                        }
-                        val asSearchItem = remember(track, albumDetails.thumbnail, albumRef, resolvedArtists) {
-                            MusicSearchItem(
-                                type = MusicItemType.SONG,
-                                videoId = track.videoId,
-                                title = track.title,
-                                subtitle = resolvedArtists.displayNames(),
-                                artists = resolvedArtists,
-                                album = albumRef,
-                                duration = track.duration,
-                                durationSeconds = track.durationSeconds,
-                                thumbnail = track.thumbnail.ifBlank { albumDetails.thumbnail },
-                                isExplicit = track.isExplicit
-                            )
-                        }
-
-                        val rowColor = if (isCurrent) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                        val rowBorder = if (isCurrent) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                        }
-                        Surface(
-                            onClick = { onPlayTracks(queueTracks, index) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = rowColor,
-                            border = BorderStroke(1.dp, rowBorder)
-                        ) {
+                    if (responsive.trackColumns >= 2) {
+                        val rows = visibleTracks.mapIndexed { idx, tr -> idx to tr }.chunked(2)
+                        itemsIndexed(
+                            items = rows,
+                            key = { rIdx, pair -> "alb_row_${rIdx}_${pair.first().second.videoId}" },
+                            contentType = { _, _ -> "album_track_row" }
+                        ) { _, pair ->
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Box(
-                                    modifier = Modifier.width(28.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isCurrent) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-                                            contentDescription = "Playing",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "${track.trackNumber ?: (index + 1)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                pair.forEach { (index, track) ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        AlbumTrackRow(
+                                            index = index,
+                                            track = track,
+                                            albumDetails = albumDetails,
+                                            albumRef = albumRef,
+                                            queueTracks = queueTracks,
+                                            activeVideoId = activeVideoId,
+                                            isPlaying = isPlaying,
+                                            onPlayTracks = onPlayTracks,
+                                            onPlayNext = onPlayNext,
+                                            onAddToQueue = onAddToQueue,
+                                            onOpenArtist = onOpenArtist
                                         )
                                     }
                                 }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = track.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (track.isExplicit) {
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant
-                                            ) {
-                                                Text(
-                                                    text = "E",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = asSearchItem.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
                                 }
-
-                                if (!track.duration.isNullOrBlank()) {
-                                    Text(
-                                        text = track.duration,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                TrackOverflowMenuButton(
-                                    item = asSearchItem,
-                                    onPlayNow = { onPlayTracks(queueTracks, index) },
-                                    onPlayNext = { onPlayNext(asSearchItem) },
-                                    onAddToQueue = { onAddToQueue(asSearchItem) },
-                                    onOpenArtist = onOpenArtist
-                                )
                             }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = visibleTracks,
+                            key = { idx, tr -> "alb_${tr.videoId}_$idx" },
+                            contentType = { _, _ -> "album_track" }
+                        ) { index, track ->
+                            AlbumTrackRow(
+                                index = index,
+                                track = track,
+                                albumDetails = albumDetails,
+                                albumRef = albumRef,
+                                queueTracks = queueTracks,
+                                activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
+                                onPlayTracks = onPlayTracks,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onOpenArtist = onOpenArtist
+                            )
                         }
                     }
                 }
@@ -447,6 +384,140 @@ fun AlbumDetailScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AlbumTrackRow(
+    index: Int,
+    track: MusicAlbumTrack,
+    albumDetails: MusicAlbumDetails,
+    albumRef: MusicAlbumRef,
+    queueTracks: List<QueueTrack>,
+    activeVideoId: String?,
+    isPlaying: Boolean,
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onPlayNext: (MusicSearchItem) -> Unit,
+    onAddToQueue: (MusicSearchItem) -> Unit,
+    onOpenArtist: (String, String?) -> Unit
+) {
+    val isCurrent = activeVideoId == track.videoId
+    val resolvedArtists = remember(track.artists, albumDetails.artists) {
+        track.artists.ifEmpty { albumDetails.artists }
+    }
+    val asSearchItem = remember(track, albumDetails.thumbnail, albumRef, resolvedArtists) {
+        MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = track.videoId,
+            title = track.title,
+            subtitle = resolvedArtists.displayNames(),
+            artists = resolvedArtists,
+            album = albumRef,
+            duration = track.duration,
+            durationSeconds = track.durationSeconds,
+            thumbnail = track.thumbnail.ifBlank { albumDetails.thumbnail },
+            isExplicit = track.isExplicit
+        )
+    }
+
+    val rowColor = if (isCurrent) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val rowBorder = if (isCurrent) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    }
+    Surface(
+        onClick = { onPlayTracks(queueTracks, index) },
+        shape = RoundedCornerShape(16.dp),
+        color = rowColor,
+        border = BorderStroke(1.dp, rowBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier.width(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isCurrent) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                        contentDescription = "Playing",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        text = "${track.trackNumber ?: (index + 1)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (track.isExplicit) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "E",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = asSearchItem.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!track.duration.isNullOrBlank()) {
+                Text(
+                    text = track.duration,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            TrackOverflowMenuButton(
+                item = asSearchItem,
+                onPlayNow = { onPlayTracks(queueTracks, index) },
+                onPlayNext = { onPlayNext(asSearchItem) },
+                onAddToQueue = { onAddToQueue(asSearchItem) },
+                onOpenArtist = onOpenArtist
+            )
         }
     }
 }

@@ -19,13 +19,15 @@ data class ListenTogetherParticipant(
     val uid: String = "",
     val displayName: String = "",
     val role: String = "guest",
-    val joinedAtMs: Long = 0L
+    val joinedAtMs: Long = 0L,
+    val syncPaused: Boolean = false
 ) {
     fun toFirestoreMap(): Map<String, Any> = mapOf(
         "uid" to uid.trim().take(128),
         "displayName" to displayName.trim().ifBlank { "Listener" }.take(40),
         "role" to if (role == "admin") "admin" else "guest",
-        "joinedAtMs" to joinedAtMs.coerceAtLeast(0L)
+        "joinedAtMs" to joinedAtMs.coerceAtLeast(0L),
+        "syncPaused" to (if (role == "admin") false else syncPaused)
     )
 
     companion object {
@@ -35,11 +37,13 @@ data class ListenTogetherParticipant(
             val displayName = (raw["displayName"] as? String)?.trim().orEmpty().ifBlank { "Listener" }
             val role = (raw["role"] as? String)?.trim()?.lowercase().orEmpty()
             val joinedAtMs = (raw["joinedAtMs"] as? Number)?.toLong() ?: 0L
+            val syncPaused = (raw["syncPaused"] as? Boolean) ?: false
             return ListenTogetherParticipant(
                 uid = uid,
                 displayName = displayName,
                 role = if (role == "admin") "admin" else "guest",
-                joinedAtMs = joinedAtMs.coerceAtLeast(0L)
+                joinedAtMs = joinedAtMs.coerceAtLeast(0L),
+                syncPaused = if (role == "admin") false else syncPaused
             )
         }
     }

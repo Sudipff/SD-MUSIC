@@ -179,8 +179,8 @@ fun NowPlayingScreen(
     onSetVolume: (Float) -> Unit,
     onVolumeChangeFinished: () -> Unit = {},
     onToggleMute: () -> Unit,
-    onRetry: () -> Unit,
-    onDismissError: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onRetry: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onDismissError: () -> Unit = {},
     onRetryLyrics: () -> Unit = {},
     onRetryMetadata: () -> Unit = {},
     onAdjustLyricsOffset: (Long) -> Unit = {},
@@ -563,35 +563,6 @@ fun NowPlayingScreen(
                 }
             }
 
-            val errorBannerContent: @Composable (Modifier) -> Unit = { bannerModifier ->
-                if (playerState.playbackError != null) {
-                    Row(
-                        modifier = bannerModifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xCC7F1D1D))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = playerState.playbackError.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onRetry) {
-                            Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                        IconButton(onClick = onDismissError) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-
             val playerDeckContent: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
@@ -837,7 +808,6 @@ fun NowPlayingScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        errorBannerContent(Modifier.padding(bottom = 6.dp))
                         playerDeckContent()
                     }
                 }
@@ -863,15 +833,6 @@ fun NowPlayingScreen(
                             )
                         }
                     }
-
-                    errorBannerContent(
-                        Modifier.padding(
-                            top = if (activeMode == NowPlayingMode.PLAYER) 28.dp else 4.dp,
-                            start = 20.dp,
-                            end = 20.dp,
-                            bottom = 4.dp
-                        )
-                    )
 
                     centerStageContent(
                         Modifier

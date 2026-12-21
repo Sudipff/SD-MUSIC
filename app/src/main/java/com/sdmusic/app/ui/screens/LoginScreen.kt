@@ -36,7 +36,9 @@ import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.springTouchScale
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 
 @Composable
@@ -66,13 +68,20 @@ fun LoginScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         contentAlignment = Alignment.TopCenter
     ) {
-        val isCompact = maxWidth < 360.dp
-        val hPad = if (isCompact) 12.dp else 16.dp
-        val bottomPad = navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val useNavRail = LocalUseNavigationRail.current
+        val hPad = responsive.screenPadding
+        val bottomPad = if (useNavRail) {
+            navBottomPad + if (hasMiniPlayer) 92.dp else 24.dp
+        } else {
+            navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
+        }
 
         LazyColumn(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = if (responsive.isMediumOrExpanded) 720.dp else 560.dp)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor)
                 .imePadding(),

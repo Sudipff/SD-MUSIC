@@ -193,7 +193,8 @@ class ListenTogetherRepository(
                     val prev = currentMembers[existingIndex]
                     currentMembers[existingIndex] = prev.copy(
                         displayName = cleanName,
-                        role = if (isHost) "admin" else "guest"
+                        role = if (isHost) "admin" else "guest",
+                        syncPaused = false
                     )
                 } else {
                     if (currentMembers.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS) {
@@ -204,7 +205,8 @@ class ListenTogetherRepository(
                             uid = uid,
                             displayName = cleanName,
                             role = if (isHost) "admin" else "guest",
-                            joinedAtMs = System.currentTimeMillis()
+                            joinedAtMs = System.currentTimeMillis(),
+                            syncPaused = false
                         )
                     )
                 }
@@ -378,6 +380,63 @@ class ListenTogetherRepository(
                             joinedAtMs = room.syncEpochMs
                         )
                     ) + remaining
+                }
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "participantUids" to ensured.map { it.uid }.distinct(),
+                        "participants" to ensured.map { it.toFirestoreMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateParticipantSyncPaused(
+        roomCode: String,
+        syncPaused: Boolean
+    ): Result<Unit> {
+        val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(roomCode)
+        val docPath = "listen_together_rooms/$cleanCode"
+        return try {
+            val uid = requireUid()
+            if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) {
+                return Result.failure(IllegalArgumentException("Invalid room code."))
+            }
+            val docRef = roomsCollection().document(cleanCode)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) return@runTransaction
+                val room = snap.toObject(
+                    ListenTogetherRoomDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                if (room.status != "active" || room.hostUid == uid) return@runTransaction
+                val currentMembers = room.parsedParticipants().toMutableList()
+                val idx = currentMembers.indexOfFirst { it.uid == uid }
+                if (idx < 0) return@runTransaction
+                val prev = currentMembers[idx]
+                if (prev.syncPaused == syncPaused) return@runTransaction
+                currentMembers[idx] = prev.copy(syncPaused = syncPaused)
+                val ensured = if (currentMembers.any { it.uid == room.hostUid }) {
+                    currentMembers
+                } else {
+                    listOf(
+                        ListenTogetherParticipant(
+                            uid = room.hostUid,
+                            displayName = room.hostName.ifBlank { "Host" },
+                            role = "admin",
+                            joinedAtMs = room.syncEpochMs,
+                            syncPaused = false
+                        )
+                    ) + currentMembers
                 }
                 tx.update(
                     docRef,

@@ -20,13 +20,18 @@ class NetworkMonitor(context: Context) {
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _isConstrainedNetwork = MutableStateFlow(checkConstrainedNetwork())
+    val isConstrainedNetwork: StateFlow<Boolean> = _isConstrainedNetwork.asStateFlow()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _isOnline.value = checkCurrentConnectivity()
+            _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
 
         override fun onLost(network: Network) {
             _isOnline.value = checkCurrentConnectivity()
+            _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
 
         override fun onCapabilitiesChanged(
@@ -36,10 +41,19 @@ class NetworkMonitor(context: Context) {
             val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             _isOnline.value = hasInternet || checkCurrentConnectivity()
+            val isMetered = connectivityManager?.isActiveNetworkMetered == true || (
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                    !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                )
+            _isConstrainedNetwork.value = isConstrainedBandwidth(
+                downstreamKbps = networkCapabilities.linkDownstreamBandwidthKbps,
+                isMetered = isMetered
+            )
         }
 
         override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
             _isOnline.value = if (blocked) false else checkCurrentConnectivity()
+            _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
     }
 
@@ -47,6 +61,28 @@ class NetworkMonitor(context: Context) {
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
         }
+    }
+
+    fun isSlowOrConstrainedNetwork(): Boolean {
+        val constrained = checkConstrainedNetwork()
+        _isConstrainedNetwork.value = constrained
+        return constrained
+    }
+
+    private fun checkConstrainedNetwork(): Boolean {
+        val cm = connectivityManager ?: return false
+        return runCatching {
+            val active = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+            val isMetered = cm.isActiveNetworkMetered || (
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                )
+            isConstrainedBandwidth(
+                downstreamKbps = caps.linkDownstreamBandwidthKbps,
+                isMetered = isMetered
+            )
+        }.getOrDefault(false)
     }
 
     fun checkCurrentConnectivity(): Boolean {
@@ -67,6 +103,22 @@ class NetworkMonitor(context: Context) {
     fun release() {
         runCatching {
             connectivityManager?.unregisterNetworkCallback(networkCallback)
+        }
+    }
+
+    internal companion object {
+        internal const val SLOW_DOWNSTREAM_KBPS_THRESHOLD = 2_000
+        internal const val METERED_SLOW_DOWNSTREAM_KBPS_THRESHOLD = 5_000
+
+        internal fun isConstrainedBandwidth(
+            downstreamKbps: Int,
+            isMetered: Boolean
+        ): Boolean {
+            if (downstreamKbps in 1..SLOW_DOWNSTREAM_KBPS_THRESHOLD) return true
+            if (isMetered && (downstreamKbps <= 0 || downstreamKbps <= METERED_SLOW_DOWNSTREAM_KBPS_THRESHOLD)) {
+                return true
+            }
+            return false
         }
     }
 }

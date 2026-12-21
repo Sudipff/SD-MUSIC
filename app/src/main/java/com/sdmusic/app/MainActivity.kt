@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
             SdMusicPlaybackService.promoteServiceStartedIfNeeded(this, activeTrack.title, activeTrack.artist)
             SdMusicPlaybackService.ensureNotificationIfPlaying(this, activeTrack.title, activeTrack.artist)
         }
+        musicViewModel.onAppResumedForUpdate(this)
         if (musicViewModel.updateState.value.status is AppUpdateStatus.ReadyToRestart) {
             musicViewModel.showPendingUpdatePrompt()
         }
@@ -149,6 +151,14 @@ class MainActivity : ComponentActivity() {
             if (musicViewModel.playerState.value.activeTrack != null) {
                 musicViewModel.openNowPlaying()
             }
+        }
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_INSTALL, false)) {
+            intent.removeExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_INSTALL)
+            musicViewModel.onUpdateInstallNotificationOpened()
+        }
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_JUST_UPDATED, false)) {
+            intent.removeExtra(AppUpdateManager.EXTRA_JUST_UPDATED)
+            musicViewModel.onAppResumedForUpdate(this)
         }
     }
 

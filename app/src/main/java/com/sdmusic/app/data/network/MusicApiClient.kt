@@ -4033,7 +4033,7 @@ class MusicApiClient(
         return if (singles.isNotEmpty()) singles + longOrCompilations else unique
     }
 
-    private fun dedupeCommunityItems(items: List<MusicSearchItem>, maxCount: Int = 12): List<MusicSearchItem> {
+    private fun dedupeCommunityItems(items: List<MusicSearchItem>, maxCount: Int = 72): List<MusicSearchItem> {
         val seen = HashSet<String>()
         val out = mutableListOf<MusicSearchItem>()
         for (item in items) {
@@ -4045,7 +4045,7 @@ class MusicApiClient(
         return out
     }
 
-    private fun dedupeFeaturedArtists(items: List<MusicSearchItem>, maxCount: Int = 10): List<MusicSearchItem> {
+    private fun dedupeFeaturedArtists(items: List<MusicSearchItem>, maxCount: Int = 24): List<MusicSearchItem> {
         val seen = HashSet<String>()
         val out = mutableListOf<MusicSearchItem>()
         for (item in items) {
@@ -4185,10 +4185,19 @@ class MusicApiClient(
                     }
                 } else emptyList()
             }
+            val communitySecondaryQuery = buildString {
+                if (secondLangLabel.isNotEmpty()) append("$secondLangLabel ")
+                append(if (moodKey != "all") "${moodCfg.label} " else "trending ")
+                append("music playlists")
+            }.trim()
+            val communityTertiaryQuery = "${moodCfg.communityQuery} curated mixes"
+
             val speedDialDef = async { runSearch(speedDialQuery) }
             val listenTogetherDef = async { runSearch(listenTogetherQuery) }
             val coversDef = async { runSearch(coversQuery) }
             val communityDef = async { runSearch(communityQuery, "playlists") }
+            val communitySecondaryDef = async { runSearch(communitySecondaryQuery, "playlists") }
+            val communityTertiaryDef = async { runSearch(communityTertiaryQuery, "playlists") }
 
             val tasteBatches = tasteQueryDeferred.awaitAll()
             val langBatches = perLangDeferred.awaitAll()
@@ -4197,7 +4206,7 @@ class MusicApiClient(
             val speedDialRaw = speedDialDef.await()
             val listenTogetherRaw = listenTogetherDef.await()
             val coversRaw = coversDef.await()
-            val communityRaw = communityDef.await()
+            val communityRaw = communityDef.await() + communitySecondaryDef.await() + communityTertiaryDef.await()
 
             if (successfulSearches.get() == 0 && seedRelatedRaw.isEmpty() && firstSearchError.get() != null) {
                 throw firstSearchError.get()!!
@@ -4234,7 +4243,7 @@ class MusicApiClient(
                     preferSingleTracks = preferSingles
                 ),
                 tasteProfile
-            ).take(12)
+            ).take(30)
             speedDial.mapNotNullTo(usedIds) { it.videoId }
 
             val listenTogether = UserTasteAnalyzer.rankAndDiversify(
@@ -4244,22 +4253,22 @@ class MusicApiClient(
                     preferSingleTracks = preferSingles
                 ),
                 tasteProfile
-            ).take(12)
+            ).take(30)
             listenTogether.mapNotNullTo(usedIds) { it.videoId }
 
             val coversAndRemixes = UserTasteAnalyzer.rankAndDiversify(
                 dedupePlayableTracks(
-                    prioritizeItemsByLanguage(coversRaw, effectiveLangs),
+                    prioritizeItemsByLanguage(coversRaw + interleavedLang, effectiveLangs),
                     usedIds,
                     preferSingleTracks = preferSingles
                 ),
                 tasteProfile
-            ).take(12)
+            ).take(30)
             coversAndRemixes.mapNotNullTo(usedIds) { it.videoId }
 
             var fromCommunity = dedupeCommunityItems(
                 prioritizeItemsByLanguage(communityRaw, effectiveLangs),
-                12
+                72
             )
             if (fromCommunity.isEmpty()) {
                 fromCommunity = UserTasteAnalyzer.rankAndDiversify(
@@ -4269,7 +4278,7 @@ class MusicApiClient(
                         preferSingleTracks = preferSingles
                     ),
                     tasteProfile
-                ).take(10)
+                ).take(24)
             }
 
             homeSections = listOf(
@@ -4490,7 +4499,7 @@ class MusicApiClient(
                     )
                 }
             }
-            featuredArtists = dedupeFeaturedArtists(artistCandidates, 10)
+            featuredArtists = dedupeFeaturedArtists(artistCandidates, 24)
         }
 
         val payload = MusicDiscoverResponse(
@@ -4575,6 +4584,38 @@ class MusicApiClient(
                 }
                 successfulSearches.incrementAndGet()
                 res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                firstSearchError.compareAndSet(null, e)
+                emptyList()
+            }
+        }
+
+        suspend fun runExpandedSearch(
+            query: String,
+            filterOverride: String? = null,
+            targetCount: Int = 30
+        ): List<MusicSearchItem> {
+            return try {
+                if (source == MusicSearchSource.YOUTUBE) {
+                    val res = searchYouTube(query, filterOverride ?: "videos", bypassCache = bypassCache).results
+                    successfulSearches.incrementAndGet()
+                    res
+                } else {
+                    val effectiveFilter = filterOverride ?: "songs"
+                    val first = searchYouTubeMusic(query, effectiveFilter, bypassCache = bypassCache)
+                    successfulSearches.incrementAndGet()
+                    val token = first.continuationToken
+                    if (first.results.size < targetCount && !token.isNullOrBlank()) {
+                        val more = runCatching {
+                            searchYouTubeMusicMore(query, effectiveFilter, token).results
+                        }.getOrDefault(emptyList())
+                        first.results + more
+                    } else {
+                        first.results
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -4806,7 +4847,7 @@ class MusicApiClient(
         } else {
             artistCandidates
         }
-        val featuredArtists = dedupeFeaturedArtists(prioritizedArtists, 10)
+        val featuredArtists = dedupeFeaturedArtists(prioritizedArtists, 24)
         onSection(
             MusicDiscoverSectionChunk.FeaturedArtistsReady(
                 featuredArtists = featuredArtists,
@@ -4828,13 +4869,13 @@ class MusicApiClient(
             else -> moodCfg.speedDialQuery
         }
         val speedDialQuery = withRefreshMod(baseSpeedDialQuery, offset = 1)
-        val speedDialRaw = runSafeSearch(speedDialQuery)
+        val speedDialRaw = runExpandedSearch(speedDialQuery, targetCount = 30)
         val speedDialPool = if (explicitLangs.isNotEmpty() && interleavedLang.isNotEmpty()) {
             if (safeRefreshCycle > 0) speedDialRaw + interleavedLang + interleavedTaste else interleavedLang + speedDialRaw + interleavedTaste
         } else {
             prioritizeItemsByLanguage(speedDialRaw + interleavedTaste + interleavedLang, effectiveLangs)
         }
-        speedDialItems = selectSectionTracks(speedDialPool, 12)
+        speedDialItems = selectSectionTracks(speedDialPool, 30)
         speedDialItems.mapNotNullTo(usedIds) { it.videoId }
         if (speedDialItems.isNotEmpty()) {
             val shelf = MusicHomeShelf(MusicHomeShelfId.SPEED_DIAL, "Speed dial", speedDialItems)
@@ -4846,10 +4887,10 @@ class MusicApiClient(
         kotlinx.coroutines.yield()
         val baseListenTogetherQuery = if (secondLangLabel.isNotEmpty()) "$secondLangLabel ${moodCfg.listenTogetherQuery}" else moodCfg.listenTogetherQuery
         val listenTogetherQuery = withRefreshMod(baseListenTogetherQuery, offset = 2)
-        listenTogetherRaw = runSafeSearch(listenTogetherQuery)
+        listenTogetherRaw = runExpandedSearch(listenTogetherQuery, targetCount = 30)
         val listenTogether = selectSectionTracks(
             prioritizeItemsByLanguage(listenTogetherRaw + interleavedLang, effectiveLangs),
-            12
+            30
         )
         listenTogether.mapNotNullTo(usedIds) { it.videoId }
         if (listenTogether.isNotEmpty()) {
@@ -4862,10 +4903,10 @@ class MusicApiClient(
         kotlinx.coroutines.yield()
         val baseCoversQuery = if (thirdLangLabel.isNotEmpty()) "$thirdLangLabel ${moodCfg.coversQuery}" else moodCfg.coversQuery
         val coversQuery = withRefreshMod(baseCoversQuery, offset = 3)
-        val coversRaw = runSafeSearch(coversQuery)
+        val coversRaw = runExpandedSearch(coversQuery, targetCount = 30)
         val coversAndRemixes = selectSectionTracks(
-            prioritizeItemsByLanguage(coversRaw, effectiveLangs),
-            12
+            prioritizeItemsByLanguage(coversRaw + interleavedLang, effectiveLangs),
+            30
         )
         coversAndRemixes.mapNotNullTo(usedIds) { it.videoId }
         if (coversAndRemixes.isNotEmpty()) {
@@ -4874,28 +4915,41 @@ class MusicApiClient(
             onSection(MusicDiscoverSectionChunk.HomeShelfReady(shelf, "Loading From the community..."))
         }
 
-        // Stage 6: From the community
+        // Stage 6: From the community (fetches 3 complementary playlist batches for 3 wide horizontal rows)
         kotlinx.coroutines.yield()
         val communityMod = if (safeRefreshCycle > 0) {
             HOME_REFRESH_COMMUNITY_MODIFIERS[safeRefreshCycle % HOME_REFRESH_COMMUNITY_MODIFIERS.size]
         } else ""
+        val communityMod2 = HOME_REFRESH_COMMUNITY_MODIFIERS[(safeRefreshCycle + 2) % HOME_REFRESH_COMMUNITY_MODIFIERS.size]
         val baseCommunityQuery = if (leadLangLabel.isNotEmpty()) "$leadLangLabel ${moodCfg.communityQuery}" else moodCfg.communityQuery
         val communityQuery = if (communityMod.isNotBlank()) "$baseCommunityQuery $communityMod" else baseCommunityQuery
-        val communityRaw = runSafeSearch(communityQuery, "playlists")
+        val communityQuery2 = buildString {
+            if (secondLangLabel.isNotEmpty()) append("$secondLangLabel ")
+            append(if (moodKey != "all") "${moodCfg.label} " else "trending ")
+            append("music playlists")
+            if (communityMod2.isNotBlank()) append(" $communityMod2")
+        }.trim()
+        val communityQuery3 = "${moodCfg.communityQuery} curated mixes"
+        val communityRaw = coroutineScope {
+            val batch1 = async { runExpandedSearch(communityQuery, "playlists", targetCount = 32) }
+            val batch2 = async { runExpandedSearch(communityQuery2, "playlists", targetCount = 24) }
+            val batch3 = async { runSafeSearch(communityQuery3, "playlists") }
+            batch1.await() + batch2.await() + batch3.await()
+        }
         val orderedCommunity = prioritizeItemsByLanguage(communityRaw, effectiveLangs)
         var fromCommunity = if (softExcludeIds.isNotEmpty()) {
             val freshCommunity = dedupeCommunityItems(
                 orderedCommunity.filter { (it.playlistId ?: it.browseId ?: it.videoId) !in softExcludeIds },
-                12
+                72
             )
-            if (freshCommunity.size >= 4) freshCommunity else dedupeCommunityItems(orderedCommunity, 12)
+            if (freshCommunity.size >= 18) freshCommunity else dedupeCommunityItems(orderedCommunity, 72)
         } else {
-            dedupeCommunityItems(orderedCommunity, 12)
+            dedupeCommunityItems(orderedCommunity, 72)
         }
         if (fromCommunity.isEmpty()) {
             fromCommunity = selectSectionTracks(
                 prioritizeItemsByLanguage(listenTogetherRaw + mixesRaw, effectiveLangs),
-                10
+                24
             )
         }
         if (fromCommunity.isNotEmpty()) {

@@ -10,6 +10,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -25,6 +28,9 @@ import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.MusicHomeShelf
+import com.sdmusic.app.data.model.MusicHomeShelfId
+import com.sdmusic.app.data.model.MusicItemType
 import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -624,5 +630,87 @@ class CacheFirstAndShimmerUiTest {
                 })
             })
         }.toString()
+    }
+
+    @Test
+    fun homeDiscoverScreen_fromCommunityRendersThreeRows_andHorizontalShelvesScrollBeyond12Items() {
+        val speedDialItems = (1..24).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "sd_vid_$idx",
+                title = "Speed Dial Track $idx",
+                subtitle = "Artist $idx",
+                thumbnail = ""
+            )
+        }
+        val communityPlaylists = (1..45).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.PLAYLIST,
+                browseId = "VLPL_comm_$idx",
+                title = "Community Playlist $idx",
+                subtitle = "Curator $idx",
+                thumbnail = ""
+            )
+        }
+
+        val state = MusicBrowserUiState(
+            recLoadingInitial = false,
+            songMixes = speedDialItems.take(6),
+            homeSections = listOf(
+                MusicHomeShelf(
+                    id = MusicHomeShelfId.SPEED_DIAL,
+                    title = "Speed dial",
+                    items = speedDialItems
+                ),
+                MusicHomeShelf(
+                    id = MusicHomeShelfId.FROM_COMMUNITY,
+                    title = "From the community",
+                    items = communityPlaylists
+                )
+            )
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                HomeDiscoverScreen(
+                    uiState = state,
+                    libraryState = UserLibraryState(),
+                    authUser = null,
+                    activeVideoId = null,
+                    isPlaying = false,
+                    activeTrackMetadata = null,
+                    activeTrackMetadataLoading = false,
+                    prefs = MusicUserPreferences(),
+                    onSelectMood = {},
+                    onRefreshPrepend = {},
+                    onRetryDiscovery = {},
+                    onLoadMore = {},
+                    onLoadMoreSpotlight = {},
+                    onItemClick = { _, _ -> },
+                    onPlayAllMixes = {},
+                    onAddToQueue = {},
+                    onOpenTrackMenu = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> },
+                    onOpenAccount = {},
+                    onOpenListenTogether = {},
+                    onOpenSettings = {},
+                    onRetrySpotlightMetadata = {}
+                )
+            }
+        }
+
+        // Speed dial allows scrolling well past index 12 (up to index 23)
+        composeRule.onNodeWithTag("home_shelf_row_speed-dial")
+            .performScrollTo()
+            .performScrollToIndex(20)
+        composeRule.onNodeWithText("Speed Dial Track 21").assertIsDisplayed()
+
+        // From the community renders 3 stacked horizontal playlist rows and scrolls beyond 12 items per row
+        composeRule.onNodeWithTag("home_community_row_0").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("home_community_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("home_community_row_2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("home_community_row_0").performScrollToIndex(14)
+        composeRule.onNodeWithTag("home_community_row_2").performScrollToIndex(14)
     }
 }

@@ -313,6 +313,39 @@ class MusicPlayerController(
     private var prequeuedNextShuffleIdx: Int? = null
     @Volatile
     private var prequeuedNextResolvedElapsedMs: Long = 0L
+    @Volatile
+    private var isAppInForeground: Boolean = true
+    @Volatile
+    private var lastSlowNetworkObservedElapsedMs: Long = 0L
+
+    fun setAppForegroundState(inForeground: Boolean) {
+        if (isAppInForeground == inForeground) return
+        isAppInForeground = inForeground
+        if (positionTickerJob?.isActive == true) {
+            stopPositionTicker()
+            if (inForeground) {
+                syncPlaybackStateFromController()
+            }
+            startPositionTicker()
+        }
+    }
+
+    internal fun markSlowNetworkObserved(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        lastSlowNetworkObservedElapsedMs = nowElapsedMs
+    }
+
+    private fun isConstrainedBandwidthNow(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (networkMonitor?.isSlowOrConstrainedNetwork() == true) return true
+        val lastSlow = lastSlowNetworkObservedElapsedMs
+        return lastSlow > 0L && (nowElapsedMs - lastSlow) in 0L..SLOW_NETWORK_OBSERVATION_WINDOW_MS
+    }
+
+    private fun playerBufferedAheadMs(): Long {
+        val inspect = rawPlayer() ?: return 0L
+        val posMs = max(0L, inspect.currentPosition)
+        val bufMs = max(0L, inspect.bufferedPosition)
+        return (bufMs - posMs).coerceAtLeast(0L)
+    }
 
     internal fun canAttemptExpiredUrlRefresh(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
         if (!hasAttemptedExpiredUrlRefresh) return true
@@ -1412,6 +1445,15 @@ class MusicPlayerController(
         scope.launch { retryCurrentTrack() }
     }
 
+    override fun isLocalOrFullyCachedPlayback(): Boolean {
+        val st = _state.value
+        if (st.activeTrack == null || st.streamLoading) return false
+        if (st.isPlayingOffline) return true
+        return st.isActiveTrackCached &&
+            fullTrackCacheJob?.isActive != true &&
+            prefetchJob?.isActive != true
+    }
+
     override fun stopPlaybackOnTaskRemoved() {
         onTaskRemovedListener?.invoke()
         persistPlaybackSession(commitImmediately = true)
@@ -1481,6 +1523,9 @@ class MusicPlayerController(
             }
             prefetchJob?.cancel()
             MediaCacheProvider.abortActivePrebuffers()
+            if (hasCurrentTrackReachedPlayable && !userPausedPlayback) {
+                markSlowNetworkObserved()
+            }
             if (bufferingWatchdogJob?.isActive != true) {
                 st.activeTrack?.let { activeTrack ->
                     val targetMs = seekRecoveryTargetMs ?: rawPosMs
@@ -1651,7 +1696,7 @@ class MusicPlayerController(
         if (elapsed < SEEK_SETTLE_MIN_MS) {
             return pendingSeek
         }
-        return if (abs(rawPosSec - pendingSeek) <= 1.5 || elapsed >= 2_500L) {
+        return if (abs(rawPosSec - pendingSeek) <= 1.5 || (!isSeekRecoveryPending && elapsed >= 2_500L)) {
             lastSeekTargetSec = null
             rawPosSec
         } else {
@@ -1719,7 +1764,7 @@ class MusicPlayerController(
         suppressingHostSyncEmission = true
         isApplyingRemoteGuestAction = true
         try {
-            if (st.streamLoading) {
+            if (st.streamLoading || isPreparingResolvedStream) {
                 userPausedPlayback = !shouldPlay
                 expectingAutoPlay = shouldPlay
                 if (!shouldPlay) {
@@ -1727,7 +1772,12 @@ class MusicPlayerController(
                 }
                 return
             }
-            if (targetPosMs != null && shouldPlay && abs(currentPlaybackPositionMs() - targetPosMs) > 250L) {
+            if (targetPosMs != null &&
+                shouldPlay &&
+                !st.isBuffering &&
+                !isSeekRecoveryPending &&
+                abs(currentPlaybackPositionMs() - targetPosMs) > 250L
+            ) {
                 seekTo(targetPosMs.coerceAtLeast(0L) / 1000.0)
             }
             val currentlyPlaying = isPlayingOrStartingPlayback()
@@ -2337,8 +2387,21 @@ class MusicPlayerController(
                 }
             }
 
-            // Now that audio stream resolution settled, kick off song details, metadata, and lyrics concurrently.
+            // Now that audio stream resolution settled, kick off song details immediately.
+            // On slow/constrained networks, wait briefly for ExoPlayer to buffer the initial playable
+            // audio chunk (max 2s) before firing secondary metadata & lyrics calls.
             songDetailsDeferred.start()
+            if (!isOfflineSource && isConstrainedBandwidthNow() && !hasCurrentTrackReachedPlayable) {
+                var metaWaitMs = 0L
+                while (isActive &&
+                    sessionId == playbackSessionCounter.get() &&
+                    !hasCurrentTrackReachedPlayable &&
+                    metaWaitMs < 2_000L
+                ) {
+                    delay(150L)
+                    metaWaitMs += 150L
+                }
+            }
             metadataDeferred.start()
             lyricsDeferred.start()
             val details = songDetailsDeferred.await().getOrNull()
@@ -2527,6 +2590,7 @@ class MusicPlayerController(
         hintDurationSec: Int? = null
     ): MusicStreamResponse {
         var lastError: Throwable? = null
+        val resolveStartMs = SystemClock.elapsedRealtime()
         for (attempt in 0..maxRetries) {
             try {
                 val res = repository.getAudioStreams(
@@ -2536,6 +2600,10 @@ class MusicPlayerController(
                     bypassCache = forceBypassCache || attempt > 0,
                     hintDurationSec = hintDurationSec
                 )
+                val elapsedMs = SystemClock.elapsedRealtime() - resolveStartMs
+                if (elapsedMs >= SLOW_STREAM_RESOLVE_THRESHOLD_MS) {
+                    markSlowNetworkObserved()
+                }
                 // Return immediately once streams resolve OR if all 4 tiers already ran empty
                 return res
             } catch (e: CancellationException) {
@@ -2741,19 +2809,29 @@ class MusicPlayerController(
             }
             delay(FULL_TRACK_CACHE_START_DELAY_MS)
             // Yield bandwidth and SimpleCache span locks to ExoPlayer until 0:00 startup or
-            // seek recovery settles cleanly into playable audio.
+            // seek recovery settles cleanly into playable audio (and on slow networks, wait until
+            // ExoPlayer builds a comfortable playback cushion ahead).
+            var slowYieldWaitedMs = 0L
             while (isActive && sessionId == playbackSessionCounter.get()) {
                 val stNow = _state.value
                 if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                if (shouldStartBackgroundCache(
-                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                        streamLoading = stNow.streamLoading,
-                        isPreparingResolvedStream = isPreparingResolvedStream,
-                        isSeekRecoveryPending = isSeekRecoveryPending,
-                        isBuffering = stNow.isBuffering
+                val basicReady = shouldStartBackgroundCache(
+                    hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                    streamLoading = stNow.streamLoading,
+                    isPreparingResolvedStream = isPreparingResolvedStream,
+                    isSeekRecoveryPending = isSeekRecoveryPending,
+                    isBuffering = stNow.isBuffering
+                )
+                if (basicReady) {
+                    val slowYield = shouldYieldBackgroundCacheForSlowNetwork(
+                        isConstrainedNetwork = isConstrainedBandwidthNow(),
+                        bufferedAheadMs = playerBufferedAheadMs(),
+                        bufferedPercent = _progressState.value.bufferedPercent
                     )
-                ) {
-                    break
+                    if (!slowYield || slowYieldWaitedMs >= SLOW_NETWORK_MAX_CACHE_YIELD_WAIT_MS) {
+                        break
+                    }
+                    slowYieldWaitedMs += CACHE_YIELD_POLL_INTERVAL_MS
                 }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
             }
@@ -2761,18 +2839,27 @@ class MusicPlayerController(
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
                 if (attempt > 0) {
+                    var retrySlowWaitMs = 0L
                     while (isActive && sessionId == playbackSessionCounter.get()) {
                         val stNow = _state.value
                         if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                        if (shouldStartBackgroundCache(
-                                hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                                streamLoading = stNow.streamLoading,
-                                isPreparingResolvedStream = isPreparingResolvedStream,
-                                isSeekRecoveryPending = isSeekRecoveryPending,
-                                isBuffering = stNow.isBuffering
+                        val basicReady = shouldStartBackgroundCache(
+                            hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                            streamLoading = stNow.streamLoading,
+                            isPreparingResolvedStream = isPreparingResolvedStream,
+                            isSeekRecoveryPending = isSeekRecoveryPending,
+                            isBuffering = stNow.isBuffering
+                        )
+                        if (basicReady) {
+                            val slowYield = shouldYieldBackgroundCacheForSlowNetwork(
+                                isConstrainedNetwork = isConstrainedBandwidthNow(),
+                                bufferedAheadMs = playerBufferedAheadMs(),
+                                bufferedPercent = _progressState.value.bufferedPercent
                             )
-                        ) {
-                            break
+                            if (!slowYield || retrySlowWaitMs >= SLOW_NETWORK_MAX_CACHE_YIELD_WAIT_MS) {
+                                break
+                            }
+                            retrySlowWaitMs += CACHE_YIELD_POLL_INTERVAL_MS
                         }
                         delay(CACHE_YIELD_POLL_INTERVAL_MS)
                     }
@@ -2837,18 +2924,27 @@ class MusicPlayerController(
             }
             // Let ExoPlayer exclusively fetch and decode the seek target first without any
             // background CacheWriter competing on SimpleCache spans or HTTP bandwidth.
+            var seekSlowWaitMs = 0L
             while (isActive && sessionId == playbackSessionCounter.get()) {
                 val stNow = _state.value
                 if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                if (shouldStartBackgroundCache(
-                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                        streamLoading = stNow.streamLoading,
-                        isPreparingResolvedStream = isPreparingResolvedStream,
-                        isSeekRecoveryPending = isSeekRecoveryPending,
-                        isBuffering = stNow.isBuffering
+                val basicReady = shouldStartBackgroundCache(
+                    hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                    streamLoading = stNow.streamLoading,
+                    isPreparingResolvedStream = isPreparingResolvedStream,
+                    isSeekRecoveryPending = isSeekRecoveryPending,
+                    isBuffering = stNow.isBuffering
+                )
+                if (basicReady) {
+                    val slowYield = shouldYieldBackgroundCacheForSlowNetwork(
+                        isConstrainedNetwork = isConstrainedBandwidthNow(),
+                        bufferedAheadMs = playerBufferedAheadMs(),
+                        bufferedPercent = _progressState.value.bufferedPercent
                     )
-                ) {
-                    break
+                    if (!slowYield || seekSlowWaitMs >= SLOW_NETWORK_MAX_CACHE_YIELD_WAIT_MS) {
+                        break
+                    }
+                    seekSlowWaitMs += CACHE_YIELD_POLL_INTERVAL_MS
                 }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
             }
@@ -2861,18 +2957,27 @@ class MusicPlayerController(
             while (isActive && sessionId == playbackSessionCounter.get() && attempt <= FULL_TRACK_CACHE_MAX_RETRIES) {
                 if (_state.value.activeTrack?.videoId != track.videoId || _state.value.isPlayingOffline) return@launch
                 if (attempt > 0) {
+                    var retrySeekSlowWaitMs = 0L
                     while (isActive && sessionId == playbackSessionCounter.get()) {
                         val stNow = _state.value
                         if (stNow.activeTrack?.videoId != track.videoId || stNow.isPlayingOffline) return@launch
-                        if (shouldStartBackgroundCache(
-                                hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                                streamLoading = stNow.streamLoading,
-                                isPreparingResolvedStream = isPreparingResolvedStream,
-                                isSeekRecoveryPending = isSeekRecoveryPending,
-                                isBuffering = stNow.isBuffering
+                        val basicReady = shouldStartBackgroundCache(
+                            hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                            streamLoading = stNow.streamLoading,
+                            isPreparingResolvedStream = isPreparingResolvedStream,
+                            isSeekRecoveryPending = isSeekRecoveryPending,
+                            isBuffering = stNow.isBuffering
+                        )
+                        if (basicReady) {
+                            val slowYield = shouldYieldBackgroundCacheForSlowNetwork(
+                                isConstrainedNetwork = isConstrainedBandwidthNow(),
+                                bufferedAheadMs = playerBufferedAheadMs(),
+                                bufferedPercent = _progressState.value.bufferedPercent
                             )
-                        ) {
-                            break
+                            if (!slowYield || retrySeekSlowWaitMs >= SLOW_NETWORK_MAX_CACHE_YIELD_WAIT_MS) {
+                                break
+                            }
+                            retrySeekSlowWaitMs += CACHE_YIELD_POLL_INTERVAL_MS
                         }
                         delay(CACHE_YIELD_POLL_INTERVAL_MS)
                     }
@@ -3739,14 +3844,23 @@ class MusicPlayerController(
             while (isActive && sessionId == playbackSessionCounter.get() && prefetchWaitedMs < 5_000L) {
                 val stNow = _state.value
                 if (userPausedPlayback) return@launch
-                if (shouldStartBackgroundCache(
-                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                        streamLoading = stNow.streamLoading,
-                        isPreparingResolvedStream = isPreparingResolvedStream,
-                        isSeekRecoveryPending = isSeekRecoveryPending,
-                        isBuffering = stNow.isBuffering
+                val basicReady = shouldStartBackgroundCache(
+                    hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                    streamLoading = stNow.streamLoading,
+                    isPreparingResolvedStream = isPreparingResolvedStream,
+                    isSeekRecoveryPending = isSeekRecoveryPending,
+                    isBuffering = stNow.isBuffering
+                )
+                val slowYield = if (basicReady) {
+                    shouldYieldBackgroundCacheForSlowNetwork(
+                        isConstrainedNetwork = isConstrainedBandwidthNow(),
+                        bufferedAheadMs = playerBufferedAheadMs(),
+                        bufferedPercent = _progressState.value.bufferedPercent
                     )
-                ) {
+                } else {
+                    false
+                }
+                if (basicReady && !slowYield) {
                     break
                 }
                 delay(CACHE_YIELD_POLL_INTERVAL_MS)
@@ -3798,6 +3912,7 @@ class MusicPlayerController(
                 isListenTogetherGuest = isListenTogetherGuest,
                 preferredShuffleNextIndex = prequeuedNextShuffleIdx
             )
+            val constrainedNow = isConstrainedBandwidthNow()
             val candidatePlan = buildList<Pair<Int, Boolean>> {
                 if (nextPrequeueIdx != null && nextPrequeueIdx in workingQueue.indices && nextPrequeueIdx != workingIndex) {
                     add(nextPrequeueIdx to true)
@@ -3806,13 +3921,15 @@ class MusicPlayerController(
                 } else if (repeatAll) {
                     add(0 to false)
                 }
-                val prevIdx = when {
-                    workingIndex - 1 >= 0 -> workingIndex - 1
-                    repeatAll -> workingQueue.lastIndex
-                    else -> -1
-                }
-                if (prevIdx in workingQueue.indices && prevIdx != workingIndex && none { it.first == prevIdx }) {
-                    add(prevIdx to false)
+                if (!constrainedNow) {
+                    val prevIdx = when {
+                        workingIndex - 1 >= 0 -> workingIndex - 1
+                        repeatAll -> workingQueue.lastIndex
+                        else -> -1
+                    }
+                    if (prevIdx in workingQueue.indices && prevIdx != workingIndex && none { it.first == prevIdx }) {
+                        add(prevIdx to false)
+                    }
                 }
             }
 
@@ -3896,15 +4013,31 @@ class MusicPlayerController(
                         )
                     }
                     val stNow = _state.value
-                    val allowAudioPrebuffer = !userPausedPlayback && shouldStartBackgroundCache(
-                        hasReachedPlayable = hasCurrentTrackReachedPlayable,
-                        streamLoading = stNow.streamLoading,
-                        isPreparingResolvedStream = isPreparingResolvedStream,
-                        isSeekRecoveryPending = isSeekRecoveryPending,
-                        isBuffering = stNow.isBuffering
-                    )
+                    val conservingBandwidth = isConstrainedBandwidthNow()
+                    val allowAudioPrebuffer = !userPausedPlayback &&
+                        shouldStartBackgroundCache(
+                            hasReachedPlayable = hasCurrentTrackReachedPlayable,
+                            streamLoading = stNow.streamLoading,
+                            isPreparingResolvedStream = isPreparingResolvedStream,
+                            isSeekRecoveryPending = isSeekRecoveryPending,
+                            isBuffering = stNow.isBuffering
+                        ) &&
+                        !shouldYieldBackgroundCacheForSlowNetwork(
+                            isConstrainedNetwork = conservingBandwidth,
+                            bufferedAheadMs = playerBufferedAheadMs(),
+                            bufferedPercent = _progressState.value.bufferedPercent
+                        )
                     if (allowAudioPrebuffer && res.streams.isNotEmpty()) {
-                        repository.prebufferStreamResponse(res, useStableCacheKey = true)
+                        val preloadBytes = if (conservingBandwidth) {
+                            MusicRepository.SLOW_NETWORK_PRELOAD_BYTES_PER_TRACK
+                        } else {
+                            MusicRepository.PRELOAD_BYTES_PER_TRACK
+                        }
+                        repository.prebufferStreamResponse(
+                            streamRes = res,
+                            preloadBytesPerTrack = preloadBytes,
+                            useStableCacheKey = true
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -4745,7 +4878,7 @@ class MusicPlayerController(
         positionTickerJob = scope.launch {
             while (isActive) {
                 syncPlaybackStateFromController()
-                delay(200L)
+                delay(positionTickerIntervalMs(isAppInForeground))
             }
         }
     }
@@ -4811,6 +4944,12 @@ class MusicPlayerController(
         internal const val FULL_TRACK_CACHE_START_DELAY_MS = 500L
         internal const val CACHE_YIELD_POLL_INTERVAL_MS = 350L
         internal const val CACHE_STARTUP_YIELD_MAX_WAIT_MS = 8_000L
+        internal const val FOREGROUND_POSITION_TICKER_INTERVAL_MS = 200L
+        internal const val BACKGROUND_POSITION_TICKER_INTERVAL_MS = 1_000L
+        internal const val SLOW_NETWORK_OBSERVATION_WINDOW_MS = 120_000L
+        internal const val SLOW_STREAM_RESOLVE_THRESHOLD_MS = 2_500L
+        internal const val SLOW_NETWORK_MIN_BUFFERED_AHEAD_MS = 6_000L
+        internal const val SLOW_NETWORK_MAX_CACHE_YIELD_WAIT_MS = 12_000L
         internal const val RAPID_SKIP_WINDOW_MS = 600L
         internal const val RAPID_SKIP_NETWORK_DEBOUNCE_MS = 220L
         internal const val FULL_TRACK_CACHE_MAX_RETRIES = 2
@@ -4818,6 +4957,20 @@ class MusicPlayerController(
         internal const val OFFLINE_RECHECK_DELAY_MS = 2_000L
         internal val STREAM_RECOVERY_RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         internal const val AUTO_SAVE_MIN_LISTEN_MS = 30_000L
+
+        internal fun positionTickerIntervalMs(inForeground: Boolean): Long =
+            if (inForeground) FOREGROUND_POSITION_TICKER_INTERVAL_MS else BACKGROUND_POSITION_TICKER_INTERVAL_MS
+
+        internal fun shouldYieldBackgroundCacheForSlowNetwork(
+            isConstrainedNetwork: Boolean,
+            bufferedAheadMs: Long,
+            bufferedPercent: Float,
+            minBufferedAheadMs: Long = SLOW_NETWORK_MIN_BUFFERED_AHEAD_MS
+        ): Boolean {
+            if (!isConstrainedNetwork) return false
+            if (bufferedPercent >= 0.85f) return false
+            return bufferedAheadMs < minBufferedAheadMs
+        }
 
         internal fun shouldDebounceRapidSkip(
             previousRequestElapsedMs: Long,

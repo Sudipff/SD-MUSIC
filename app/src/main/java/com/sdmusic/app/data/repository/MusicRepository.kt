@@ -30,6 +30,7 @@ class MusicRepository(
     companion object {
         const val DEFAULT_PRELOAD_LOOKAHEAD = 3
         const val PRELOAD_BYTES_PER_TRACK = 512L * 1024L
+        const val SLOW_NETWORK_PRELOAD_BYTES_PER_TRACK = 256L * 1024L
         private const val PRELOAD_DEBOUNCE_MS = 350L
     }
 

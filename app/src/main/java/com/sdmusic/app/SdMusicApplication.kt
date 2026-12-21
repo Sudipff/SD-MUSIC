@@ -109,7 +109,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
     }
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        AppUpdateManager(sharedHttpClient)
+        AppUpdateManager(sharedHttpClient, appContext = this)
     }
 
     override fun onCreate() {

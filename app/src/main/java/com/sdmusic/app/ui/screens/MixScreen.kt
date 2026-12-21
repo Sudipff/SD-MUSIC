@@ -40,6 +40,7 @@ import com.sdmusic.app.ui.components.ShimmerTrackRow
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -99,7 +100,10 @@ fun MixScreen(
         }
         val hPad = responsive.screenPadding
         val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 16.dp else 20.dp
-        val bottomClearance = navBottom + if (hasActiveTrack) {
+        val useNavRail = LocalUseNavigationRail.current
+        val bottomClearance = navBottom + if (useNavRail) {
+            if (hasActiveTrack) 92.dp else 20.dp
+        } else if (hasActiveTrack) {
             if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
         } else {
             94.dp
@@ -139,42 +143,94 @@ fun MixScreen(
                         .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
                         .padding(if (responsive.isNarrow) 14.dp else 18.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (responsive.isLandscape || responsive.isMediumOrExpanded) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sensors,
-                                contentDescription = null,
-                                tint = Color(0xFF8FD3FE),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "ENDLESS RADIO & MIXES",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF8FD3FE)
-                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sensors,
+                                        contentDescription = null,
+                                        tint = Color(0xFF8FD3FE),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "ENDLESS RADIO & MIXES",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF8FD3FE)
+                                    )
+                                }
+                                Text(
+                                    text = "Non-stop music tuned to your mood",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Button(
+                                onClick = onPlayAllMixes,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF8FD3FE),
+                                    contentColor = Color(0xFF0A1622)
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mix_play_all_button")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start Instant Mix", fontWeight = FontWeight.Bold)
+                            }
                         }
-                        Text(
-                            text = "Non-stop music tuned to your mood",
-                            style = if (responsive.isNarrow) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Button(
-                            onClick = onPlayAllMixes,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF8FD3FE),
-                                contentColor = Color(0xFF0A1622)
-                            ),
-                            modifier = Modifier.testTag("mix_play_all_button")
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start Instant Mix", fontWeight = FontWeight.Bold)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sensors,
+                                    contentDescription = null,
+                                    tint = Color(0xFF8FD3FE),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "ENDLESS RADIO & MIXES",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF8FD3FE)
+                                )
+                            }
+                            Text(
+                                text = "Non-stop music tuned to your mood",
+                                style = if (responsive.isNarrow) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Button(
+                                onClick = onPlayAllMixes,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF8FD3FE),
+                                    contentColor = Color(0xFF0A1622)
+                                ),
+                                modifier = Modifier.testTag("mix_play_all_button")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start Instant Mix", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -225,10 +281,10 @@ fun MixScreen(
                             text = "Start Radio From",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(horizontal = hPad)
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = hPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
@@ -307,7 +363,7 @@ fun MixScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = hPad),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -321,52 +377,49 @@ fun MixScreen(
                         }
                     }
                 }
-                itemsIndexed(
-                    items = visibleMixes.take(20),
-                    key = { idx, item -> "mix_row_${item.videoId ?: item.title}_$idx" }
-                ) { _, item ->
-                    val isCurrent = item.videoId != null && item.videoId == activeVideoId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onItemClick(item, visibleMixes) }
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ArtworkImage(
-                            url = item.thumbnail,
-                            contentDescription = item.title,
-                            modifier = Modifier.size(52.dp),
-                            shape = ArtworkShape.ROUNDED,
-                            decodeSizePx = 180
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = item.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                val mixQueueItems = visibleMixes.take(20)
+                if (responsive.trackColumns >= 2) {
+                    val pairedMixes = mixQueueItems.chunked(2)
+                    itemsIndexed(
+                        items = pairedMixes,
+                        key = { idx, pair -> "mix_pair_${pair.firstOrNull()?.videoId ?: idx}_$idx" }
+                    ) { _, pair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            pair.forEach { item ->
+                                val isCurrent = item.videoId != null && item.videoId == activeVideoId
+                                MixQueueTrackRow(
+                                    item = item,
+                                    isCurrent = isCurrent,
+                                    hPad = 4.dp,
+                                    onClick = { onItemClick(item, visibleMixes) },
+                                    onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = mixQueueItems,
+                        key = { idx, item -> "mix_row_${item.videoId ?: item.title}_$idx" }
+                    ) { _, item ->
+                        val isCurrent = item.videoId != null && item.videoId == activeVideoId
+                        MixQueueTrackRow(
+                            item = item,
+                            isCurrent = isCurrent,
+                            hPad = hPad,
+                            onClick = { onItemClick(item, visibleMixes) },
+                            onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -416,6 +469,56 @@ fun MixScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MixQueueTrackRow(
+    item: MusicSearchItem,
+    isCurrent: Boolean,
+    hPad: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = hPad, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ArtworkImage(
+            url = item.thumbnail,
+            contentDescription = item.title,
+            modifier = Modifier.size(52.dp),
+            shape = ArtworkShape.ROUNDED,
+            decodeSizePx = 180
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = item.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onMenu) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "More options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

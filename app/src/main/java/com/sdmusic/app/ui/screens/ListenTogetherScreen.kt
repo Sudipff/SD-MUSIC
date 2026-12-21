@@ -4,9 +4,13 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,10 +87,12 @@ import com.sdmusic.app.ui.components.QrCodeScannerDialog
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 
 private val LT_BG_TOP = Color(0xFF1A2C35)
@@ -171,10 +177,14 @@ fun ListenTogetherScreen(
             val responsive = remember(maxWidth, maxHeight) {
                 calculateResponsiveSpec(maxWidth, maxHeight)
             }
+            val useTwoColumn = responsive.isLandscape || responsive.isMediumOrExpanded
             val outerHPad = responsive.horizontalMargin
             val cardPad = if (responsive.isNarrow) 12.dp else 14.dp
-            val maxContentW = responsive.contentMaxWidth.coerceAtMost(780.dp)
-            val minContentHeight = maxHeight
+            val maxContentW = if (useTwoColumn) {
+                responsive.contentMaxWidth.coerceAtMost(980.dp)
+            } else {
+                responsive.contentMaxWidth.coerceAtMost(780.dp)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -185,9 +195,8 @@ fun ListenTogetherScreen(
                 Column(
                     modifier = Modifier
                         .widthIn(max = maxContentW)
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = minContentHeight),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.Top
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(10.dp))
@@ -228,7 +237,12 @@ fun ListenTogetherScreen(
                             )
 
                             if (uiState.isInRoom) {
-                                OutlinedButton(
+                                val leaveContentDescription = if (uiState.isHost) {
+                                    stringResource(R.string.listen_together_end_room)
+                                } else {
+                                    stringResource(R.string.listen_together_leave_room)
+                                }
+                                Surface(
                                     onClick = {
                                         if (uiState.isHost) {
                                             showEndRoomConfirmDialog = true
@@ -237,32 +251,20 @@ fun ListenTogetherScreen(
                                         }
                                     },
                                     shape = CircleShape,
+                                    color = Color(0xFF211216),
                                     border = BorderStroke(1.2.dp, Color(0xFF6B3139)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = Color(0xFF211216),
-                                        contentColor = Color(0xFFFCA5A5)
-                                    ),
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .size(48.dp)
                                         .testTag("listen_together_leave_room_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = if (uiState.isHost) {
-                                            stringResource(R.string.listen_together_end_room)
-                                        } else {
-                                            stringResource(R.string.listen_together_leave_room)
-                                        },
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                            contentDescription = leaveContentDescription,
+                                            tint = Color(0xFFFCA5A5),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -317,7 +319,10 @@ fun ListenTogetherScreen(
 
                         AnimatedContent(
                             targetState = uiState.isInRoom,
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            transitionSpec = {
+                                (fadeIn(tween(180)) togetherWith fadeOut(tween(120)))
+                                    .using(SizeTransform(clip = false) { _, _ -> snap() })
+                            },
                             label = "listen_together_mode"
                         ) { inRoom ->
                             if (inRoom && uiState.roomDoc != null) {
@@ -327,6 +332,7 @@ fun ListenTogetherScreen(
                                     playerState = playerState,
                                     progressState = progressState,
                                     cardPadding = cardPad,
+                                    useTwoColumn = useTwoColumn,
                                     onTogglePlayPause = onTogglePlayPause,
                                     onNextTrack = onNextTrack,
                                     onPreviousTrack = onPreviousTrack,
@@ -353,6 +359,7 @@ fun ListenTogetherScreen(
                                 LobbyFormContent(
                                     uiState = uiState,
                                     isNarrow = responsive.isNarrow,
+                                    useTwoColumn = useTwoColumn,
                                     onDisplayNameChange = onDisplayNameChange,
                                     onJoinCodeChange = onJoinCodeChange,
                                     onCreateRoom = onCreateRoom,
@@ -587,6 +594,7 @@ private fun ConnectionStatusRow(
 private fun LobbyFormContent(
     uiState: ListenTogetherUiState,
     isNarrow: Boolean,
+    useTwoColumn: Boolean = false,
     onDisplayNameChange: (String) -> Unit,
     onJoinCodeChange: (String) -> Unit,
     onCreateRoom: () -> Unit,
@@ -596,216 +604,232 @@ private fun LobbyFormContent(
     val focusManager = LocalFocusManager.current
     var nameFocused by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.listen_together_display_name),
-                color = LT_TEXT_PRIMARY,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = stringResource(R.string.listen_together_required),
-                color = LT_TEXT_MUTED,
-                fontSize = 14.sp
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(LT_FIELD_BG)
-                .border(
-                    width = if (nameFocused) 1.5.dp else 1.dp,
-                    color = if (nameFocused) LT_SKY_ACCENT else LT_FIELD_BORDER,
-                    shape = RoundedCornerShape(14.dp)
-                )
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            BasicTextField(
-                value = uiState.displayName,
-                onValueChange = onDisplayNameChange,
-                singleLine = true,
-                textStyle = TextStyle(
+    val hostCreateSection: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.listen_together_display_name),
                     color = LT_TEXT_PRIMARY,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
-                ),
-                cursorBrush = SolidColor(LT_SKY_ACCENT),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                )
+                Text(
+                    text = stringResource(R.string.listen_together_required),
+                    color = LT_TEXT_MUTED,
+                    fontSize = 14.sp
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { nameFocused = it.isFocused }
-                    .testTag("listen_together_display_name_input"),
-                decorationBox = { innerTextField ->
-                    if (uiState.displayName.isEmpty()) {
-                        Text(
-                            text = "Enter your name",
-                            color = LT_TEXT_MUTED.copy(alpha = 0.55f),
-                            fontSize = 15.sp
-                        )
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LT_FIELD_BG)
+                    .border(
+                        width = if (nameFocused) 1.5.dp else 1.dp,
+                        color = if (nameFocused) LT_SKY_ACCENT else LT_FIELD_BORDER,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = uiState.displayName,
+                    onValueChange = onDisplayNameChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = LT_TEXT_PRIMARY,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    cursorBrush = SolidColor(LT_SKY_ACCENT),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { nameFocused = it.isFocused }
+                        .testTag("listen_together_display_name_input"),
+                    decorationBox = { innerTextField ->
+                        if (uiState.displayName.isEmpty()) {
+                            Text(
+                                text = "Enter your name",
+                                color = LT_TEXT_MUTED.copy(alpha = 0.55f),
+                                fontSize = 15.sp
+                            )
+                        }
+                        innerTextField()
                     }
-                    innerTextField()
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = stringResource(R.string.listen_together_display_name_hint),
+                color = LT_TEXT_SECONDARY.copy(alpha = 0.9f),
+                fontSize = 13.sp
+            )
+
+            Spacer(Modifier.height(22.dp))
+
+            Button(
+                onClick = {
+                    focusManager.clearFocus()
+                    onCreateRoom()
+                },
+                enabled = !uiState.isBusy && !uiState.isConnectingAuth,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LT_SKY_ACCENT,
+                    contentColor = LT_SKY_DARK_TEXT,
+                    disabledContainerColor = LT_SKY_ACCENT.copy(alpha = 0.6f),
+                    disabledContentColor = LT_SKY_DARK_TEXT
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("listen_together_create_room_button")
+            ) {
+                if (uiState.isBusy) {
+                    CircularProgressIndicator(
+                        color = LT_SKY_DARK_TEXT,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.listen_together_create_room),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+
+    val joinRoomSection: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    thickness = 1.dp,
+                    color = LT_DIVIDER
+                )
+                Text(
+                    text = stringResource(R.string.listen_together_or_join),
+                    color = LT_TEXT_MUTED,
+                    fontSize = 14.sp
+                )
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    thickness = 1.dp,
+                    color = LT_DIVIDER
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            RoomCodeOtpInput(
+                code = uiState.joinCodeInput,
+                isNarrow = isNarrow,
+                onCodeChange = onJoinCodeChange,
+                onSubmit = {
+                    focusManager.clearFocus()
+                    onJoinRoom()
                 }
             )
-        }
 
-        Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(18.dp))
 
-        Text(
-            text = stringResource(R.string.listen_together_display_name_hint),
-            color = LT_TEXT_SECONDARY.copy(alpha = 0.9f),
-            fontSize = 13.sp
-        )
+            Surface(
+                onClick = {
+                    focusManager.clearFocus()
+                    onOpenQrScanner()
+                },
+                shape = CircleShape,
+                color = LT_PILL_BG,
+                border = BorderStroke(1.dp, LT_FIELD_BORDER),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("listen_together_scan_qr_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = LT_SKY_ACCENT,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.listen_together_scan_qr),
+                        color = LT_TEXT_PRIMARY,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
 
-        Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(22.dp))
 
-        // Sky-blue primary CTA: Create room
-        Button(
-            onClick = {
-                focusManager.clearFocus()
-                onCreateRoom()
-            },
-            enabled = !uiState.isBusy && !uiState.isConnectingAuth,
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LT_SKY_ACCENT,
-                contentColor = LT_SKY_DARK_TEXT,
-                disabledContainerColor = LT_SKY_ACCENT.copy(alpha = 0.6f),
-                disabledContentColor = LT_SKY_DARK_TEXT
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("listen_together_create_room_button")
-        ) {
-            if (uiState.isBusy) {
-                CircularProgressIndicator(
-                    color = LT_SKY_DARK_TEXT,
-                    strokeWidth = 2.2.dp,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
+            OutlinedButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    onJoinRoom()
+                },
+                enabled = !uiState.isBusy && !uiState.isConnectingAuth,
+                shape = CircleShape,
+                border = BorderStroke(1.2.dp, LT_OUTLINED_BORDER),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = LT_TEXT_PRIMARY,
+                    disabledContentColor = LT_TEXT_MUTED
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("listen_together_join_room_button")
+            ) {
                 Text(
-                    text = stringResource(R.string.listen_together_create_room),
+                    text = stringResource(R.string.listen_together_join_room),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         }
+    }
 
-        Spacer(Modifier.height(24.dp))
-
-        // Hairline divider with "or join with a code"
+    if (useTwoColumn) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            HorizontalDivider(
-                modifier = Modifier.weight(1f),
-                thickness = 1.dp,
-                color = LT_DIVIDER
-            )
-            Text(
-                text = stringResource(R.string.listen_together_or_join),
-                color = LT_TEXT_MUTED,
-                fontSize = 14.sp
-            )
-            HorizontalDivider(
-                modifier = Modifier.weight(1f),
-                thickness = 1.dp,
-                color = LT_DIVIDER
-            )
+            Box(modifier = Modifier.weight(1f)) { hostCreateSection() }
+            Box(modifier = Modifier.weight(1f)) { joinRoomSection() }
         }
-
-        Spacer(Modifier.height(22.dp))
-
-        // 8-box Room Code OTP Input
-        RoomCodeOtpInput(
-            code = uiState.joinCodeInput,
-            isNarrow = isNarrow,
-            onCodeChange = onJoinCodeChange,
-            onSubmit = {
-                focusManager.clearFocus()
-                onJoinRoom()
-            }
-        )
-
-        Spacer(Modifier.height(18.dp))
-
-        // "Scan QR code" pill button (48dp touch target)
-        Surface(
-            onClick = {
-                focusManager.clearFocus()
-                onOpenQrScanner()
-            },
-            shape = CircleShape,
-            color = LT_PILL_BG,
-            border = BorderStroke(1.dp, LT_FIELD_BORDER),
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("listen_together_scan_qr_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QrCodeScanner,
-                    contentDescription = null,
-                    tint = LT_SKY_ACCENT,
-                    modifier = Modifier.size(19.dp)
-                )
-                Text(
-                    text = stringResource(R.string.listen_together_scan_qr),
-                    color = LT_TEXT_PRIMARY,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Outlined "Join room" pill button
-        OutlinedButton(
-            onClick = {
-                focusManager.clearFocus()
-                onJoinRoom()
-            },
-            enabled = !uiState.isBusy && !uiState.isConnectingAuth,
-            shape = CircleShape,
-            border = BorderStroke(1.2.dp, LT_OUTLINED_BORDER),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color.Transparent,
-                contentColor = LT_TEXT_PRIMARY,
-                disabledContentColor = LT_TEXT_MUTED
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("listen_together_join_room_button")
-        ) {
-            Text(
-                text = stringResource(R.string.listen_together_join_room),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+    } else {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            hostCreateSection()
+            Spacer(Modifier.height(24.dp))
+            joinRoomSection()
         }
     }
 }
@@ -897,6 +921,7 @@ private fun ActiveRoomContent(
     playerState: MusicPlayerUiState,
     progressState: PlaybackProgressState,
     cardPadding: androidx.compose.ui.unit.Dp,
+    useTwoColumn: Boolean = false,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
     onPreviousTrack: () -> Unit,
@@ -921,21 +946,34 @@ private fun ActiveRoomContent(
         label = "room_card_arrow_rotation"
     )
     val hostTrack = room.toTrackOrNull()
-    val syncedTrack = playerState.activeTrack ?: hostTrack
-    val hasListenerInRoom = remember(uiState.participants, room.participantUids, room.hostUid) {
-        uiState.participants.any { it.uid.isNotBlank() && it.uid != room.hostUid && it.role != "admin" } ||
-            room.participantUids.any { it.isNotBlank() && it != room.hostUid }
+    val guestParticipants = remember(uiState.participants, room.hostUid) {
+        uiState.participants.filter {
+            it.uid.isNotBlank() && it.uid != room.hostUid && it.role != "admin"
+        }
     }
-    val isHostWaitingForListeners = uiState.isHost && !hasListenerInRoom
+    val hasAnyListenerInRoom = remember(guestParticipants, room.participantUids, room.hostUid) {
+        guestParticipants.isNotEmpty() || room.participantUids.any { it.isNotBlank() && it != room.hostUid }
+    }
+    val hasActiveSyncedListener = remember(guestParticipants, room.participantUids, room.hostUid) {
+        if (guestParticipants.isNotEmpty()) {
+            guestParticipants.any { !it.syncPaused }
+        } else {
+            room.participantUids.any { it.isNotBlank() && it != room.hostUid }
+        }
+    }
+    val isHostWaitingForListeners = uiState.isHost && !hasActiveSyncedListener
+    val isHostAllListenersPaused = isHostWaitingForListeners && hasAnyListenerInRoom
     val isGuestSyncPaused = uiState.isGuest && uiState.isGuestSyncPaused
-    val canControlPlayback = (uiState.isHost && hasListenerInRoom) || isGuestSyncPaused
+    val syncedTrack = if (uiState.isGuest && !isGuestSyncPaused) {
+        hostTrack ?: playerState.activeTrack
+    } else {
+        playerState.activeTrack ?: hostTrack
+    }
+    val canControlPlayback = (uiState.isHost && hasActiveSyncedListener) || isGuestSyncPaused
     val showPlaybackControlsSection = uiState.isHost || isGuestSyncPaused
     val playbackControlsEnabled = canControlPlayback
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    val roomCodeCard: @Composable () -> Unit = {
         // Room Code + QR Card (collapsible via dropdown icon)
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -1098,7 +1136,9 @@ private fun ActiveRoomContent(
                 }
             }
         }
+    }
 
+    val playbackCard: @Composable () -> Unit = {
         // Live Synced Playback Card
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -1126,12 +1166,14 @@ private fun ActiveRoomContent(
                 ) {
                     Text(
                         text = when {
+                            isHostAllListenersPaused -> "LISTENERS PAUSED SYNC"
                             isHostWaitingForListeners -> "WAITING FOR LISTENERS"
                             isGuestSyncPaused -> "SYNC PAUSED"
                             room.playing || playerState.isPlaying -> "NOW SYNCING"
                             else -> "PAUSED"
                         },
                         color = when {
+                            isHostAllListenersPaused -> LT_SKY_ACCENT
                             isHostWaitingForListeners -> LT_TEXT_MUTED
                             isGuestSyncPaused -> LT_SKY_ACCENT
                             room.playing || playerState.isPlaying -> LT_DOT_GREEN
@@ -1212,8 +1254,15 @@ private fun ActiveRoomContent(
                         }
                     }
 
+                    val progressMatchesSyncedTrack = playerState.activeTrack?.videoId == syncedTrack.videoId
+                    val effectiveProgressDurationSec = if (progressMatchesSyncedTrack) progressState.durationSec else 0.0
+                    val effectiveProgressPosSec = if (progressMatchesSyncedTrack) {
+                        progressState.currentTimeSec
+                    } else {
+                        room.positionMs.coerceAtLeast(0L) / 1000.0
+                    }
                     val rawTotalSec = max(
-                        progressState.durationSec,
+                        effectiveProgressDurationSec,
                         (syncedTrack.durationSeconds ?: 0).toDouble()
                     )
                     var stableTotalSec by remember(syncedTrack.videoId) {
@@ -1224,64 +1273,85 @@ private fun ActiveRoomContent(
                     }
                     var isDraggingSlider by remember(syncedTrack.videoId) { mutableStateOf(false) }
                     var sliderDragSec by remember(syncedTrack.videoId) { mutableFloatStateOf(0f) }
+                    var pendingSeekTargetSec by remember(syncedTrack.videoId) { mutableStateOf<Double?>(null) }
+                    var pendingSeekSetElapsedMs by remember(syncedTrack.videoId) { mutableLongStateOf(0L) }
+                    LaunchedEffect(pendingSeekTargetSec, effectiveProgressPosSec) {
+                        val target = pendingSeekTargetSec ?: return@LaunchedEffect
+                        if (abs(effectiveProgressPosSec - target) <= 1.2) {
+                            pendingSeekTargetSec = null
+                            return@LaunchedEffect
+                        }
+                        val elapsed = SystemClock.uptimeMillis() - pendingSeekSetElapsedMs
+                        val remaining = (900L - elapsed).coerceAtLeast(0L)
+                        if (remaining > 0L) {
+                            delay(remaining)
+                        }
+                        pendingSeekTargetSec = null
+                    }
+                    val hasKnownDuration = stableTotalSec > 0.0
                     val safeMaxSec = max(stableTotalSec, 1.0)
-                    val curSec = if (isDraggingSlider && playbackControlsEnabled) {
-                        sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
-                    } else {
-                        progressState.currentTimeSec.coerceIn(0.0, safeMaxSec)
+                    val sliderValueRange = 0f..safeMaxSec.toFloat()
+                    val curSec = when {
+                        !hasKnownDuration -> 0.0
+                        isDraggingSlider && playbackControlsEnabled ->
+                            sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
+                        pendingSeekTargetSec != null ->
+                            pendingSeekTargetSec!!.coerceIn(0.0, safeMaxSec)
+                        else -> effectiveProgressPosSec.coerceIn(0.0, safeMaxSec)
                     }
 
-                    if (stableTotalSec > 0.0) {
-                        Column(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (isHostWaitingForListeners) 0.45f else 1f)
+                    ) {
+                        Slider(
+                            value = curSec.toFloat(),
+                            onValueChange = { nextSec ->
+                                if (playbackControlsEnabled && hasKnownDuration) {
+                                    isDraggingSlider = true
+                                    sliderDragSec = nextSec
+                                }
+                            },
+                            onValueChangeFinished = {
+                                if (playbackControlsEnabled && hasKnownDuration && isDraggingSlider) {
+                                    val seekTarget = sliderDragSec.toDouble().coerceIn(0.0, safeMaxSec)
+                                    pendingSeekTargetSec = seekTarget
+                                    pendingSeekSetElapsedMs = SystemClock.uptimeMillis()
+                                    onSeekToSeconds(seekTarget)
+                                }
+                                isDraggingSlider = false
+                            },
+                            enabled = playbackControlsEnabled && hasKnownDuration,
+                            valueRange = sliderValueRange,
+                            colors = SliderDefaults.colors(
+                                thumbColor = LT_SKY_ACCENT,
+                                activeTrackColor = LT_SKY_ACCENT,
+                                inactiveTrackColor = LT_DIVIDER,
+                                disabledThumbColor = LT_SKY_ACCENT.copy(alpha = if (hasKnownDuration) 0.7f else 0.35f),
+                                disabledActiveTrackColor = LT_SKY_ACCENT.copy(alpha = if (hasKnownDuration) 0.7f else 0.35f),
+                                disabledInactiveTrackColor = LT_DIVIDER
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (isHostWaitingForListeners) 0.45f else 1f)
+                                .testTag("listen_together_seek_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Slider(
-                                value = curSec.toFloat(),
-                                onValueChange = { nextSec ->
-                                    if (playbackControlsEnabled) {
-                                        isDraggingSlider = true
-                                        sliderDragSec = nextSec
-                                    }
-                                },
-                                onValueChangeFinished = {
-                                    if (playbackControlsEnabled && isDraggingSlider) {
-                                        onSeekToSeconds(sliderDragSec.toDouble())
-                                    }
-                                    isDraggingSlider = false
-                                },
-                                enabled = playbackControlsEnabled,
-                                valueRange = 0f..stableTotalSec.toFloat().coerceAtLeast(1f),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = LT_SKY_ACCENT,
-                                    activeTrackColor = LT_SKY_ACCENT,
-                                    inactiveTrackColor = LT_DIVIDER,
-                                    disabledThumbColor = LT_SKY_ACCENT.copy(alpha = 0.7f),
-                                    disabledActiveTrackColor = LT_SKY_ACCENT.copy(alpha = 0.7f),
-                                    disabledInactiveTrackColor = LT_DIVIDER
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("listen_together_seek_slider")
+                            Text(
+                                text = if (hasKnownDuration) formatDurationMmSs(curSec) else "0:00",
+                                color = LT_TEXT_MUTED,
+                                fontSize = 12.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum")
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = formatDurationMmSs(curSec),
-                                    color = LT_TEXT_MUTED,
-                                    fontSize = 12.sp,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                                Text(
-                                    text = formatDurationMmSs(stableTotalSec),
-                                    color = LT_TEXT_MUTED,
-                                    fontSize = 12.sp,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                            }
+                            Text(
+                                text = if (hasKnownDuration) formatDurationMmSs(stableTotalSec) else "--:--",
+                                color = LT_TEXT_MUTED,
+                                fontSize = 12.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
                         }
                     }
 
@@ -1380,7 +1450,11 @@ private fun ActiveRoomContent(
 
                         if (isHostWaitingForListeners) {
                             Text(
-                                text = "Waiting for a listener to join. Playback controls activate once a listener joins the room.",
+                                text = if (isHostAllListenersPaused) {
+                                    "All listeners have paused sync. Playback controls activate once a listener resumes sync."
+                                } else {
+                                    "Waiting for a listener to join. Playback controls activate once a listener joins the room."
+                                },
                                 color = LT_TEXT_SECONDARY,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
@@ -1417,6 +1491,7 @@ private fun ActiveRoomContent(
                     ) {
                         Text(
                             text = when {
+                                isHostAllListenersPaused -> "All listeners have paused sync. Playback controls activate once a listener resumes sync."
                                 isHostWaitingForListeners -> "No listeners in this room yet. Playback controls activate once a listener joins the room."
                                 uiState.isHost -> "No song playing yet. Pick any song and it will play on every listener's device."
                                 isGuestSyncPaused -> "Sync is paused. You can browse and play any song freely."
@@ -1521,6 +1596,25 @@ private fun ActiveRoomContent(
                     }
                 }
             }
+        }
+    }
+
+    if (useTwoColumn) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(modifier = Modifier.weight(0.92f)) { roomCodeCard() }
+            Box(modifier = Modifier.weight(1.08f)) { playbackCard() }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            roomCodeCard()
+            playbackCard()
         }
     }
 }
@@ -1682,14 +1776,25 @@ private fun ParticipantRow(
                     )
                 }
             }
-            Text(
-                text = if (isYou) "${participant.displayName} (You)" else participant.displayName,
-                color = LT_TEXT_PRIMARY,
-                fontSize = 14.sp,
-                fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (isYou) "${participant.displayName} (You)" else participant.displayName,
+                    color = LT_TEXT_PRIMARY,
+                    fontSize = 14.sp,
+                    fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isAdmin && participant.syncPaused) {
+                    Text(
+                        text = "Sync paused",
+                        color = LT_SKY_ACCENT,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
         }
 
         if (!isAdmin && isHostViewer) {
