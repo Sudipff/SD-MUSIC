@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -868,7 +869,7 @@ fun SettingsScreen(
                                                     )
                                                 }
                                                 Icon(
-                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                                     contentDescription = "Open",
                                                     tint = colors.textSecondary,
                                                     modifier = Modifier.size(18.dp)
@@ -928,7 +929,7 @@ fun SettingsScreen(
                                                     )
                                                 }
                                                 Icon(
-                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                                     contentDescription = "Open",
                                                     tint = colors.textSecondary,
                                                     modifier = Modifier.size(18.dp)
@@ -1458,7 +1459,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Rounded.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = "Open",
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp)
@@ -1518,7 +1519,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Rounded.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = "Open",
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp)

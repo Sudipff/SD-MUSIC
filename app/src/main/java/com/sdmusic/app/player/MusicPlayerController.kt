@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -24,6 +25,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -3021,6 +3023,7 @@ class MusicPlayerController(
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun buildTrackMediaMetadata(
         track: QueueTrack,
         details: MusicSongDetails?
@@ -3459,6 +3462,7 @@ class MusicPlayerController(
         val stableCacheKey: String?
     )
 
+    @OptIn(UnstableApi::class)
     private fun buildPlayableMediaItem(
         track: QueueTrack,
         option: MusicAudioStreamOption,
@@ -4223,8 +4227,8 @@ class MusicPlayerController(
         lastSeekElapsedMs = SystemClock.elapsedRealtime()
         if (playerMatchesActive) {
             fullTrackCacheJob?.cancel()
-            val activeTrack = st.activeTrack
-            if (activeTrack != null && inspectPlayer!!.playWhenReady) {
+            val activeTrack = st.activeTrack!!
+            if (inspectPlayer!!.playWhenReady) {
                 isSeekRecoveryPending = true
                 expectingAutoPlay = true
                 seekRecoveryTargetMs = clampedMs
@@ -5122,6 +5126,7 @@ class MusicPlayerController(
             }
         }
 
+        @OptIn(UnstableApi::class)
         internal fun inferAudioMimeTypeFromPath(path: String): String {
             val ext = path.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()
             return when (ext) {

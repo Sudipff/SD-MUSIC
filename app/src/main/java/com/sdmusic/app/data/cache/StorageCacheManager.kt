@@ -82,7 +82,7 @@ object StorageCacheManager {
         MediaCacheProvider.clearAudioCache(context.applicationContext, protectedCacheKey)
     }
 
-    @OptIn(ExperimentalCoilApi::class)
+    @kotlin.OptIn(ExperimentalCoilApi::class)
     suspend fun clearImageCache(context: Context) = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         runCatching {

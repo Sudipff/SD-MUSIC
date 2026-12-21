@@ -43,7 +43,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.annotation.OptIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -77,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sdmusic.app.player.SdMusicPlaybackService
@@ -718,7 +721,7 @@ fun NowPlayingScreen(
                                     .background(Color.White.copy(alpha = 0.18f))
                             )
                             SegmentIconButton(
-                                icon = Icons.Rounded.Chat,
+                                icon = Icons.AutoMirrored.Rounded.Chat,
                                 contentDescription = "Track info",
                                 selected = activeMode == NowPlayingMode.INFO,
                                 tag = "np_mode_info",
@@ -950,6 +953,7 @@ private data class CoverTrackKey(
     val direction: Int
 )
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun ApplePlayerCoverStage(
     trackId: String,

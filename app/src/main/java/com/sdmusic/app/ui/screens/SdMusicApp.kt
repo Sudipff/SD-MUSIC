@@ -1,5 +1,6 @@
 package com.sdmusic.app.ui.screens
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -39,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +95,7 @@ import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.viewmodel.MusicScreen
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -121,56 +124,41 @@ private data class NoticeSlice(
     val isError: Boolean
 )
 
+@SuppressLint("StateFlowValueCalledInComposition")
+@Composable
+private fun <T, R> StateFlow<T>.collectSliceWithLifecycle(
+    selector: (T) -> R
+): State<R> {
+    val slice = remember(this) {
+        selector(value) to map(selector).distinctUntilChanged()
+    }
+    return slice.second.collectAsStateWithLifecycle(initialValue = slice.first)
+}
+
 @Composable
 fun SdMusicApp(viewModel: MusicViewModel) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
 
-    val navFlow = remember(viewModel) {
-        viewModel.uiState
-            .map { st ->
-                NavRouterSlice(
-                    navDepth = st.navStack.size,
-                    currentScreen = st.currentScreen,
-                    canNavigateBack = st.navStack.size > 1 ||
-                        st.currentScreen !is MusicScreen.Home ||
-                        st.submittedQuery.isNotBlank() ||
-                        st.isHeaderSearchOpen
-                )
-            }
-            .distinctUntilChanged()
+    val navSlice by viewModel.uiState.collectSliceWithLifecycle { st ->
+        NavRouterSlice(
+            navDepth = st.navStack.size,
+            currentScreen = st.currentScreen,
+            canNavigateBack = st.navStack.size > 1 ||
+                st.currentScreen !is MusicScreen.Home ||
+                st.submittedQuery.isNotBlank() ||
+                st.isHeaderSearchOpen
+        )
     }
-    val navSlice by navFlow.collectAsStateWithLifecycle(
-        initialValue = with(viewModel.uiState.value) {
-            NavRouterSlice(
-                navDepth = navStack.size,
-                currentScreen = currentScreen,
-                canNavigateBack = navStack.size > 1 ||
-                    currentScreen !is MusicScreen.Home ||
-                    submittedQuery.isNotBlank() ||
-                    isHeaderSearchOpen
-            )
-        }
-    )
 
-    val hasActiveTrackFlow = remember(viewModel) {
-        viewModel.playerState
-            .map { it.activeTrack != null }
-            .distinctUntilChanged()
+    val hasActiveTrack by viewModel.playerState.collectSliceWithLifecycle {
+        it.activeTrack != null
     }
-    val hasActiveTrack by hasActiveTrackFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack != null
-    )
 
-    val isPlayingFlow = remember(viewModel) {
-        viewModel.playerState
-            .map { it.isPlaying }
-            .distinctUntilChanged()
+    val isPlaying by viewModel.playerState.collectSliceWithLifecycle {
+        it.isPlaying
     }
-    val isPlaying by isPlayingFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.isPlaying
-    )
 
     val triggerRestartApp = remember(context, viewModel) {
         {
@@ -469,28 +457,14 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val homePlayerFlow = remember(viewModel) {
-        viewModel.playerState
-            .map {
-                HomePlayerSlice(
-                    activeVideoId = it.activeTrack?.videoId,
-                    isPlaying = it.isPlaying,
-                    trackMetadata = it.trackMetadata,
-                    metadataLoading = it.metadataLoading
-                )
-            }
-            .distinctUntilChanged()
+    val homePlayer by viewModel.playerState.collectSliceWithLifecycle {
+        HomePlayerSlice(
+            activeVideoId = it.activeTrack?.videoId,
+            isPlaying = it.isPlaying,
+            trackMetadata = it.trackMetadata,
+            metadataLoading = it.metadataLoading
+        )
     }
-    val homePlayer by homePlayerFlow.collectAsStateWithLifecycle(
-        initialValue = with(viewModel.playerState.value) {
-            HomePlayerSlice(
-                activeVideoId = activeTrack?.videoId,
-                isPlaying = isPlaying,
-                trackMetadata = trackMetadata,
-                metadataLoading = metadataLoading
-            )
-        }
-    )
 
     val context = LocalContext.current
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
@@ -540,12 +514,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
 private fun MixScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
-    val activeVideoFlow = remember(viewModel) {
-        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
-    }
-    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack?.videoId
-    )
+    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onItemClick = remember(viewModel) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             viewModel.handleItemClick(item, queue)
@@ -576,18 +545,8 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
-    val failedVideoIdsFlow = remember(viewModel) {
-        viewModel.uiState.map { it.failedVideoIds }.distinctUntilChanged()
-    }
-    val failedVideoIds by failedVideoIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.uiState.value.failedVideoIds
-    )
-    val activeVideoFlow = remember(viewModel) {
-        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
-    }
-    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack?.videoId
-    )
+    val failedVideoIds by viewModel.uiState.collectSliceWithLifecycle { it.failedVideoIds }
+    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onPlayTracks = remember(viewModel) {
         { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
     }
@@ -620,12 +579,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
 private fun SearchScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val activeVideoFlow = remember(viewModel) {
-        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
-    }
-    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack?.videoId
-    )
+    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onBack = remember(viewModel) {
         {
             if (!viewModel.navigateBack()) {
@@ -658,24 +612,9 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
 private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val likedIdsFlow = remember(viewModel) {
-        viewModel.libraryState.map { it.likedIds }.distinctUntilChanged()
-    }
-    val likedIds by likedIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.libraryState.value.likedIds
-    )
-    val offlineIdsFlow = remember(viewModel) {
-        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
-    }
-    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.libraryState.value.offlineIds
-    )
-    val failedIdsFlow = remember(viewModel) {
-        viewModel.uiState.map { it.failedVideoIds }.distinctUntilChanged()
-    }
-    val failedIds by failedIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.uiState.value.failedVideoIds
-    )
+    val likedIds by viewModel.libraryState.collectSliceWithLifecycle { it.likedIds }
+    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
+    val failedIds by viewModel.uiState.collectSliceWithLifecycle { it.failedVideoIds }
     val excludedVideoIds = remember(failedIds, offlineIds) { failedIds - offlineIds }
     val activeVideoId = playerState.activeTrack?.videoId
 
@@ -748,26 +687,13 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
 @Composable
 private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val offlineIdsFlow = remember(viewModel) {
-        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
-    }
-    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.libraryState.value.offlineIds
-    )
+    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
-    val playerSliceFlow = remember(viewModel) {
-        viewModel.playerState
-            .map { DetailPlayerSlice(it.activeTrack?.videoId, it.isPlaying) }
-            .distinctUntilChanged()
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.isPlaying)
     }
-    val playerSlice by playerSliceFlow.collectAsStateWithLifecycle(
-        initialValue = DetailPlayerSlice(
-            viewModel.playerState.value.activeTrack?.videoId,
-            viewModel.playerState.value.isPlaying
-        )
-    )
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.titleHint) {
         { viewModel.openAlbum(screen.browseId, screen.titleHint, forceRefresh = true) }
@@ -796,21 +722,11 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
 @Composable
 private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val offlineIdsFlow = remember(viewModel) {
-        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
-    }
-    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.libraryState.value.offlineIds
-    )
+    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
-    val activeVideoFlow = remember(viewModel) {
-        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
-    }
-    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack?.videoId
-    )
+    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.nameHint) {
         { viewModel.openArtist(screen.browseId, screen.nameHint, forceRefresh = true) }
@@ -845,21 +761,11 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
 @Composable
 private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val offlineIdsFlow = remember(viewModel) {
-        viewModel.libraryState.map { it.offlineIds }.distinctUntilChanged()
-    }
-    val offlineIds by offlineIdsFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.libraryState.value.offlineIds
-    )
+    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
-    val activeVideoFlow = remember(viewModel) {
-        viewModel.playerState.map { it.activeTrack?.videoId }.distinctUntilChanged()
-    }
-    val activeVideoId by activeVideoFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.playerState.value.activeTrack?.videoId
-    )
+    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.playlistId, screen.titleHint) {
         { viewModel.openPlaylist(screen.playlistId, screen.titleHint, forceRefresh = true) }
@@ -1452,17 +1358,9 @@ private fun NoticeOverlayHost(
     viewModel: MusicViewModel,
     modifier: Modifier = Modifier
 ) {
-    val noticeFlow = remember(viewModel) {
-        viewModel.uiState
-            .map { NoticeSlice(it.noticeMessage, it.noticeIsError) }
-            .distinctUntilChanged()
+    val notice by viewModel.uiState.collectSliceWithLifecycle {
+        NoticeSlice(it.noticeMessage, it.noticeIsError)
     }
-    val notice by noticeFlow.collectAsStateWithLifecycle(
-        initialValue = NoticeSlice(
-            viewModel.uiState.value.noticeMessage,
-            viewModel.uiState.value.noticeIsError
-        )
-    )
 
     AnimatedVisibility(
         visible = !notice.message.isNullOrBlank(),

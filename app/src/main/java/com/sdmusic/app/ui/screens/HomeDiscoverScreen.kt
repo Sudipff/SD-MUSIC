@@ -1,5 +1,6 @@
 package com.sdmusic.app.ui.screens
 
+import android.annotation.SuppressLint
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -241,6 +242,7 @@ fun HomeDiscoverScreen(
                     backgroundColor = screenBackgroundColor
                 )
         ) {
+            @SuppressLint("UnusedContentLambdaTargetStateParameter")
             AnimatedContent(
                 targetState = uiState.selectedMood,
                 transitionSpec = {
