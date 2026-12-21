@@ -74,7 +74,7 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-release
+          name: SD MUSIC.APK
           path: app/build/outputs/apk/release/app-release.apk
 
   release:
@@ -86,11 +86,11 @@ jobs:
       - name: Download Release APK
         uses: actions/download-artifact@v4
         with:
-          name: app-release
+          name:  SD MUSIC.APK
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
         with:
-          files: app-release.apk
+          files:  SD MUSIC.APK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
