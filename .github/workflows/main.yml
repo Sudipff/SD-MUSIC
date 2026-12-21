@@ -1,10 +1,8 @@
 name: Build Android App
 
 on:
-
   push:
-    branches:
-      [ main ]
+    branches: [ main ]
 
 jobs:
   build:
@@ -21,6 +19,11 @@ jobs:
           major_pattern: "(MAJOR)"
           minor_pattern: "(MINOR)"
           format: "${major}.${minor}.${patch}-${inc}"
+
+      - name: Bump version
+        uses: phips28/gh-action-bump-version@master
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -76,7 +79,7 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: SD MUSIC.APK
+          name: app-release
           path: app/build/outputs/apk/release/app-release.apk
 
   release:
@@ -88,12 +91,11 @@ jobs:
       - name: Download Release APK
         uses: actions/download-artifact@v4
         with:
-          name: SD MUSIC.APK
+          name: app-release
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: ${{ github.ref_name }}
-          files: SD MUSIC.APK
+          files: app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
