@@ -789,7 +789,7 @@ class FirestoreUserDataRepository(
 
                 val unplayableIds = statusDef.await()
                     .toObjects(TrackAudioStatusDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .filter { it.normalizedStatus() == TrackAudioStatusDoc.STATUS_UNPLAYABLE }
+                    .filter { it.normalizedEffectiveStatus() == TrackAudioStatusDoc.STATUS_UNPLAYABLE }
                     .mapNotNull { it.resolvedVideoId().takeIf { id -> id.isNotEmpty() } }
                     .toSet()
 
@@ -829,7 +829,7 @@ class FirestoreUserDataRepository(
                         .forEach { doc ->
                             val vid = doc.resolvedVideoId()
                             if (vid.isNotEmpty()) {
-                                map[vid] = doc.normalizedStatus()
+                                map[vid] = doc.normalizedEffectiveStatus()
                             }
                         }
                     map
@@ -855,7 +855,7 @@ class FirestoreUserDataRepository(
                     TrackAudioStatusDoc::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
-                Result.success(doc?.normalizedStatus())
+                Result.success(doc?.normalizedEffectiveStatus())
             }
         } catch (e: CancellationException) {
             throw e

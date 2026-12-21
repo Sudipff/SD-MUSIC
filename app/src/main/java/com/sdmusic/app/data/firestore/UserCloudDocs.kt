@@ -462,6 +462,33 @@ data class TrackAudioStatusDoc(
     fun normalizedStatus(): String =
         if (status.equals(STATUS_UNPLAYABLE, ignoreCase = true)) STATUS_UNPLAYABLE else STATUS_PLAYABLE
 
+    fun isRecoverableFalsePositiveUnplayable(): Boolean {
+        if (normalizedStatus() != STATUS_UNPLAYABLE) return false
+        val code = errorCode.orEmpty().trim().uppercase()
+        if (code == "TIMEOUT" || code == "NETWORK" || code == "MEDIA_DECODE") return true
+        val msg = reason.orEmpty().lowercase()
+        return msg.contains("403") ||
+            msg.contains("410") ||
+            msg.contains("429") ||
+            msg.contains("http 5") ||
+            msg.contains("500") ||
+            msg.contains("login_required") ||
+            msg.contains("background stream check") ||
+            msg.contains("expired") ||
+            msg.contains("restricted") ||
+            msg.contains("timed out") ||
+            msg.contains("timeout") ||
+            msg.contains("decoding") ||
+            msg.contains("decode")
+    }
+
+    fun normalizedEffectiveStatus(): String =
+        if (normalizedStatus() == STATUS_UNPLAYABLE && !isRecoverableFalsePositiveUnplayable()) {
+            STATUS_UNPLAYABLE
+        } else {
+            STATUS_PLAYABLE
+        }
+
     companion object {
         const val STATUS_UNPLAYABLE = "unplayable"
         const val STATUS_PLAYABLE = "playable"

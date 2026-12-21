@@ -198,11 +198,11 @@ class FailedTracksFilteringTest {
     }
 
     @Test
-    fun viewModel_onlineServerErrorHidesFailedTrackAdvancesQueueAndDismissesWhenEmpty() = runBlocking {
+    fun viewModel_unplayableContentHidesFailedTrackAdvancesQueueAndDismissesWhenEmpty() = runBlocking {
         val context = setupAndroidTestContext(isOnline = true)
 
         val searchTracks = listOf(
-            ytmListItemJson("badTrack001", "Broken Server Song", "Test Artist"),
+            ytmListItemJson("badTrack001", "Unavailable Content Song", "Test Artist"),
             ytmListItemJson("goodTrack01", "Working Clean Song", "Test Artist")
         )
 
@@ -217,8 +217,8 @@ class FailedTracksFilteringTest {
                 url.contains("stream.example.com/") -> {
                     textResponse(req, 200, "")
                 }
-                url.contains("youtubei/v1/player") && playerVideoId == "badTrack001" -> {
-                    textResponse(req, 500, """{"error":{"code":500,"message":"Internal error"}}""")
+                url.contains("youtubei/v1/player") && (playerVideoId == "badTrack001" || playerVideoId == "badSolo0001") -> {
+                    textResponse(req, 200, """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Video unavailable"}}""")
                 }
                 url.contains("youtubei/v1/player") && playerVideoId == "goodTrack01" -> {
                     textResponse(
@@ -522,6 +522,7 @@ class FailedTracksFilteringTest {
             when {
                 url.contains("googlevideo.com/good-audio") -> textResponse(req, 200, "audio-data")
                 url.contains("googlevideo.com/blocked-audio") -> textResponse(req, 403, "Forbidden")
+                url.contains("googlevideo.com/missing-audio") -> textResponse(req, 404, "Not Found")
                 url.contains("youtubei/v1/player") && playerVideoId == "goodUrlTrack" -> textResponse(
                     req,
                     200,
@@ -542,6 +543,21 @@ class FailedTracksFilteringTest {
                     200,
                     """{"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Video unavailable"}}"""
                 )
+                url.contains("youtubei/v1/player") && playerVideoId == "missingUrl01" -> textResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "playabilityStatus": {"status": "OK"},
+                      "videoDetails": {"title": "Missing Track", "author": "Artist", "lengthSeconds": "180"},
+                      "streamingData": {
+                        "adaptiveFormats": [
+                          {"itag": 140, "url": "https://rr1.googlevideo.com/missing-audio", "mimeType": "audio/mp4", "bitrate": 128000}
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                )
                 url.contains("youtubei/v1/player") && playerVideoId == "blockedUrl01" -> textResponse(
                     req,
                     200,
@@ -557,6 +573,11 @@ class FailedTracksFilteringTest {
                     }
                     """.trimIndent()
                 )
+                url.contains("youtubei/v1/player") && playerVideoId == "loginReq0001" -> textResponse(
+                    req,
+                    200,
+                    """{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}}"""
+                )
                 url.contains("youtubei/v1/player") && playerVideoId == "netErrTrack1" -> {
                     throw UnknownHostException("Transient DNS outage")
                 }
@@ -571,7 +592,10 @@ class FailedTracksFilteringTest {
 
         assertEquals(TrackUrlVerificationResult.VALID, api.verifyTrackPlayableUrl("goodUrlTrack"))
         assertEquals(TrackUrlVerificationResult.INVALID, api.verifyTrackPlayableUrl("badUrlTrack1"))
-        assertEquals(TrackUrlVerificationResult.INVALID, api.verifyTrackPlayableUrl("blockedUrl01"))
+        assertEquals(TrackUrlVerificationResult.INVALID, api.verifyTrackPlayableUrl("missingUrl01"))
+        // 403 & LOGIN_REQUIRED are recoverable access restrictions, never permanent INVALID
+        assertEquals(TrackUrlVerificationResult.NETWORK_ERROR, api.verifyTrackPlayableUrl("blockedUrl01"))
+        assertEquals(TrackUrlVerificationResult.NETWORK_ERROR, api.verifyTrackPlayableUrl("loginReq0001"))
         assertEquals(TrackUrlVerificationResult.NETWORK_ERROR, api.verifyTrackPlayableUrl("netErrTrack1"))
 
         val workerProxyApi = MusicApiClient(
@@ -603,48 +627,27 @@ class FailedTracksFilteringTest {
     }
 
     @Test
-    fun verifyTrackUrlsInBackground_marksInvalidLinksInLocalDatabaseAndFiltersThemOut() = runBlocking {
+    fun executeSearch_doesNotFloodPlayerProbesOrSilentlyHideTracksInBackground() = runBlocking {
         val context = setupAndroidTestContext(isOnline = true)
 
         val searchTracks = listOf(
             ytmListItemJson("bgValid00001", "Background Valid Song", "Test Artist"),
-            ytmListItemJson("bgInvalid001", "Background Invalid Song", "Test Artist"),
-            ytmListItemJson("bgNetErr0001", "Background Network Song", "Test Artist")
+            ytmListItemJson("bgForbidden1", "Background 403 Song", "Test Artist"),
+            ytmListItemJson("bgLoginReq01", "Background Login Required Song", "Test Artist")
         )
 
+        val playerCalls = java.util.concurrent.atomic.AtomicInteger(0)
         val interceptor = Interceptor { chain ->
             val req = chain.request()
             val url = req.url.toString()
-            val bodyJson = runCatching { JSONObject(requestBodyString(req)) }.getOrNull()
-            val playerVideoId = bodyJson?.optString("videoId", "").orEmpty()
 
             when {
                 url.contains("music.youtube.com/youtubei/v1/search") -> {
                     textResponse(req, 200, ytmInitialSearchResponseJson(searchTracks))
                 }
-                url.contains("googlevideo.com/bg-valid") -> textResponse(req, 200, "audio-bytes")
-                url.contains("youtubei/v1/player") && playerVideoId == "bgValid00001" -> textResponse(
-                    req,
-                    200,
-                    """
-                    {
-                      "playabilityStatus": {"status": "OK"},
-                      "videoDetails": {"title": "Background Valid Song", "author": "Test Artist", "lengthSeconds": "200"},
-                      "streamingData": {
-                        "adaptiveFormats": [
-                          {"itag": 140, "url": "https://rr2.googlevideo.com/bg-valid", "mimeType": "audio/mp4", "bitrate": 128000}
-                        ]
-                      }
-                    }
-                    """.trimIndent()
-                )
-                url.contains("youtubei/v1/player") && playerVideoId == "bgInvalid001" -> textResponse(
-                    req,
-                    200,
-                    """{"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Removed"}}"""
-                )
-                url.contains("youtubei/v1/player") && playerVideoId == "bgNetErr0001" -> {
-                    throw UnknownHostException("Simulated transient network error")
+                url.contains("youtubei/v1/player") -> {
+                    playerCalls.incrementAndGet()
+                    textResponse(req, 200, """{"playabilityStatus": {"status": "LOGIN_REQUIRED"}}""")
                 }
                 else -> textResponse(req, 200, "{}")
             }
@@ -653,22 +656,20 @@ class FailedTracksFilteringTest {
         val viewModel = buildViewModel(context, interceptor)
         viewModel.executeSearch("bg check")
 
-        waitUntil("invalid background track marked in local DB and filtered out") {
-            "bgInvalid001" in viewModel.libraryState.value.unplayableVideoIds &&
-                "bgInvalid001" in viewModel.uiState.value.failedVideoIds &&
-                viewModel.uiState.value.searchResults.none { it.videoId == "bgInvalid001" }
+        waitUntil("search results loaded") {
+            !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.size == 3
         }
+        delay(300L)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
 
-        assertTrue("bgInvalid001" in viewModel.libraryState.value.unplayableVideoIds)
-        assertFalse("bgValid00001" in viewModel.libraryState.value.unplayableVideoIds)
-        assertFalse("bgNetErr0001" in viewModel.libraryState.value.unplayableVideoIds)
-        assertTrue(viewModel.uiState.value.searchResults.any { it.videoId == "bgValid00001" })
-        assertTrue(viewModel.uiState.value.searchResults.any { it.videoId == "bgNetErr0001" })
-        assertFalse(viewModel.uiState.value.searchResults.any { it.videoId == "bgInvalid001" })
+        assertEquals("Search browsing must not trigger background stream probe storms", 0, playerCalls.get())
+        assertTrue(viewModel.libraryState.value.unplayableVideoIds.isEmpty())
+        assertTrue(viewModel.uiState.value.failedVideoIds.isEmpty())
+        assertEquals(3, viewModel.uiState.value.searchResults.size)
     }
 
     @Test
-    fun playerController_http416SeekRangeErrorNeverAutoHidesTrackWhileInitial403Does() {
+    fun playerController_http416AndHttp403And503NeverAutoHideTrackWhileHttp404Does() {
         val context = setupAndroidTestContext(isOnline = true)
         val mockHttpClient = OkHttpClient.Builder().build()
         val api = MusicApiClient(httpClient = mockHttpClient, apiBaseUrl = "")
@@ -708,7 +709,22 @@ class FailedTracksFilteringTest {
                 http403Cause,
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
             )
-            assertTrue(controller.shouldHideTrackForPlaybackError(forbiddenError, isOnline = true))
+            assertFalse(controller.shouldHideTrackForPlaybackError(forbiddenError, isOnline = true))
+
+            val http404Cause = HttpDataSource.InvalidResponseCodeException(
+                404,
+                "Not Found",
+                null,
+                emptyMap(),
+                dataSpec,
+                ByteArray(0)
+            )
+            val notFoundError = PlaybackException(
+                "HTTP 404",
+                http404Cause,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+            assertTrue(controller.shouldHideTrackForPlaybackError(notFoundError, isOnline = true))
 
             val http503Cause = HttpDataSource.InvalidResponseCodeException(
                 503,

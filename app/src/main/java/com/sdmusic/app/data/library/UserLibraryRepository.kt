@@ -88,6 +88,7 @@ class UserLibraryRepository(
 
     companion object {
         const val MAX_HISTORY_ENTRIES = 100
+        private const val UNPLAYABLE_SCHEMA_VERSION = 2
 
         private const val FIRESTORE_DOC_OVERHEAD_BYTES = 32L
         private const val FIRESTORE_NAME_BASE_OVERHEAD_BYTES = 16L
@@ -272,11 +273,17 @@ class UserLibraryRepository(
                         }
                     }
                 }
-                val unplayableIds = buildSet {
-                    val arr = root.optJSONArray("unplayableVideoIds")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                val unplayableSchema = root.optInt("unplayableSchemaVersion", 1)
+                val unplayableIds = if (unplayableSchema < UNPLAYABLE_SCHEMA_VERSION) {
+                    // One-time recovery from legacy schema where 403/410/LOGIN_REQUIRED/background probes hid playable songs
+                    emptySet()
+                } else {
+                    buildSet {
+                        val arr = root.optJSONArray("unplayableVideoIds")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                            }
                         }
                     }
                 }
@@ -316,6 +323,7 @@ class UserLibraryRepository(
                     put("offlineTracks", encodeOfflineTracks(snapshot.offlineTracks))
                     put("deletedLyricsVideoIds", JSONArray(snapshot.deletedLyricsVideoIds.toList()))
                     put("unplayableVideoIds", JSONArray(snapshot.unplayableVideoIds.toList()))
+                    put("unplayableSchemaVersion", UNPLAYABLE_SCHEMA_VERSION)
                     put("lastSyncedAtMs", snapshot.lastSyncedAtMs ?: 0L)
                     put("cloudOwnerUid", cloudOwnerUid)
                     put("likedOwnerUid", cloudOwnerUid)

@@ -25,6 +25,8 @@ const ALLOWED_PROXY_HOST_SUFFIXES = [
   "pipedproxy.leptons.xyz",
   ".saavncdn.com",
   "saavncdn.com",
+  ".cdnsrv.jio.com",
+  "cdnsrv.jio.com",
   ".jiosaavn.com",
   "jiosaavn.com",
   ".audius.co",
@@ -89,7 +91,8 @@ export function buildUpstreamMediaHeaders(
     const parsed = new URL(rawUrl);
     const host = parsed.hostname.toLowerCase();
     if (host === "googlevideo.com" || host.endsWith(".googlevideo.com")) {
-      const client = parsed.searchParams.get("c")?.toUpperCase();
+      const pathClientMatch = /(?:^|\/)c\/([^/]+)/i.exec(parsed.pathname);
+      const client = (parsed.searchParams.get("c") ?? pathClientMatch?.[1])?.toUpperCase();
       switch (client) {
         case "IOS":
           headers["User-Agent"] =
@@ -118,6 +121,7 @@ export function buildUpstreamMediaHeaders(
           headers["Referer"] = "https://music.youtube.com/";
           break;
         case "WEB":
+        case "WEB_EMBEDDED_PLAYER":
           headers["Origin"] = "https://www.youtube.com";
           headers["Referer"] = "https://www.youtube.com/";
           break;
@@ -204,18 +208,51 @@ export async function getAudioStream(videoId: string) {
       }
 
       const sorted = [...audioStreams].sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+      const isBlockedStatus = (status: number) => status === 403 || status === 410 || status === 404;
       const topProbe = await probeStreamCandidate(sorted[0].url);
-      if (topProbe.status === 403 || topProbe.status === 410 || topProbe.status === 404) {
-        const reason = `${instanceHost}:STREAM_HTTP_${topProbe.status}`;
-        failureReasons.push(reason);
-        console.warn(JSON.stringify({
-          event: "stream_candidate_rejected",
-          videoId,
-          instanceHost,
-          streamHost: safeLogHost(sorted[0].url),
-          status: topProbe.status,
-        }));
-        continue;
+      let usableStreams = sorted;
+
+      if (isBlockedStatus(topProbe.status)) {
+        const remaining = sorted.slice(1);
+        const topMime = sorted[0].mimeType.split(";")[0]?.toLowerCase() ?? "";
+        const alternateCandidates = [
+          ...remaining.filter((s) => (s.mimeType.split(";")[0]?.toLowerCase() ?? "") !== topMime),
+          ...remaining.filter((s) => (s.mimeType.split(";")[0]?.toLowerCase() ?? "") === topMime),
+        ].slice(0, 3);
+
+        const extraProbes = await Promise.all(
+          alternateCandidates.map(async (candidate) => ({
+            candidate,
+            probe: await probeStreamCandidate(candidate.url),
+          })),
+        );
+        const blockedUrls = new Set<string>([sorted[0].url]);
+        const verifiedExtras: PipedAudioStream[] = [];
+        for (const { candidate, probe } of extraProbes) {
+          if (isBlockedStatus(probe.status)) {
+            blockedUrls.add(candidate.url);
+          } else if (probe.ok) {
+            verifiedExtras.push(candidate);
+          }
+        }
+        const nonBlocked = sorted.filter((s) => !blockedUrls.has(s.url));
+        if (nonBlocked.length === 0) {
+          const reason = `${instanceHost}:STREAM_HTTP_${topProbe.status}`;
+          failureReasons.push(reason);
+          console.warn(JSON.stringify({
+            event: "stream_candidate_rejected",
+            videoId,
+            instanceHost,
+            streamHost: safeLogHost(sorted[0].url),
+            status: topProbe.status,
+          }));
+          continue;
+        }
+        const verifiedSet = new Set(verifiedExtras.map((s) => s.url));
+        usableStreams = [
+          ...verifiedExtras,
+          ...nonBlocked.filter((s) => !verifiedSet.has(s.url)),
+        ];
       }
 
       return {
@@ -224,10 +261,10 @@ export async function getAudioStream(videoId: string) {
         artist: data.uploader ?? "",
         duration: data.duration ?? 0,
         thumbnail: data.thumbnailUrl ?? "",
-        streamUrl: sorted[0].url,
-        mimeType: sorted[0].mimeType,
-        bitrate: sorted[0].bitrate,
-        streams: sorted.map((s) => ({
+        streamUrl: usableStreams[0].url,
+        mimeType: usableStreams[0].mimeType,
+        bitrate: usableStreams[0].bitrate,
+        streams: usableStreams.map((s) => ({
           url: s.url,
           mimeType: s.mimeType,
           bitrate: s.bitrate,

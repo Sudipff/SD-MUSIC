@@ -739,12 +739,19 @@ class MusicPlayerController(
                             // Fall through to auto-advance or error below
                         }
                         if (sessionId == playbackSessionCounter.get()) {
+                            val failedTrackId = activeTrack.videoId
                             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
                             if (shouldHideTrackForPlaybackError(error, isOnline)) {
                                 onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
+                                if (_state.value.activeTrack?.videoId != failedTrackId) {
+                                    return@launch
+                                }
                             }
-                            if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = false) == SmartRecoveryAction.SKIP_TO_NEXT) {
-                                playNextTrack(fromAutoEnd = false)
+                            if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = false) == SmartRecoveryAction.SKIP_TO_NEXT &&
+                                canAutoSkipToNextTrack()
+                            ) {
+                                consecutiveAutoSkipCount += 1
+                                playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                             } else {
                                 _state.update {
                                     it.copy(
@@ -764,12 +771,19 @@ class MusicPlayerController(
                     return
                 }
                 if (recoveryAction == SmartRecoveryAction.SKIP_TO_NEXT) {
+                    val failedTrackId = activeTrack.videoId
                     val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
                     if (shouldHideTrackForPlaybackError(error, isOnline)) {
                         onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
+                        if (_state.value.activeTrack?.videoId != failedTrackId) {
+                            return
+                        }
                     }
-                    playNextTrack(fromAutoEnd = false)
-                    return
+                    if (canAutoSkipToNextTrack()) {
+                        consecutiveAutoSkipCount += 1
+                        playNextTrack(fromAutoEnd = false, isAutoSkip = true)
+                        return
+                    }
                 }
             }
 
@@ -800,32 +814,35 @@ class MusicPlayerController(
         if (ErrorMapper.isNetworkCause(err)) return false
         if (ErrorMapper.isTimeoutCause(err)) return false
         val httpCode = ErrorMapper.findHttpStatusCode(err)
-        if (httpCode == 408 || httpCode == 429 || httpCode == 502 || httpCode == 503 || httpCode == 504) {
-            return false
+        if (httpCode != null) {
+            return httpCode == 404
         }
-        return err is AppException.UnavailableContentException ||
-            err is AppException.ContentParseException ||
-            httpCode != null
+        return err is AppException.UnavailableContentException
     }
 
     internal fun shouldHideTrackForPlaybackError(error: PlaybackException, isOnline: Boolean): Boolean {
         if (!isOnline || _state.value.isPlayingOffline) return false
         // Never auto-hide a track that already played cleanly (e.g. failure triggered after user seeks)
         if (_state.value.isPlayableReady || hasCurrentTrackReachedPlayable) return false
-        if (ErrorMapper.isNetworkCause(error)) return false
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) return false
-        val httpCode = ErrorMapper.findHttpStatusCode(error)
-        if (httpCode == 408 || httpCode == 429 || httpCode == 416 || httpCode == 502 || httpCode == 503 || httpCode == 504) {
+        if (ErrorMapper.isNetworkCause(error) || ErrorMapper.isTimeoutCause(error)) return false
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        ) {
             return false
         }
-        if (httpCode != null) return true
-        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
-            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        // Only permanent HTTP 404 Not Found should permanently hide a track; 403/410/416/429/5xx are recoverable
+        val httpCode = ErrorMapper.findHttpStatusCode(error)
+        return httpCode == 404
+    }
+
+    private fun isAdaptiveManifestStream(opt: MusicAudioStreamOption): Boolean {
+        val lowerMime = opt.mimeType.lowercase()
+        val lowerUrl = opt.url.lowercase()
+        return lowerMime.contains("mpegurl") ||
+            lowerMime.contains("dash+xml") ||
+            lowerUrl.contains(".m3u8") ||
+            lowerUrl.contains(".mpd") ||
+            lowerUrl.contains(".ism")
     }
 
     private fun pickNextFallbackStreamIndex(
@@ -838,10 +855,11 @@ class MusicPlayerController(
         }
         if (untriedDifferentSource != null) return untriedDifferentSource
 
-        // Avoid burning 30-90s retrying 5 nearly identical bitrates from the same blocked/stalled batch
-        if (canAttemptExpiredUrlRefresh() && attemptedFallbackStreamIndices.size >= 2) {
-            return null
+        // Always try untried adaptive manifests (HLS/DASH) or distinct containers before smart retry
+        val untriedManifest = streams.indices.firstOrNull { idx ->
+            idx !in attemptedFallbackStreamIndices && isAdaptiveManifestStream(streams[idx])
         }
+        if (untriedManifest != null) return untriedManifest
 
         val currentMime = streams.getOrNull(currentIdx)?.mimeType?.substringBefore(';')?.lowercase()
         val untriedDifferentContainer = if (!currentMime.isNullOrBlank()) {
@@ -853,6 +871,11 @@ class MusicPlayerController(
             null
         }
         if (untriedDifferentContainer != null) return untriedDifferentContainer
+
+        // Avoid burning 30-90s retrying 5 nearly identical bitrates from the same blocked/stalled batch
+        if (canAttemptExpiredUrlRefresh() && attemptedFallbackStreamIndices.size >= 2) {
+            return null
+        }
 
         return streams.indices.firstOrNull { it !in attemptedFallbackStreamIndices }
     }
@@ -953,8 +976,8 @@ class MusicPlayerController(
                 if (canAutoSkipToNextTrack() && (onlineNow || hasLocallySavedNextTrack())) {
                     pausedForNetworkDrop = false
                     consecutiveAutoSkipCount += 1
-                    playNextTrack(fromAutoEnd = false)
-                } else if (onlineNow && _state.value.endlessQueue && _state.value.queue.isNotEmpty()) {
+                    playNextTrack(fromAutoEnd = false, isAutoSkip = true)
+                } else if (onlineNow && _state.value.endlessQueue && _state.value.queue.isNotEmpty() && canAutoSkipToNextTrack()) {
                     pausedForNetworkDrop = false
                     consecutiveAutoSkipCount = 0
                     playNextTrack(fromAutoEnd = true)
@@ -1904,7 +1927,8 @@ class MusicPlayerController(
         initialPositionMs: Long = 0L,
         transitionDirection: Int = 0,
         autoPlay: Boolean = true,
-        suppressHostSync: Boolean = false
+        suppressHostSync: Boolean = false,
+        isAutoSkip: Boolean = false
     ) {
         if (!suppressHostSync && isListenTogetherGuestLocked()) {
             onGuestBlockedAction?.invoke("play a different song") {
@@ -1916,13 +1940,17 @@ class MusicPlayerController(
                     initialPositionMs = initialPositionMs,
                     transitionDirection = transitionDirection,
                     autoPlay = autoPlay,
-                    suppressHostSync = false
+                    suppressHostSync = false,
+                    isAutoSkip = isAutoSkip
                 )
             }
             return
         }
         val effectiveSyncAction = pendingTrackSyncAction ?: ListenTogetherSyncAction.TRACK
         pendingTrackSyncAction = null
+        if (!isAutoSkip) {
+            consecutiveAutoSkipCount = 0
+        }
         if (!MusicApiClient.isValidVideoId(track.videoId)) {
             val err = PlaybackError(
                 code = PlaybackErrorCode.INVALID_TRACK,
@@ -2261,9 +2289,12 @@ class MusicPlayerController(
                     )
                     if (onlineNow && !isOfflineSource) {
                         onTrackFailed?.invoke(track, err, streamRes.bestAudioUrl.ifBlank { null })
+                        if (_state.value.activeTrack?.videoId != track.videoId) {
+                            return@launch
+                        }
                         if (canAutoSkipToNextTrack()) {
                             consecutiveAutoSkipCount += 1
-                            playNextTrack(fromAutoEnd = false)
+                            playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                             return@launch
                         }
                     }
@@ -2331,6 +2362,9 @@ class MusicPlayerController(
                 )
                 if (!isOfflineSource && shouldHideTrackForException(err, onlineNow)) {
                     onTrackFailed?.invoke(track, playbackErr, null)
+                    if (_state.value.activeTrack?.videoId != track.videoId || sessionId != playbackSessionCounter.get()) {
+                        return@launch
+                    }
                 }
                 if (!isOfflineSource &&
                     !userPausedPlayback &&
@@ -2408,7 +2442,7 @@ class MusicPlayerController(
                         if (canAutoSkipToNextTrack() && (finalOnline || hasLocallySavedNextTrack())) {
                             pausedForNetworkDrop = false
                             consecutiveAutoSkipCount += 1
-                            playNextTrack(fromAutoEnd = false)
+                            playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                             return@launch
                         }
                         isPreparingResolvedStream = false
@@ -2433,7 +2467,7 @@ class MusicPlayerController(
                 } else {
                     if (!isOfflineSource && onlineNow && canAutoSkipToNextTrack()) {
                         consecutiveAutoSkipCount += 1
-                        playNextTrack(fromAutoEnd = false)
+                        playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                         return@launch
                     }
                     isPreparingResolvedStream = false
@@ -3315,7 +3349,7 @@ class MusicPlayerController(
 
             if (isOnline && !st.isPlayingOffline && canAutoSkipToNextTrack()) {
                 consecutiveAutoSkipCount += 1
-                playNextTrack(fromAutoEnd = false)
+                playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                 return@launch
             }
 
@@ -3504,9 +3538,12 @@ class MusicPlayerController(
                         return@launch
                     }
                 }
-                if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline) == SmartRecoveryAction.SKIP_TO_NEXT) {
+                if (shouldSmartRetryOrAdvance(isOnline = isOnline, isOfflineTrack = st.isPlayingOffline) == SmartRecoveryAction.SKIP_TO_NEXT &&
+                    canAutoSkipToNextTrack()
+                ) {
                     clearSeekRecoveryPending()
-                    playNextTrack(fromAutoEnd = false)
+                    consecutiveAutoSkipCount += 1
+                    playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                     return@launch
                 }
             }
@@ -4637,8 +4674,8 @@ class MusicPlayerController(
         playNextTrack(fromAutoEnd = true)
     }
 
-    fun playNextTrack(fromAutoEnd: Boolean = false) {
-        if (!fromAutoEnd && isListenTogetherGuestLocked()) {
+    fun playNextTrack(fromAutoEnd: Boolean = false, isAutoSkip: Boolean = false) {
+        if (!fromAutoEnd && !isAutoSkip && isListenTogetherGuestLocked()) {
             onGuestBlockedAction?.invoke("change the song") { playNextTrack(fromAutoEnd = false) }
             return
         }
@@ -4755,7 +4792,7 @@ class MusicPlayerController(
                             }
                             if (playIdx in updatedQueue.indices && updatedQueue.size > previousSize) {
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1)
+                                loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
                             } else {
                                 val fallbackQueue = _state.value.queue.ifEmpty { updatedQueue }
                                 val fallbackIdx = resolveEndlessQueueFallbackIndex(
@@ -4765,7 +4802,7 @@ class MusicPlayerController(
                                 )
                                 if (fallbackIdx != null) {
                                     pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                    loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1)
+                                    loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
                                 }
                             }
                         } else {
@@ -4777,7 +4814,7 @@ class MusicPlayerController(
                             )
                             if (fallbackIdx != null) {
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1)
+                                loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
                             }
                         }
                     } finally {
@@ -4794,7 +4831,7 @@ class MusicPlayerController(
             else -> return
         }
         pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-        loadAndPlayTrack(q[nextIdx], q, nextIdx, transitionDirection = 1)
+        loadAndPlayTrack(q[nextIdx], q, nextIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
     }
 
     fun playPreviousTrack() {
@@ -4910,17 +4947,49 @@ class MusicPlayerController(
 
         if (activeFailed) {
             val oldIdx = st.currentTrackIndex.coerceAtLeast(0)
-            val nextCandidate = if (advanceIfActiveFailed) {
-                (oldQueue.drop((oldIdx + 1).coerceAtMost(oldQueue.size)) +
-                    oldQueue.take(oldIdx.coerceAtMost(oldQueue.size)))
-                    .firstOrNull { it.videoId !in failedIds }
-            } else {
-                null
-            }
+            val nextCandidate = (oldQueue.drop((oldIdx + 1).coerceAtMost(oldQueue.size)) +
+                oldQueue.take(oldIdx.coerceAtMost(oldQueue.size)))
+                .firstOrNull { it.videoId !in failedIds }
             if (nextCandidate != null) {
                 val nextIdx = filteredQueue.indexOfFirst { it.videoId == nextCandidate.videoId }
                     .coerceAtLeast(0)
-                loadAndPlayTrack(nextCandidate, filteredQueue, nextIdx, transitionDirection = 1)
+                if (advanceIfActiveFailed && canAutoSkipToNextTrack()) {
+                    consecutiveAutoSkipCount += 1
+                    loadAndPlayTrack(
+                        nextCandidate,
+                        filteredQueue,
+                        nextIdx,
+                        transitionDirection = 1,
+                        isAutoSkip = true
+                    )
+                } else {
+                    trackLoadJob?.cancel()
+                    isPreparingResolvedStream = false
+                    expectingAutoPlay = false
+                    userPausedPlayback = true
+                    pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
+                    _state.update { cur ->
+                        cur.copy(
+                            queue = filteredQueue,
+                            currentTrackIndex = nextIdx,
+                            activeTrack = nextCandidate,
+                            streamLoading = false,
+                            isPlaying = false,
+                            isBuffering = false,
+                            streamData = null,
+                            playbackError = if (advanceIfActiveFailed) {
+                                PlaybackError(
+                                    code = PlaybackErrorCode.UNAVAILABLE,
+                                    message = "Skipped multiple unavailable tracks. Tap Play or Retry to continue.",
+                                    recoverable = true
+                                )
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                    SdMusicPlaybackService.refreshNotification()
+                }
             } else {
                 stopAndDismissPlayer(clearPersistedSession = true)
             }

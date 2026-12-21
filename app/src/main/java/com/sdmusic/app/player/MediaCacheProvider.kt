@@ -95,6 +95,58 @@ object MediaCacheProvider {
         runCatching { streamConnectionPool.evictAll() }
     }
 
+    internal fun resolveGooglevideoHeaders(url: okhttp3.HttpUrl): Map<String, String> {
+        val host = url.host.lowercase()
+        if (!host.endsWith("googlevideo.com")) {
+            return mapOf("Accept" to "*/*", "User-Agent" to DEFAULT_USER_AGENT)
+        }
+        val headers = linkedMapOf("Accept" to "*/*", "User-Agent" to DEFAULT_USER_AGENT)
+        val clientName = url.queryParameter("c")?.uppercase()
+            ?: Regex("(?:^|/)c/([^/]+)(?:/|$)", RegexOption.IGNORE_CASE)
+                .find(url.encodedPath)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.uppercase()
+        when (clientName) {
+            "IOS" -> {
+                headers["User-Agent"] =
+                    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            }
+            "ANDROID" -> {
+                headers["User-Agent"] =
+                    "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+            }
+            "ANDROID_VR" -> {
+                headers["User-Agent"] =
+                    "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            }
+            "ANDROID_MUSIC" -> {
+                headers["User-Agent"] =
+                    "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
+            }
+            "MWEB" -> {
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+                headers["User-Agent"] =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            }
+            "WEB_REMIX" -> {
+                headers["Origin"] = "https://music.youtube.com"
+                headers["Referer"] = "https://music.youtube.com/"
+            }
+            "WEB", "WEB_EMBEDDED_PLAYER" -> {
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+            }
+            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
+                headers["Origin"] = "https://www.youtube.com"
+                headers["Referer"] = "https://www.youtube.com/"
+                headers["User-Agent"] = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+            }
+        }
+        return headers
+    }
+
     fun buildStreamOkHttpClient(baseClient: OkHttpClient? = null): OkHttpClient {
         return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
             .connectionPool(streamConnectionPool)
@@ -108,43 +160,10 @@ object MediaCacheProvider {
                 val req = chain.request()
                 val host = req.url.host.lowercase()
                 val reqBuilder = req.newBuilder()
-                    .header("Accept", "*/*")
-                val ua = if (host.endsWith("googlevideo.com")) {
-                    when (req.url.queryParameter("c")?.uppercase()) {
-                        "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-                        "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
-                        "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                        "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
-                        "MWEB" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                        }
-                        "WEB_REMIX" -> {
-                            reqBuilder.header("Origin", "https://music.youtube.com")
-                            reqBuilder.header("Referer", "https://music.youtube.com/")
-                            DEFAULT_USER_AGENT
-                        }
-                        "WEB", "WEB_EMBEDDED_PLAYER" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            DEFAULT_USER_AGENT
-                        }
-                        "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
-                            reqBuilder.header("Origin", "https://www.youtube.com")
-                            reqBuilder.header("Referer", "https://www.youtube.com/")
-                            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
-                        }
-                        else -> DEFAULT_USER_AGENT
-                    }
-                } else {
-                    DEFAULT_USER_AGENT
+                for ((k, v) in resolveGooglevideoHeaders(req.url)) {
+                    reqBuilder.header(k, v)
                 }
-                val response = chain.proceed(
-                    reqBuilder
-                        .header("User-Agent", ua)
-                        .build()
-                )
+                val response = chain.proceed(reqBuilder.build())
                 if (response.code == 403 || response.code == 410) {
                     Log.w("SdMusicStream", "ExoPlayer HTTP ${response.code} host=$host")
                 }

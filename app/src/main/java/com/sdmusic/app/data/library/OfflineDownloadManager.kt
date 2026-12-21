@@ -427,7 +427,9 @@ class OfflineDownloadManager(
         if (opt.mimeType.startsWith("video/", ignoreCase = true)) return 0
         val host = opt.url.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         return when {
-            opt.source == StreamSourceType.SAAVN || host.contains("saavncdn.com") -> 4
+            opt.source == StreamSourceType.SAAVN ||
+                host.contains("saavncdn.com") ||
+                host.contains("cdnsrv.jio.com") -> 4
             host.endsWith("workers.dev") || host.contains("audius") -> 3
             opt.mimeType.contains("mp4", ignoreCase = true) || opt.mimeType.contains("aac", ignoreCase = true) -> 2
             else -> 1
@@ -458,39 +460,21 @@ class OfflineDownloadManager(
             builder.header("Range", rangeHeader)
         }
 
-        val ua = if (host.endsWith("googlevideo.com")) {
-            when (parsed?.queryParameter("c")?.uppercase()) {
-                "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-                "ANDROID" -> "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
-                "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                "ANDROID_MUSIC" -> "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 11) gzip"
-                "MWEB" -> {
-                    builder.header("Origin", "https://www.youtube.com")
-                    builder.header("Referer", "https://www.youtube.com/")
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        if (parsed != null && host.endsWith("googlevideo.com")) {
+            val headers = com.sdmusic.app.player.MediaCacheProvider.resolveGooglevideoHeaders(parsed)
+            headers.forEach { (k, v) ->
+                if (!k.equals("Accept", ignoreCase = true)) {
+                    builder.header(k, v)
                 }
-                "WEB_REMIX" -> {
-                    builder.header("Origin", "https://music.youtube.com")
-                    builder.header("Referer", "https://music.youtube.com/")
-                    defaultUserAgent
-                }
-                "WEB" -> {
-                    builder.header("Origin", "https://www.youtube.com")
-                    builder.header("Referer", "https://www.youtube.com/")
-                    defaultUserAgent
-                }
-                "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
-                    builder.header("Origin", "https://www.youtube.com")
-                    builder.header("Referer", "https://www.youtube.com/")
-                    "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
-                }
-                else -> defaultUserAgent
+            }
+            if (!headers.containsKey("User-Agent")) {
+                builder.header("User-Agent", defaultUserAgent)
             }
         } else {
-            defaultUserAgent
+            builder.header("User-Agent", defaultUserAgent)
         }
 
-        return builder.header("User-Agent", ua).build()
+        return builder.build()
     }
 
     private suspend inline fun <T> executeCancellable(

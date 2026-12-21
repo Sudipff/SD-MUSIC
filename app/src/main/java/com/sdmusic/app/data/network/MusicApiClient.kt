@@ -132,6 +132,8 @@ class MusicApiClient(
             "pipedproxy.leptons.xyz",
             ".saavncdn.com",
             "saavncdn.com",
+            ".cdnsrv.jio.com",
+            "cdnsrv.jio.com",
             ".jiosaavn.com",
             "jiosaavn.com",
             ".audius.co",
@@ -620,6 +622,7 @@ class MusicApiClient(
     private enum class StreamProbeResult {
         REACHABLE,
         BLOCKED,
+        NOT_FOUND,
         FAILED
     }
 
@@ -635,7 +638,11 @@ class MusicApiClient(
         val host = parsed.host?.lowercase().orEmpty()
         if (!host.endsWith("googlevideo.com")) return headers
         val query = parsed.rawQuery.orEmpty()
-        val cParam = Regex("(?:^|&)c=([^&]+)").find(query)?.groupValues?.getOrNull(1)?.uppercase()
+        val path = parsed.rawPath.orEmpty()
+        val cParam = (
+            Regex("(?:^|&)c=([^&]+)", RegexOption.IGNORE_CASE).find(query)?.groupValues?.getOrNull(1)
+                ?: Regex("(?:^|/)c/([^/]+)(?:/|$)", RegexOption.IGNORE_CASE).find(path)?.groupValues?.getOrNull(1)
+            )?.uppercase()
         when (cParam) {
             "IOS" -> {
                 headers["User-Agent"] =
@@ -724,7 +731,14 @@ class MusicApiClient(
         return try {
             probeHttpClient.newCall(reqBuilder.build()).awaitResponse { response ->
                 when {
-                    response.code == 403 || response.code == 410 || response.code == 404 -> {
+                    response.code == 404 -> {
+                        Log.w(
+                            STREAM_LOG_TAG,
+                            "Stream probe rejected HTTP 404 host=${safeLogHost(rawUrl)}"
+                        )
+                        StreamProbeResult.NOT_FOUND
+                    }
+                    response.code == 403 || response.code == 410 -> {
                         Log.w(
                             STREAM_LOG_TAG,
                             "Stream probe rejected HTTP ${response.code} host=${safeLogHost(rawUrl)}"
@@ -2402,6 +2416,7 @@ class MusicApiClient(
         val author: String? = null,
         val durationSeconds: Int? = null,
         val streams: List<MusicAudioStreamOption> = emptyList(),
+        val verifiedUrls: Set<String> = emptySet(),
         val lastError: Throwable? = null
     )
 
@@ -2702,9 +2717,17 @@ class MusicApiClient(
                 if (status != "OK" && status != "CONTENT_CHECK_REQUIRED") {
                     val reason = playability?.optString("reason").orEmpty()
                     return DirectYtResult(
-                        lastError = if (status == "UNPLAYABLE" || status == "ERROR" || status == "LOGIN_REQUIRED") {
-                            AppException.UnavailableContentException(reason.ifBlank { "Track is unavailable ($status)." })
-                        } else null
+                        lastError = when (status) {
+                            "UNPLAYABLE", "ERROR" ->
+                                AppException.UnavailableContentException(reason.ifBlank { "Track is unavailable ($status)." })
+                            "LOGIN_REQUIRED" ->
+                                AppException.HttpStatusException(
+                                    statusCode = 403,
+                                    endpoint = "youtubei/v1/player",
+                                    message = reason.ifBlank { "Client verification required (LOGIN_REQUIRED)." }
+                                )
+                            else -> null
+                        }
                     )
                 }
                 val streams = extractStreamsFromPlayerJson(data)
@@ -2759,7 +2782,12 @@ class MusicApiClient(
                             .map { it.first }
                         if (verified.isNotEmpty()) {
                             val combined = (verified + tail).distinctBy { it.url }
-                            resultChannel.trySend(res.copy(streams = combined))
+                            resultChannel.trySend(
+                                res.copy(
+                                    streams = combined,
+                                    verifiedUrls = verified.mapTo(HashSet()) { it.url }
+                                )
+                            )
                             return@launch
                         }
                         val headMimes = head.mapTo(HashSet()) { it.mimeType.substringBefore(';').lowercase() }
@@ -2793,23 +2821,41 @@ class MusicApiClient(
                             .filter { it.second == StreamProbeResult.REACHABLE }
                             .map { it.first }
                         val extraBlockedUrls = extraProbed
-                            .filter { it.second == StreamProbeResult.BLOCKED }
+                            .filter { it.second == StreamProbeResult.BLOCKED || it.second == StreamProbeResult.NOT_FOUND }
                             .mapTo(HashSet()) { it.first.url }
                         val remainingTail = tail.filterNot { it.url in extraBlockedUrls }
                         if (extraVerified.isNotEmpty()) {
                             val nonBlockedHead = probed
-                                .filter { it.second != StreamProbeResult.BLOCKED }
+                                .filter { it.second != StreamProbeResult.BLOCKED && it.second != StreamProbeResult.NOT_FOUND }
                                 .map { it.first }
                             val combined = (extraVerified + nonBlockedHead + remainingTail).distinctBy { it.url }
-                            resultChannel.trySend(res.copy(streams = combined))
+                            resultChannel.trySend(
+                                res.copy(
+                                    streams = combined,
+                                    verifiedUrls = extraVerified.mapTo(HashSet()) { it.url }
+                                )
+                            )
                             return@launch
                         }
                         val nonBlocked = (probed + extraProbed)
-                            .filter { it.second != StreamProbeResult.BLOCKED }
+                            .filter { it.second != StreamProbeResult.BLOCKED && it.second != StreamProbeResult.NOT_FOUND }
                             .map { it.first }
                         if (nonBlocked.isNotEmpty()) {
                             val combinedFallback = (nonBlocked + remainingTail).distinctBy { it.url }
                             transientFallbackRef.compareAndSet(null, res.copy(streams = combinedFallback))
+                        } else {
+                            val allProbeResults = (probed + extraProbed).map { it.second }
+                            if (allProbeResults.isNotEmpty()) {
+                                val probeStatus = if (allProbeResults.any { it == StreamProbeResult.BLOCKED }) 403 else 404
+                                lastErrorRef.compareAndSet(
+                                    null,
+                                    AppException.HttpStatusException(
+                                        statusCode = probeStatus,
+                                        endpoint = "googlevideo.com",
+                                        message = "Stream candidates returned HTTP $probeStatus."
+                                    )
+                                )
+                            }
                         }
                     }
                     resultChannel.trySend(null)
@@ -3124,10 +3170,10 @@ class MusicApiClient(
                             else -> "Saver (64k)"
                         }
                         buildList {
-                            if (isSafeMediaUrl(directAacUrl)) {
+                            if (isSafeMediaUrl(rawAuthUrl)) {
                                 add(
                                     MusicAudioStreamOption(
-                                        url = directAacUrl,
+                                        url = rawAuthUrl,
                                         mimeType = "audio/mp4",
                                         bitrate = kbps * 1000,
                                         audioQuality = qualityLabel,
@@ -3136,10 +3182,10 @@ class MusicApiClient(
                                     )
                                 )
                             }
-                            if (rawAuthUrl != directAacUrl && isSafeMediaUrl(rawAuthUrl)) {
+                            if (directAacUrl != rawAuthUrl && isSafeMediaUrl(directAacUrl)) {
                                 add(
                                     MusicAudioStreamOption(
-                                        url = rawAuthUrl,
+                                        url = directAacUrl,
                                         mimeType = "audio/mp4",
                                         bitrate = kbps * 1000,
                                         audioQuality = qualityLabel,
@@ -3396,11 +3442,11 @@ class MusicApiClient(
                 val directStatus = probeStreamStatus(opt.url, allowWorkerHost = true)
                 when {
                     directStatus == StreamProbeResult.REACHABLE -> opt to true
-                    directStatus == StreamProbeResult.BLOCKED &&
+                    (directStatus == StreamProbeResult.BLOCKED || directStatus == StreamProbeResult.NOT_FOUND) &&
                         !opt.url.startsWith("$apiBaseUrl/api/proxy") -> {
                         val proxiedUrl = "$apiBaseUrl/api/proxy?url=${encodeUrl(opt.url)}"
                         val proxyStatus = probeStreamStatus(proxiedUrl, allowWorkerHost = true)
-                        if (proxyStatus != StreamProbeResult.BLOCKED) {
+                        if (proxyStatus != StreamProbeResult.BLOCKED && proxyStatus != StreamProbeResult.NOT_FOUND) {
                             // Keep proxy fallback non-verified so direct Innertube isn't cancelled prematurely
                             opt.copy(url = proxiedUrl) to false
                         } else {
@@ -3547,10 +3593,12 @@ class MusicApiClient(
                 )
                 val filteredYt = filterExcluded(ytDirect.streams)
                 if (filteredYt.isNotEmpty()) {
+                    val verifiedSet = ytDirect.verifiedUrls
                     val sortedYt = filteredYt
                         .distinctBy { it.url }
                         .sortedWith(
                             compareBy<MusicAudioStreamOption> { it.mimeType.startsWith("video/", ignoreCase = true) }
+                                .thenByDescending { it.url in verifiedSet }
                                 .thenByDescending { it.bitrate >= 96_000 }
                                 .thenByDescending { it.mimeType.startsWith("audio/mp4", ignoreCase = true) }
                                 .thenByDescending { it.bitrate }
@@ -3704,7 +3752,8 @@ class MusicApiClient(
 
         val allStreams = mutableListOf<MusicAudioStreamOption>()
         if (title != "Unknown Track") {
-            val saavnDeferred = if (hintTitle.isBlank() || title != hintTitle || durationSeconds != null) {
+            val ranStrictArtistSaavn = runSaavnRacer && sanitizedHintArtist.isNotBlank()
+            val saavnDeferred = if (!runSaavnRacer || ranStrictArtistSaavn || title != hintTitle || durationSeconds != null) {
                 async { resolveSaavnFullStreams(title, artist, durationSeconds) }
             } else null
             val altDef = async {
@@ -3794,7 +3843,9 @@ class MusicApiClient(
                     val isManifest = url.lowercase().let { it.contains(".m3u8") || it.contains(".mpd") || it.contains(".ism") }
                     when (probeStreamStatus(url, allowWorkerHost = isWorkerSafe, sendRange = !isManifest)) {
                         StreamProbeResult.REACHABLE -> return TrackUrlVerificationResult.VALID
-                        StreamProbeResult.BLOCKED -> Unit
+                        StreamProbeResult.NOT_FOUND -> Unit
+                        // 403 / 410 / timeout / 5xx can be caused by IP, client UA, or temporary URL expiry
+                        StreamProbeResult.BLOCKED,
                         StreamProbeResult.FAILED -> sawTransientFailure = true
                     }
                 }
@@ -3834,8 +3885,7 @@ class MusicApiClient(
             val httpCode = ErrorMapper.findHttpStatusCode(e)
             when {
                 ErrorMapper.isNetworkCause(e) || ErrorMapper.isTimeoutCause(e) -> TrackUrlVerificationResult.NETWORK_ERROR
-                httpCode == 429 || (httpCode != null && httpCode in 500..599) -> TrackUrlVerificationResult.NETWORK_ERROR
-                httpCode == 403 || httpCode == 404 || httpCode == 410 -> TrackUrlVerificationResult.INVALID
+                httpCode == 404 -> TrackUrlVerificationResult.INVALID
                 else -> TrackUrlVerificationResult.NETWORK_ERROR
             }
         }
