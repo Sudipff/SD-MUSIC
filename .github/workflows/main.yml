@@ -91,6 +91,7 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v1
         with:
+             tag_name: ${{ github.ref_name }}
           files:  SD MUSIC.APK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
