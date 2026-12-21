@@ -220,6 +220,7 @@ class ListenTogetherPauseSyncUiTest {
             )
         )
         var playPauseClicks = 0
+        var browseClicks = 0
         val localTrack = QueueTrack(
             videoId = "localVid1",
             title = "Local Track",
@@ -263,38 +264,111 @@ class ListenTogetherPauseSyncUiTest {
                     onPauseGuestSync = { uiState = uiState.copy(isGuestSyncPaused = true) },
                     onResumeGuestSync = { uiState = uiState.copy(isGuestSyncPaused = false) },
                     onOpenNowPlaying = {},
+                    onBrowseMusic = { browseClicks++ },
+                    onCopyCodeNotice = {}
+                )
+            }
+        }
+
+        // Before host plays anything, guest still sees Pause Sync and no transport buttons
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Pause Sync", substring = true)
+        composeRule.onNodeWithTag("listen_together_host_prev_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_next_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").assertDoesNotExist()
+
+        // Tap Pause Sync -> guest still must NEVER see Previous / Play-Pause / Next on the card,
+        // while Choose another song to play is available
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_next_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(0, playPauseClicks)
+        assertEquals(1, browseClicks)
+
+        // Tap Resume Sync -> button switches back and choose-song button hides again
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Resume Sync", substring = true)
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_next_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
+            .performScrollTo()
+            .assertTextContains("Pause Sync", substring = true)
+    }
+
+    @Test
+    fun guestPauseSync_withHostTrack_neverShowsPreviousPlayPauseNextButtons() {
+        val room = sampleRoom()
+        composeRule.setContent {
+            SdMusicTheme {
+                ListenTogetherScreen(
+                    uiState = ListenTogetherUiState(
+                        displayName = "Listener",
+                        roomCode = "AB3K9M2P",
+                        role = ListenTogetherRole.GUEST,
+                        roomDoc = room,
+                        isGuestSyncPaused = true
+                    ),
+                    authState = AuthUiState(
+                        user = AuthUser(
+                            id = "guest_1",
+                            email = "listener@example.com",
+                            fullName = "Listener",
+                            avatarUrl = ""
+                        )
+                    ),
+                    playerState = MusicPlayerUiState(
+                        activeTrack = room.toTrackOrNull(),
+                        isPlaying = true
+                    ),
+                    progressState = PlaybackProgressState(currentTimeSec = 30.0, durationSec = 180.0),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onConnect = {},
+                    onDisplayNameChange = {},
+                    onJoinCodeChange = {},
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLeaveRoom = {},
+                    onOpenQrScanner = {},
+                    onDismissQrScanner = {},
+                    onQrCodeScanned = {},
+                    onTogglePlayPause = {},
+                    onNextTrack = {},
+                    onPreviousTrack = {},
+                    onSeekToSeconds = {},
+                    onResyncGuest = {},
+                    onPauseGuestSync = {},
+                    onResumeGuestSync = {},
+                    onOpenNowPlaying = {},
                     onBrowseMusic = {},
                     onCopyCodeNotice = {}
                 )
             }
         }
 
-        // Before host plays anything, guest still sees Pause Sync and no local playback button
-        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextContains("Pause Sync", substring = true)
+        composeRule.onNodeWithText("SYNC PAUSED").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("listen_together_host_prev_button").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
-
-        // Tap Pause Sync -> guest can now control local playback directly
-        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("listen_together_host_play_pause_button")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .performClick()
-        assertEquals(1, playPauseClicks)
-
-        // Tap Resume Sync -> button switches back and playback controls lock again
+        composeRule.onNodeWithTag("listen_together_host_next_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_host_choose_song_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
             .performScrollTo()
+            .assertIsDisplayed()
             .assertTextContains("Resume Sync", substring = true)
-            .performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("listen_together_host_play_pause_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("listen_together_pause_resume_sync_button")
-            .performScrollTo()
-            .assertTextContains("Pause Sync", substring = true)
     }
 
     @Test

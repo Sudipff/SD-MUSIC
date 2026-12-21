@@ -971,6 +971,7 @@ private fun ActiveRoomContent(
     }
     val canControlPlayback = (uiState.isHost && hasActiveSyncedListener) || isGuestSyncPaused
     val showPlaybackControlsSection = uiState.isHost || isGuestSyncPaused
+    val showHostTransportButtons = uiState.isHost
     val playbackControlsEnabled = canControlPlayback
 
     val roomCodeCard: @Composable () -> Unit = {
@@ -1362,66 +1363,68 @@ private fun ActiveRoomContent(
                                 .alpha(if (isHostWaitingForListeners) 0.42f else 1f),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    onClick = onPreviousTrack,
-                                    enabled = playbackControlsEnabled,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("listen_together_host_prev_button")
+                            if (showHostTransportButtons) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SkipPrevious,
-                                        contentDescription = "Previous track",
-                                        tint = LT_TEXT_PRIMARY,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
+                                    IconButton(
+                                        onClick = onPreviousTrack,
+                                        enabled = playbackControlsEnabled,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("listen_together_host_prev_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SkipPrevious,
+                                            contentDescription = "Previous track",
+                                            tint = LT_TEXT_PRIMARY,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
 
-                                Surface(
-                                    onClick = onTogglePlayPause,
-                                    enabled = playbackControlsEnabled,
-                                    shape = CircleShape,
-                                    color = LT_SKY_ACCENT,
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .testTag("listen_together_host_play_pause_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (playerState.streamLoading || playerState.isBuffering) {
-                                            CircularProgressIndicator(
-                                                color = LT_SKY_DARK_TEXT,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                                tint = LT_SKY_DARK_TEXT,
-                                                modifier = Modifier.size(30.dp)
-                                            )
+                                    Surface(
+                                        onClick = onTogglePlayPause,
+                                        enabled = playbackControlsEnabled,
+                                        shape = CircleShape,
+                                        color = LT_SKY_ACCENT,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .testTag("listen_together_host_play_pause_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (playerState.streamLoading || playerState.isBuffering) {
+                                                CircularProgressIndicator(
+                                                    color = LT_SKY_DARK_TEXT,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                                    tint = LT_SKY_DARK_TEXT,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                IconButton(
-                                    onClick = onNextTrack,
-                                    enabled = playbackControlsEnabled,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("listen_together_host_next_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SkipNext,
-                                        contentDescription = "Next track",
-                                        tint = LT_TEXT_PRIMARY,
-                                        modifier = Modifier.size(28.dp)
-                                    )
+                                    IconButton(
+                                        onClick = onNextTrack,
+                                        enabled = playbackControlsEnabled,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("listen_together_host_next_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SkipNext,
+                                            contentDescription = "Next track",
+                                            tint = LT_TEXT_PRIMARY,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
                                 }
                             }
 

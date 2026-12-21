@@ -16,9 +16,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -678,11 +682,23 @@ fun LiquidGlassTopHeaderBar(
     fallbackBackgroundColor: Color = MaterialTheme.colorScheme.background,
     blurRadius: Dp = 15.dp,
     accentTint: Color = MaterialTheme.colorScheme.primary,
+    compactLandscapeTopPadding: Boolean = false,
     onHeightChanged: ((Int) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerTopInsetModifier = if (compactLandscapeTopPadding) {
+        val compactTop = if (statusBarTop > 0.dp) {
+            (statusBarTop * 0.35f).coerceIn(6.dp, 12.dp)
+        } else {
+            2.dp
+        }
+        Modifier.padding(top = compactTop)
+    } else {
+        Modifier.statusBarsPadding()
+    }
     val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
     val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
@@ -795,7 +811,7 @@ fun LiquidGlassTopHeaderBar(
                     )
                 }
             }
-            .statusBarsPadding()
+            .then(headerTopInsetModifier)
     ) {
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
             content()

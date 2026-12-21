@@ -182,7 +182,6 @@ fun HomeDiscoverScreen(
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 62.dp)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -192,6 +191,20 @@ fun HomeDiscoverScreen(
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val isCompactLandscapeHeader = responsive.isLandscape
+        val compactLandscapeTopClearance = if (statusTopPad > 0.dp) {
+            (statusTopPad * 0.35f).coerceIn(6.dp, 12.dp)
+        } else {
+            2.dp
+        }
+        val effectiveHeaderTopPad = maxOf(
+            measuredHeaderTopPad,
+            if (isCompactLandscapeHeader) {
+                compactLandscapeTopClearance + 50.dp
+            } else {
+                statusTopPad + 62.dp
+            }
+        )
         val hPad = responsive.horizontalMargin
         val cardPad = if (responsive.isNarrow) 10.dp else 12.dp
         val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 14.dp else 18.dp
@@ -247,7 +260,7 @@ fun HomeDiscoverScreen(
                         .fillMaxSize()
                         .testTag("home_discover_lazy_column"),
                     contentPadding = PaddingValues(
-                        top = effectiveHeaderTopPad + 6.dp,
+                        top = effectiveHeaderTopPad + if (isCompactLandscapeHeader) 2.dp else 6.dp,
                         bottom = feedBottomPad
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
@@ -850,6 +863,7 @@ fun HomeDiscoverScreen(
             backdropBlurState = headerBackdropBlurState,
             fallbackBackgroundColor = screenBackgroundColor,
             blurRadius = 15.dp,
+            compactLandscapeTopPadding = isCompactLandscapeHeader,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -860,6 +874,7 @@ fun HomeDiscoverScreen(
                 selectedMood = uiState.selectedMood,
                 moodRailExpanded = moodRailExpanded,
                 isDark = isDark,
+                isCompactLandscape = isCompactLandscapeHeader,
                 onToggleMoodRail = {
                     moodRailExpanded = !moodRailExpanded
                     if (!moodRailExpanded && uiState.selectedMood != "all") {
@@ -881,7 +896,12 @@ fun HomeDiscoverScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
-                    .padding(horizontal = hPad, vertical = 9.dp)
+                    .padding(
+                        start = hPad,
+                        end = hPad,
+                        top = if (isCompactLandscapeHeader) 2.dp else 9.dp,
+                        bottom = if (isCompactLandscapeHeader) 2.dp else 9.dp
+                    )
             )
         }
     }
@@ -893,6 +913,7 @@ private fun HomeFloatingLiquidHeader(
     selectedMood: String,
     moodRailExpanded: Boolean,
     isDark: Boolean,
+    isCompactLandscape: Boolean = false,
     onToggleMoodRail: () -> Unit,
     onSelectAll: () -> Unit,
     onSelectMood: (String) -> Unit,
@@ -934,16 +955,20 @@ private fun HomeFloatingLiquidHeader(
         label = "home_all_pill_scale"
     )
 
+    val pillHeight = if (isCompactLandscape) 34.dp else 38.dp
+    val avatarSize = if (isCompactLandscape) 38.dp else 44.dp
+    val moodChipHeight = if (isCompactLandscape) 28.dp else 32.dp
+
     Row(
         modifier = modifier.testTag("home_liquid_top_header"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 10.dp)
     ) {
         // Left circular User Avatar
         Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .size(44.dp)
+                .size(avatarSize)
                 .clip(CircleShape)
                 .border(1.dp, Color.White.copy(alpha = if (isDark) 0.25f else 0.6f), CircleShape)
                 .background(if (isDark) Color(0xFF1E2430) else Color(0xFFE2E8F0))
@@ -964,7 +989,7 @@ private fun HomeFloatingLiquidHeader(
                     imageVector = Icons.Rounded.Person,
                     contentDescription = "Account",
                     tint = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(if (isCompactLandscape) 20.dp else 24.dp)
                 )
             }
         }
@@ -972,7 +997,7 @@ private fun HomeFloatingLiquidHeader(
         // Smoothly animated "All" pill
         GlossyGlassSurface(
             modifier = Modifier
-                .height(38.dp)
+                .height(pillHeight)
                 .graphicsLayer {
                     scaleX = allPillScale
                     scaleY = allPillScale
@@ -1028,7 +1053,7 @@ private fun HomeFloatingLiquidHeader(
                 ) {
                     GlossyGlassSurface(
                         modifier = Modifier
-                            .height(38.dp)
+                            .height(pillHeight)
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
                         shadowElevation = 4.dp,
@@ -1102,7 +1127,7 @@ private fun HomeFloatingLiquidHeader(
                 GlossyGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
+                        .height(pillHeight)
                         .testTag("home_expanded_mood_rail"),
                     shape = CircleShape,
                     shadowElevation = 5.dp,
@@ -1121,7 +1146,7 @@ private fun HomeFloatingLiquidHeader(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .height(32.dp)
+                                    .height(moodChipHeight)
                                     .clip(CircleShape)
                                     .background(HOME_SKY_PILL)
                                     .clickable(onClick = onToggleMoodRail)
@@ -1170,7 +1195,7 @@ private fun HomeFloatingLiquidHeader(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .height(32.dp)
+                                    .height(moodChipHeight)
                                     .graphicsLayer {
                                         scaleX = chipScale
                                         scaleY = chipScale

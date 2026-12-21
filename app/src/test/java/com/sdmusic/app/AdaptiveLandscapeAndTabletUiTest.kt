@@ -297,4 +297,107 @@ class AdaptiveLandscapeAndTabletUiTest {
             joinBounds.left > createBounds.right
         )
     }
+
+    @Test
+    fun homeDiscoverScreen_landscape_headerIsCompactAndPositionedHigherThanPortrait() {
+        var useLandscapeSize by mutableStateOf(false)
+        val sampleMixes = (1..2).map { idx ->
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "hdr_mix_$idx",
+                title = "Header Mix $idx",
+                subtitle = "Artist $idx",
+                artists = listOf(MusicArtistRef("Artist $idx"))
+            )
+        }
+        val uiState = MusicBrowserUiState(songMixes = sampleMixes)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                CompositionLocalProvider(LocalUseNavigationRail provides useLandscapeSize) {
+                    Box(
+                        modifier = if (useLandscapeSize) {
+                            Modifier.size(width = 915.dp, height = 411.dp)
+                        } else {
+                            Modifier.size(width = 411.dp, height = 915.dp)
+                        }
+                    ) {
+                        HomeDiscoverScreen(
+                            uiState = uiState,
+                            libraryState = UserLibraryState(),
+                            authUser = null,
+                            activeVideoId = null,
+                            isPlaying = false,
+                            activeTrackMetadata = null,
+                            activeTrackMetadataLoading = false,
+                            prefs = MusicUserPreferences(),
+                            onSelectMood = {},
+                            onRefreshPrepend = {},
+                            onRetryDiscovery = {},
+                            onLoadMore = {},
+                            onLoadMoreSpotlight = {},
+                            onItemClick = { _, _ -> },
+                            onPlayAllMixes = {},
+                            onAddToQueue = {},
+                            onOpenTrackMenu = {},
+                            onOpenArtist = { _, _ -> },
+                            onOpenAlbum = { _, _ -> },
+                            onOpenAccount = {},
+                            onOpenListenTogether = {},
+                            onOpenSettings = {},
+                            onRetrySpotlightMetadata = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        val portraitOverlay = composeRule.onNodeWithTag("home_header_gradient_overlay").getUnclippedBoundsInRoot()
+        val portraitAvatar = composeRule.onNodeWithTag("home_avatar_button").getUnclippedBoundsInRoot()
+        val portraitAll = composeRule.onNodeWithTag("home_pill_all").getUnclippedBoundsInRoot()
+        val portraitMood = composeRule.onNodeWithTag("home_pill_mood").getUnclippedBoundsInRoot()
+        val portraitAdd = composeRule.onNodeWithTag("home_header_add_button").getUnclippedBoundsInRoot()
+        val portraitSettings = composeRule.onNodeWithTag("home_header_settings_button").getUnclippedBoundsInRoot()
+
+        useLandscapeSize = true
+        composeRule.waitForIdle()
+
+        val landscapeOverlay = composeRule.onNodeWithTag("home_header_gradient_overlay").getUnclippedBoundsInRoot()
+        val landscapeAvatar = composeRule.onNodeWithTag("home_avatar_button").getUnclippedBoundsInRoot()
+        val landscapeAll = composeRule.onNodeWithTag("home_pill_all").getUnclippedBoundsInRoot()
+        val landscapeMood = composeRule.onNodeWithTag("home_pill_mood").getUnclippedBoundsInRoot()
+        val landscapeAdd = composeRule.onNodeWithTag("home_header_add_button").getUnclippedBoundsInRoot()
+        val landscapeSettings = composeRule.onNodeWithTag("home_header_settings_button").getUnclippedBoundsInRoot()
+
+        composeRule.onNodeWithTag("home_avatar_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_pill_all").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_pill_mood").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_add_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_settings_button").assertIsDisplayed()
+
+        assertTrue(
+            "Landscape header container should be shorter than portrait header container",
+            (landscapeOverlay.bottom - landscapeOverlay.top) < (portraitOverlay.bottom - portraitOverlay.top)
+        )
+        assertTrue(
+            "Landscape avatar should sit higher than portrait avatar",
+            landscapeAvatar.top < portraitAvatar.top
+        )
+        assertTrue(
+            "Landscape All pill should sit higher than portrait All pill",
+            landscapeAll.top < portraitAll.top
+        )
+        assertTrue(
+            "Landscape Mood pill should sit higher than portrait Mood pill",
+            landscapeMood.top < portraitMood.top
+        )
+        assertTrue(
+            "Landscape + button should sit higher than portrait + button",
+            landscapeAdd.top < portraitAdd.top
+        )
+        assertTrue(
+            "Landscape Settings button should sit higher than portrait Settings button",
+            landscapeSettings.top < portraitSettings.top
+        )
+    }
 }
