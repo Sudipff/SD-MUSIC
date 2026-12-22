@@ -99,4 +99,64 @@ class HomeFeedDurationFilterTest {
         assertFalse(MusicApiClient.isAllowedOnHomeFeed(oneHourTitle))
         assertTrue(MusicApiClient.isAllowedOnHomeFeed(playlistItem))
     }
+
+    @Test
+    fun isAllowedOnHomeFeed_blocksKidsContentWithoutFalsePositives() {
+        val nurseryRhyme = MusicSearchItem(
+            type = MusicItemType.VIDEO,
+            videoId = "rhyme000001",
+            title = "Wheels on the Bus | Nursery Rhymes",
+            subtitle = "CoComelon",
+            durationSeconds = 190
+        )
+        val chuchuChannel = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = "chuchu00001",
+            title = "Morning Dance",
+            subtitle = "ChuChu TV Nursery Rhymes & Kids Songs",
+            durationSeconds = 180
+        )
+        val bengaliKids = MusicSearchItem(
+            type = MusicItemType.VIDEO,
+            videoId = "bnkids00001",
+            title = "আয় আয় চাঁদ মামা ছোটদের ছড়া",
+            subtitle = "Bangla Rhymes",
+            durationSeconds = 160
+        )
+        val hindiKids = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = "hikids00001",
+            title = "Lakdi Ki Kathi",
+            subtitle = "Bal Geet",
+            durationSeconds = 200
+        )
+        val kidsPlaylist = MusicSearchItem(
+            type = MusicItemType.PLAYLIST,
+            playlistId = "PLKIDS0001",
+            title = "Best Kids Songs Collection",
+            subtitle = "30 songs"
+        )
+        val normalBabySong = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = "babydoll001",
+            title = "Baby Doll",
+            subtitle = "Kanika Kapoor",
+            durationSeconds = 213
+        )
+        val strayKidsSong = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = "strayk00001",
+            title = "God's Menu",
+            subtitle = "Stray Kids",
+            durationSeconds = 168
+        )
+
+        assertFalse(MusicApiClient.isAllowedOnHomeFeed(nurseryRhyme))
+        assertFalse(MusicApiClient.isAllowedOnHomeFeed(chuchuChannel))
+        assertFalse(MusicApiClient.isAllowedOnHomeFeed(bengaliKids))
+        assertFalse(MusicApiClient.isAllowedOnHomeFeed(hindiKids))
+        assertFalse(MusicApiClient.isAllowedOnHomeFeed(kidsPlaylist))
+        assertTrue(MusicApiClient.isAllowedOnHomeFeed(normalBabySong))
+        assertTrue(MusicApiClient.isAllowedOnHomeFeed(strayKidsSong))
+    }
 }

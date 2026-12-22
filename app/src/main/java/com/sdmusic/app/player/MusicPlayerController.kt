@@ -2369,7 +2369,11 @@ class MusicPlayerController(
                     }
                     SdMusicPlaybackService.refreshNotification()
                 } else {
-                    val chosenIdx = 0
+                    val chosenIdx = if (!isOfflineSource) {
+                        pickFastStartStreamIndex(streams, preferLowerBitrate = isConstrainedBandwidthNow())
+                    } else {
+                        0
+                    }
                     attemptedFallbackStreamIndices.add(chosenIdx)
                     _progressState.update {
                         it.copy(durationSec = max(it.durationSec, (streamRes.durationSeconds ?: 0).toDouble()))
@@ -5305,6 +5309,20 @@ class MusicPlayerController(
             if (recoveryAttempts >= maxAttempts) return false
             if (playbackState != Player.STATE_READY) return false
             return !playWhenReady || playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        }
+
+        internal fun pickFastStartStreamIndex(
+            streams: List<MusicAudioStreamOption>,
+            preferLowerBitrate: Boolean
+        ): Int {
+            if (!preferLowerBitrate || streams.size <= 1) return 0
+            val candidate = streams.withIndex()
+                .filter { (_, opt) ->
+                    !opt.mimeType.startsWith("video/", ignoreCase = true) &&
+                        opt.bitrate in 96_000..160_000
+                }
+                .maxByOrNull { it.value.bitrate }
+            return candidate?.index ?: 0
         }
 
         internal fun shouldDeferBufferingTimeout(

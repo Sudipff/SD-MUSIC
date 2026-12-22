@@ -432,7 +432,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                                     is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
-                                    is MusicScreen.Gaana -> GaanaScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.Gaana -> HomeScreenRoute(viewModel = viewModel)
                                 }
                             }
                         }
@@ -902,7 +902,6 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSetAutoSaveSongsMode = viewModel::setAutoSaveSongsMode,
         onSelectAudioQuality = viewModel::setPreferredAudioQuality,
         onSelectLyricsProvider = viewModel::setMainLyricsProvider,
-        onOpenGaana = viewModel::openGaana,
         onCheckForUpdates = onCheckForUpdates,
         onRefreshFeed = onRefreshFeed,
         onRefreshCacheStats = { viewModel.refreshStorageCacheStats(context) },
@@ -913,27 +912,6 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onClearAllCaches = { viewModel.clearAllCaches(context) },
         audioSessionId = audioSessionId,
         onEqualizerUnavailable = viewModel::showErrorNotice
-    )
-}
-
-@Composable
-private fun GaanaScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel) {
-    val gaanaState by viewModel.gaanaState.collectAsStateWithLifecycle()
-    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
-
-    GaanaScreen(
-        uiState = gaanaState,
-        themeMode = prefs.themeMode,
-        hasMiniPlayer = showMiniPlayer,
-        onBack = onBack,
-        onRefresh = { viewModel.refreshGaanaHealthAndTracks(gaanaState.selectedLanguage) },
-        onSearchQueryChange = viewModel::updateGaanaSearchQuery,
-        onSubmitSearch = viewModel::submitGaanaSearch,
-        onSelectLanguage = viewModel::selectGaanaLanguage,
-        onPlayTrack = viewModel::playGaanaTrack,
-        onPlayFallback = viewModel::playGaanaTrackViaFallback,
-        onLoadMore = viewModel::loadMoreGaanaTracks
     )
 }
 

@@ -316,6 +316,8 @@ class MusicViewModel(
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var homeRefreshCycle = 0
+    private var homeCatalogPage = 1
+    private var homeCatalogQueryIdx = 0
     private var discoveryJob: Job? = null
     private var homePrecheckJob: Job? = null
     private var searchJob: Job? = null
@@ -324,6 +326,8 @@ class MusicViewModel(
     private var searchOverflowBuffer: List<MusicSearchItem> = emptyList()
     private var searchFallbackStep: Int = 0
     private var searchUsedContinuation: Boolean = false
+    private var searchCatalogPage: Int = 1
+    private var searchCatalogExhausted: Boolean = false
     private var suggestionJob: Job? = null
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
@@ -707,6 +711,8 @@ class MusicViewModel(
                 spotlightMetadataJob?.cancel()
                 seenRecVideoIds.clear()
                 seenSpotlightVideoIds.clear()
+                homeCatalogPage = 1
+                homeCatalogQueryIdx = 0
                 lastLoadedTasteSignature = ""
                 failedVideoIdSet.clear()
                 _uiState.update { it.copy(failedVideoIds = emptySet()) }
@@ -2285,6 +2291,8 @@ class MusicViewModel(
                 seenSpotlightVideoIds.clear()
                 spotlightHasUserLoadedMore = false
                 pullRefreshPage = 1
+                homeCatalogPage = 1
+                homeCatalogQueryIdx = 0
 
                 repository.loadDiscoveryFeedProgressive(
                     source = prefs.searchSource,
@@ -2340,10 +2348,10 @@ class MusicViewModel(
                                     homeSections = cleanSections,
                                     recBatches = emptyList(),
                                     recNextPage = data.nextPage,
-                                    recHasMore = data.hasMore,
+                                    recHasMore = true,
                                     spotlightTracks = initialSpotlight,
                                     spotlightNextPage = data.nextPage ?: 1,
-                                    spotlightHasMore = data.hasMore,
+                                    spotlightHasMore = true,
                                     spotlightLoadingMore = false,
                                     spotlightLoadMoreError = null,
                                     recLoadingInitial = false,
@@ -2398,10 +2406,10 @@ class MusicViewModel(
                                 st.copy(
                                     songMixes = cleanMixes,
                                     recNextPage = chunk.nextPage,
-                                    recHasMore = chunk.hasMore,
+                                    recHasMore = true,
                                     spotlightTracks = nextSpotlight,
                                     spotlightNextPage = chunk.nextPage ?: 1,
-                                    spotlightHasMore = chunk.hasMore,
+                                    spotlightHasMore = true,
                                     recLoadingInitial = false,
                                     loadingNextSectionLabel = chunk.nextLoadingLabel,
                                     recError = null,
@@ -2581,9 +2589,73 @@ class MusicViewModel(
         }
     }
 
+    private fun homeCatalogQuery(mood: String, languages: List<String>, queryIndex: Int): String {
+        val normalizedLangs = languages
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it != "all" }
+            .ifEmpty { listOf("hindi", "bengali", "english") }
+        val lang = normalizedLangs[queryIndex.mod(normalizedLangs.size)]
+        val cleanMood = mood.trim().lowercase()
+        val moodWord = when {
+            cleanMood.isEmpty() || cleanMood == "all" -> ""
+            cleanMood == "feel-good" -> "happy "
+            cleanMood == "work-out" -> "workout "
+            else -> "$cleanMood "
+        }
+        return if (moodWord.isNotEmpty()) {
+            val templates = listOf(
+                "$moodWord$lang songs",
+                "$moodWord$lang hits",
+                "best $moodWord$lang songs",
+                "latest $moodWord$lang songs"
+            )
+            templates[(queryIndex / normalizedLangs.size).mod(templates.size)]
+        } else {
+            gaanaFallbackBrowseQuery(lang, queryIndex / normalizedLangs.size)
+        }
+    }
+
+    private suspend fun fetchNextHomeCatalogTracks(
+        mood: String,
+        languages: List<String>,
+        hiddenIds: Set<String>,
+        seenVideoIds: MutableSet<String>,
+        existingTitleArtistKeys: Set<String>,
+        limit: Int = 20
+    ): List<MusicSearchItem> {
+        var attempts = 0
+        while (attempts < 2) {
+            attempts++
+            val query = homeCatalogQuery(mood, languages, homeCatalogQueryIdx)
+            val page = homeCatalogPage
+            val raw = withTimeoutOrNull(4_500L) {
+                runCatching { repository.searchPlayableFallbackTracks(query, limit = limit, page = page) }.getOrNull()
+            }.orEmpty()
+            if (raw.isEmpty() || page >= 5) {
+                homeCatalogPage = 1
+                homeCatalogQueryIdx++
+            } else {
+                homeCatalogPage = page + 1
+            }
+            if (raw.isNotEmpty()) {
+                val filtered = raw.mapNotNull { match ->
+                    val item = match.toCatalogSearchItem()
+                    val vid = item.videoId ?: return@mapNotNull null
+                    if (vid in hiddenIds) return@mapNotNull null
+                    if (!MusicApiClient.isAllowedOnHomeFeed(item)) return@mapNotNull null
+                    if (catalogTitleArtistKey(item) in existingTitleArtistKeys) return@mapNotNull null
+                    if (!seenVideoIds.add(vid)) return@mapNotNull null
+                    item
+                }
+                if (filtered.isNotEmpty()) return filtered
+            }
+        }
+        return emptyList()
+    }
+
     fun loadMoreRecommendations() {
         val st = _uiState.value
-        if (st.recLoadingMore || !st.recHasMore || st.recNextPage == null) return
+        if (st.recLoadingMore || !st.recHasMore) return
         val prefs = preferences.value
 
         _uiState.update { it.copy(recLoadingMore = true, recLoadMoreError = null) }
@@ -2594,18 +2666,41 @@ class MusicViewModel(
                 var appended = false
                 var latestNextPage: Int? = st.recNextPage
                 var latestHasMore = st.recHasMore
+                val hiddenIds = effectiveHiddenIds()
+                val existingTitleArtists = buildSet {
+                    st.songMixes.forEach { add(catalogTitleArtistKey(it)) }
+                    st.recBatches.forEach { batch -> batch.items.forEach { add(catalogTitleArtistKey(it)) } }
+                }
 
-                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-                while (currentPage != null && attempts < 2 && !appended) {
-                    attempts++
-                    val data = repository.getDiscoveryFeed(
-                        source = prefs.searchSource,
-                        page = currentPage,
+                val catalogDeferred = async {
+                    fetchNextHomeCatalogTracks(
                         mood = st.selectedMood,
                         languages = prefs.selectedLanguages,
-                        tasteProfile = tasteProfile
+                        hiddenIds = hiddenIds,
+                        seenVideoIds = seenRecVideoIds,
+                        existingTitleArtistKeys = existingTitleArtists,
+                        limit = 20
                     )
-                    val hiddenIds = effectiveHiddenIds()
+                }
+
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                var ytError: Exception? = null
+                while (currentPage != null && attempts < 2 && !appended) {
+                    attempts++
+                    val data = try {
+                        repository.getDiscoveryFeed(
+                            source = prefs.searchSource,
+                            page = currentPage,
+                            mood = st.selectedMood,
+                            languages = prefs.selectedLanguages,
+                            tasteProfile = tasteProfile
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ytError = e
+                        break
+                    }
                     val fresh = data.recommendations.filter { item ->
                         val vid = item.videoId
                         vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
@@ -2630,10 +2725,36 @@ class MusicViewModel(
                         break
                     }
                 }
+
+                val catalogFresh = catalogDeferred.await()
+                if (catalogFresh.isNotEmpty()) {
+                    val catalogPageMarker = 10_000 + homeCatalogQueryIdx * 100 + homeCatalogPage
+                    _uiState.update { s ->
+                        val existingIds = s.recBatches.flatMapTo(HashSet()) { b -> b.items.mapNotNull { it.videoId } }
+                        val dedupedCatalog = catalogFresh.filter { it.videoId != null && it.videoId !in existingIds }
+                        if (dedupedCatalog.isEmpty()) {
+                            s
+                        } else {
+                            s.copy(
+                                recBatches = s.recBatches + RecommendationBatch(
+                                    page = catalogPageMarker,
+                                    label = "More picks for you",
+                                    items = dedupedCatalog
+                                )
+                            )
+                        }
+                    }
+                    appended = true
+                }
+
+                if (!appended && ytError != null) {
+                    throw ytError
+                }
+
                 _uiState.update {
                     it.copy(
                         recNextPage = latestNextPage,
-                        recHasMore = latestHasMore,
+                        recHasMore = latestHasMore || catalogFresh.isNotEmpty() || homeCatalogQueryIdx < 12,
                         recLoadingMore = false,
                         recLoadMoreError = null
                     )
@@ -2684,19 +2805,28 @@ class MusicViewModel(
                 var latestHasMore = st.spotlightHasMore
                 val collected = mutableListOf<MusicSearchItem>()
                 val excludedIds = libraryState.value.dislikedIds + effectiveHiddenIds()
+                val existingTitleArtists = st.spotlightTracks.mapTo(HashSet()) { catalogTitleArtistKey(it) }
                 val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                var ytError: Exception? = null
 
                 while (currentPage != null && attempts < 3 && collected.size < 8) {
                     attempts++
-                    val data = repository.getDiscoveryFeed(
-                        source = prefs.searchSource,
-                        page = currentPage,
-                        seedVideoId = st.discoverSpotlight?.track?.videoId,
-                        seedQuery = st.discoverSpotlight?.track?.title,
-                        mood = st.selectedMood,
-                        languages = prefs.selectedLanguages,
-                        tasteProfile = tasteProfile
-                    )
+                    val data = try {
+                        repository.getDiscoveryFeed(
+                            source = prefs.searchSource,
+                            page = currentPage,
+                            seedVideoId = st.discoverSpotlight?.track?.videoId,
+                            seedQuery = st.discoverSpotlight?.track?.title,
+                            mood = st.selectedMood,
+                            languages = prefs.selectedLanguages,
+                            tasteProfile = tasteProfile
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ytError = e
+                        break
+                    }
                     val pool = (
                         data.recommendations +
                             data.songMixes +
@@ -2722,13 +2852,33 @@ class MusicViewModel(
                     }
                 }
 
+                var catalogAdded = false
+                if (collected.size < 8) {
+                    val catalogMore = fetchNextHomeCatalogTracks(
+                        mood = st.selectedMood,
+                        languages = prefs.selectedLanguages,
+                        hiddenIds = excludedIds,
+                        seenVideoIds = seenSpotlightVideoIds,
+                        existingTitleArtistKeys = existingTitleArtists,
+                        limit = 16
+                    )
+                    if (catalogMore.isNotEmpty()) {
+                        collected.addAll(catalogMore.take(10 - collected.size.coerceAtMost(10)))
+                        catalogAdded = true
+                    }
+                }
+
+                if (collected.isEmpty() && ytError != null) {
+                    throw ytError
+                }
+
                 _uiState.update { s ->
                     val existingIds = s.spotlightTracks.mapNotNull { it.videoId }.toHashSet()
                     val dedupedNew = collected.filter { it.videoId != null && it.videoId !in existingIds }
                     s.copy(
                         spotlightTracks = s.spotlightTracks + dedupedNew,
                         spotlightNextPage = latestNextPage,
-                        spotlightHasMore = latestHasMore && latestNextPage != null,
+                        spotlightHasMore = (latestHasMore && latestNextPage != null) || catalogAdded || homeCatalogQueryIdx < 12,
                         spotlightLoadingMore = false,
                         spotlightLoadMoreError = null
                     )
@@ -2934,7 +3084,7 @@ class MusicViewModel(
                                                 songMixes = cleanMixes,
                                                 recBatches = emptyList(),
                                                 recNextPage = chunk.nextPage,
-                                                recHasMore = chunk.hasMore,
+                                                recHasMore = true,
                                                 recError = null,
                                                 recLoadMoreError = null,
                                                 spotlightLoadMoreError = null,
@@ -3017,7 +3167,7 @@ class MusicViewModel(
                                             discoverSpotlight = safeSpotlight ?: cur.discoverSpotlight,
                                             spotlightTracks = nextSpotlight.ifEmpty { cur.spotlightTracks },
                                             spotlightNextPage = chunk.completedResponse.nextPage ?: 1,
-                                            spotlightHasMore = chunk.completedResponse.hasMore,
+                                            spotlightHasMore = true,
                                             spotlightLoadingMore = false,
                                             spotlightLoadMoreError = null
                                         )
@@ -3086,6 +3236,8 @@ class MusicViewModel(
         searchOverflowBuffer = emptyList()
         searchFallbackStep = 0
         searchUsedContinuation = false
+        searchCatalogPage = 1
+        searchCatalogExhausted = false
         _uiState.update {
             it.copy(
                 isHeaderSearchOpen = false,
@@ -3118,6 +3270,8 @@ class MusicViewModel(
                 searchOverflowBuffer = emptyList()
                 searchFallbackStep = 0
                 searchUsedContinuation = false
+                searchCatalogPage = 1
+                searchCatalogExhausted = false
                 _uiState.update {
                     it.copy(
                         submittedQuery = "",
@@ -3197,6 +3351,8 @@ class MusicViewModel(
         searchOverflowBuffer = emptyList()
         searchFallbackStep = 0
         searchUsedContinuation = false
+        searchCatalogPage = 1
+        searchCatalogExhausted = false
         _uiState.update {
             it.copy(
                 submittedQuery = cleanQ,
@@ -3215,36 +3371,68 @@ class MusicViewModel(
             try {
                 val isAllYtmFilter = source == MusicSearchSource.YTMUSIC &&
                     (filter.isEmpty() || filter.equals("all", ignoreCase = true))
-                var res: MusicSearchResponse
+                val supportsSongRelated = filter.isEmpty() ||
+                    filter.equals("all", ignoreCase = true) ||
+                    filter.equals("songs", ignoreCase = true) ||
+                    filter.equals("videos", ignoreCase = true)
+                var res: MusicSearchResponse? = null
                 var songsSupplement: MusicSearchResponse? = null
-                if (isAllYtmFilter) {
-                    coroutineScope {
-                        val allDeferred = async { repository.search(cleanQ, source, filter, bypassCache) }
-                        val songsDeferred = async {
+                var catalogMatches: List<MusicApiClient.GaanaSongMatch> = emptyList()
+                var primaryError: Exception? = null
+                coroutineScope {
+                    val catalogDeferred = if (supportsSongRelated) {
+                        async {
+                            withTimeoutOrNull(3_500L) {
+                                runCatching { repository.searchPlayableFallbackTracks(cleanQ, limit = 15, page = 1) }.getOrNull()
+                            }.orEmpty()
+                        }
+                    } else {
+                        null
+                    }
+                    val allDeferred = async {
+                        try {
+                            repository.search(cleanQ, source, filter, bypassCache)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            primaryError = e
+                            null
+                        }
+                    }
+                    val songsDeferred = if (isAllYtmFilter) {
+                        async {
                             runCatching { repository.search(cleanQ, source, "songs", bypassCache) }.getOrNull()
                         }
-                        res = allDeferred.await()
-                        songsSupplement = songsDeferred.await()
+                    } else {
+                        null
                     }
-                } else {
-                    res = repository.search(cleanQ, source, filter, bypassCache)
+                    res = allDeferred.await()
+                    songsSupplement = songsDeferred?.await()
+                    catalogMatches = catalogDeferred?.await().orEmpty()
+                }
+                if (supportsSongRelated) {
+                    searchCatalogPage = 2
+                    searchCatalogExhausted = catalogMatches.isEmpty()
+                }
+                if (res == null && songsSupplement == null && catalogMatches.isEmpty()) {
+                    throw (primaryError ?: IllegalStateException("Search failed. Please try again."))
                 }
 
                 val hiddenIds = effectiveHiddenIds()
                 val combinedResults = buildList {
-                    addAll(res.results)
+                    res?.results?.let(::addAll)
                     songsSupplement?.results?.let(::addAll)
                 }
                 val rankedDirect = withContext(Dispatchers.Default) {
                     val visible = combinedResults.filter { it.videoId == null || it.videoId !in hiddenIds }
                     rankSearchResults(visible, cleanQ, filter)
                 }
-
-                val supportsSongRelated = filter.isEmpty() ||
-                    filter.equals("all", ignoreCase = true) ||
-                    filter.equals("songs", ignoreCase = true) ||
-                    filter.equals("videos", ignoreCase = true)
-                val ranked = if (supportsSongRelated) {
+                val catalogItems = if (supportsSongRelated && catalogMatches.isNotEmpty()) {
+                    catalogMatches.map { it.toCatalogSearchItem() }
+                } else {
+                    emptyList()
+                }
+                val rankedWithRelated = if (supportsSongRelated) {
                     val cleanPlayableCount = rankedDirect.count { item ->
                         (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
                             !isSearchCompilationOrVariant(item.title)
@@ -3268,8 +3456,9 @@ class MusicViewModel(
                 } else {
                     rankedDirect
                 }
+                val ranked = mergeCatalogIntoSearchResults(rankedWithRelated, catalogItems, hiddenIds)
 
-                val effectiveContinuation = res.continuationToken?.takeIf { it.isNotBlank() }
+                val effectiveContinuation = res?.continuationToken?.takeIf { it.isNotBlank() }
                     ?: songsSupplement?.continuationToken?.takeIf { it.isNotBlank() }
                 if (songsSupplement != null && effectiveContinuation == null) {
                     searchUsedContinuation = true
@@ -3281,9 +3470,10 @@ class MusicViewModel(
                     emptyList()
                 }
                 val canLoadMore = searchOverflowBuffer.isNotEmpty() ||
-                    res.hasMore ||
+                    (res?.hasMore == true) ||
                     (songsSupplement?.hasMore == true) ||
-                    !effectiveContinuation.isNullOrBlank()
+                    !effectiveContinuation.isNullOrBlank() ||
+                    (supportsSongRelated && !searchCatalogExhausted)
                 _uiState.update {
                     it.copy(
                         searchResults = initialPage,
@@ -3332,6 +3522,7 @@ class MusicViewModel(
         searchMoreJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 val existingKeys = st.searchResults.mapTo(HashSet()) { searchItemKey(it) }
+                val existingTitleArtists = st.searchResults.mapTo(HashSet()) { catalogTitleArtistKey(it) }
                 val collected = mutableListOf<MusicSearchItem>()
 
                 val hiddenIds = effectiveHiddenIds()
@@ -3344,6 +3535,7 @@ class MusicViewModel(
                         val key = searchItemKey(item)
                         if (collected.size < SEARCH_PAGE_SIZE) {
                             if (existingKeys.add(key)) {
+                                existingTitleArtists.add(catalogTitleArtistKey(item))
                                 collected.add(item)
                             }
                         } else {
@@ -3362,16 +3554,16 @@ class MusicViewModel(
                     attempts++
                     val moreResp: MusicSearchResponse? = when {
                         !token.isNullOrBlank() -> {
-                            repository.searchMore(cleanQ, source, filter, token)
+                            runCatching { repository.searchMore(cleanQ, source, filter, token) }.getOrNull()
                         }
                         !searchUsedContinuation -> {
                             searchUsedContinuation = true
-                            repository.searchMore(cleanQ, source, filter, null)
+                            runCatching { repository.searchMore(cleanQ, source, filter, null) }.getOrNull()
                         }
                         supportsSongFallback && searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size -> {
                             val suffix = SEARCH_FALLBACK_SUFFIXES[searchFallbackStep++]
                             val fallbackFilter = if (filter.isEmpty()) "songs" else filter
-                            repository.search("$cleanQ $suffix", source, fallbackFilter, bypassCache = true)
+                            runCatching { repository.search("$cleanQ $suffix", source, fallbackFilter, bypassCache = true) }.getOrNull()
                         }
                         else -> null
                     }
@@ -3387,6 +3579,7 @@ class MusicViewModel(
                     for (item in freshRanked) {
                         val key = searchItemKey(item)
                         if (!existingKeys.add(key)) continue
+                        existingTitleArtists.add(catalogTitleArtistKey(item))
                         if (collected.size < SEARCH_PAGE_SIZE) {
                             collected.add(item)
                         } else {
@@ -3404,10 +3597,42 @@ class MusicViewModel(
                     }
                 }
 
+                // 3. Unlimited playable catalog pagination when YouTube results are exhausted or short
+                if (collected.size < SEARCH_PAGE_SIZE && supportsSongFallback && !searchCatalogExhausted) {
+                    val catalogPage = searchCatalogPage
+                    val catalogMore = withTimeoutOrNull(4_500L) {
+                        runCatching { repository.searchPlayableFallbackTracks(cleanQ, limit = 20, page = catalogPage) }.getOrNull()
+                    }.orEmpty()
+                    if (catalogMore.isEmpty()) {
+                        searchCatalogExhausted = true
+                    } else {
+                        searchCatalogPage = catalogPage + 1
+                        val overflow = mutableListOf<MusicSearchItem>()
+                        for (match in catalogMore) {
+                            val item = match.toCatalogSearchItem()
+                            val vid = item.videoId ?: continue
+                            if (vid in hiddenIds) continue
+                            val key = searchItemKey(item)
+                            val taKey = catalogTitleArtistKey(item)
+                            if (taKey in existingTitleArtists) continue
+                            if (!existingKeys.add(key)) continue
+                            existingTitleArtists.add(taKey)
+                            if (collected.size < SEARCH_PAGE_SIZE) {
+                                collected.add(item)
+                            } else {
+                                overflow.add(item)
+                            }
+                        }
+                        if (overflow.isNotEmpty()) {
+                            searchOverflowBuffer = searchOverflowBuffer + overflow
+                        }
+                    }
+                }
+
                 val hasMoreNext = searchOverflowBuffer.isNotEmpty() ||
                     !token.isNullOrBlank() ||
                     !searchUsedContinuation ||
-                    (supportsSongFallback && searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size)
+                    (supportsSongFallback && (searchFallbackStep < SEARCH_FALLBACK_SUFFIXES.size || !searchCatalogExhausted))
 
                 _uiState.update { current ->
                     val currentKeys = current.searchResults.mapTo(HashSet()) { searchItemKey(it) }
@@ -3415,7 +3640,7 @@ class MusicViewModel(
                     current.copy(
                         searchResults = current.searchResults + safeAppend,
                         searchLoadingMore = false,
-                        searchHasMore = hasMoreNext && (safeAppend.isNotEmpty() || !token.isNullOrBlank()),
+                        searchHasMore = hasMoreNext && (safeAppend.isNotEmpty() || !token.isNullOrBlank() || (supportsSongFallback && !searchCatalogExhausted)),
                         searchContinuationToken = token,
                         searchLoadMoreError = null
                     )
@@ -4067,6 +4292,55 @@ class MusicViewModel(
 
         internal fun searchItemKey(item: MusicSearchItem): String =
             "${item.type.name}_${item.videoId ?: item.browseId ?: item.playlistId ?: item.title.lowercase()}"
+
+        internal fun MusicApiClient.GaanaSongMatch.toCatalogSearchItem(): MusicSearchItem {
+            val cleanArtist = artists.trim()
+            val formattedDuration = durationSeconds?.takeIf { it > 0 }?.let { sec ->
+                val m = sec / 60
+                val s = sec % 60
+                "$m:${s.toString().padStart(2, '0')}"
+            }
+            return MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = trackId.trim(),
+                title = title.trim(),
+                subtitle = cleanArtist,
+                artists = if (cleanArtist.isNotEmpty()) listOf(MusicArtistRef(cleanArtist)) else emptyList(),
+                album = album.trim().takeIf { it.isNotEmpty() }?.let { MusicAlbumRef(it) },
+                duration = formattedDuration,
+                durationSeconds = durationSeconds?.takeIf { it > 0 },
+                thumbnail = artworkUrl.trim()
+            )
+        }
+
+        internal fun catalogTitleArtistKey(item: MusicSearchItem): String {
+            val normTitle = item.title.lowercase().replace(Regex("[^a-z0-9\\u0980-\\u09FF\\u0900-\\u097F]+"), " ").trim()
+            val normArtist = (item.artists.firstOrNull()?.name ?: item.subtitle)
+                .split(",", "&", "·", "•")
+                .firstOrNull()
+                .orEmpty()
+                .lowercase()
+                .replace(Regex("[^a-z0-9\\u0980-\\u09FF\\u0900-\\u097F]+"), " ")
+                .trim()
+            return "$normTitle|$normArtist"
+        }
+
+        internal fun mergeCatalogIntoSearchResults(
+            primary: List<MusicSearchItem>,
+            catalog: List<MusicSearchItem>,
+            hiddenIds: Set<String>
+        ): List<MusicSearchItem> {
+            if (catalog.isEmpty()) return primary
+            val seenKeys = primary.mapTo(HashSet()) { searchItemKey(it) }
+            val seenTitleArtists = primary.mapTo(HashSet()) { catalogTitleArtistKey(it) }
+            val additions = catalog.filter { item ->
+                val vid = item.videoId ?: return@filter false
+                vid !in hiddenIds &&
+                    seenTitleArtists.add(catalogTitleArtistKey(item)) &&
+                    seenKeys.add(searchItemKey(item))
+            }
+            return if (additions.isEmpty()) primary else primary + additions
+        }
 
         internal fun isSearchCompilationOrVariant(title: String): Boolean =
             SEARCH_COMPILATION_REGEX.containsMatchIn(title) || SEARCH_VARIANT_REGEX.containsMatchIn(title)

@@ -158,7 +158,6 @@ fun SettingsScreen(
     onSetAutoSaveSongsMode: (AutoSaveSongsMode) -> Unit = {},
     onSelectAudioQuality: (Int) -> Unit,
     onSelectLyricsProvider: (LyricsProviderPreference) -> Unit,
-    onOpenGaana: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onRefreshFeed: () -> Unit,
     onRefreshCacheStats: () -> Unit = {},
@@ -229,7 +228,6 @@ fun SettingsScreen(
 
     val showLanguagesRow = matches("music languages", "language", "bengali", "hindi", "english", "filter")
     val showSourceRow = matches("search source", "youtube", "ytmusic", "source")
-    val showGaanaRow = matches("gaana", "hls", "m3u8", "track_id", "seokey", "gaana-api", "vercel", "stream")
     val showQualityRow = matches("audio quality", "kbps", "bitrate", "sound", "high quality")
     val showEqualizerRow = matches("equalizer", "eq", "audio effects", "bass", "sound", "audio", "system equalizer")
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
@@ -240,7 +238,7 @@ fun SettingsScreen(
     val showSongsAutoSaveRow = matches("songs auto save", "auto save", "download", "cache", "2 gb", "offline", "30s", "fully cached")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
-    val showContentGroup = showLanguagesRow || showSourceRow || showGaanaRow || showQualityRow ||
+    val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
         showEqualizerRow || showLyricsProviderRow || showEndlessRow || showStrictPlaylistRow || showBackgroundPlayRow ||
         showBatteryRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
@@ -572,25 +570,6 @@ fun SettingsScreen(
                                     colors = colors,
                                     onClick = { showSearchSourceDialog = true },
                                     testTag = "settings_source_row"
-                                )
-                                added = true
-                            }
-                            if (showGaanaRow) {
-                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
-                                SettingsActionRow(
-                                    title = stringResource(R.string.gaana_title),
-                                    subtitle = stringResource(R.string.gaana_settings_subtitle),
-                                    colors = colors,
-                                    trailing = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MusicNote,
-                                            contentDescription = "Open Gaana",
-                                            tint = colors.skyAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    },
-                                    onClick = onOpenGaana,
-                                    testTag = "settings_gaana_row"
                                 )
                                 added = true
                             }

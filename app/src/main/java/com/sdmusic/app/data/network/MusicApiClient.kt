@@ -78,6 +78,7 @@ class MusicApiClient(
         private const val MAX_RECOMMENDATION_PAGES = 40
 
         private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{8,16}$")
+        private val SAAVN_TRACK_ID_REGEX = Regex("^sv_[a-zA-Z0-9_-]{4,24}$")
         private val BROWSE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{4,80}$")
         private val PLAYLIST_ID_REGEX = Regex("^[a-zA-Z0-9_-]{4,100}$")
         private val DURATION_REGEX = Regex("^\\d{1,3}(:\\d{2}){1,2}$")
@@ -100,12 +101,26 @@ class MusicApiClient(
             "\\b(reaction|trailer|teaser|full movie|episode|status video|#shorts|ringtone|vlog|interview clip)\\b",
             RegexOption.IGNORE_CASE
         )
+        private val KIDS_CONTENT_REGEX = Regex(
+            "(?:\\b(?:nursery\\s+rhymes?|kids?\\s+(?:songs?|rhymes?|tv|music|stories|poems?|dance)|rhymes?\\s+for\\s+(?:kids|children|babies|toddlers)|children'?s?\\s+songs?|for\\s+(?:kids|toddlers|babies|preschoolers?)|baby\\s+songs?|abc\\s+songs?|phonics\\s+songs?|alphabet\\s+songs?|lullaby\\s+for\\s+(?:babies|kids)|bedtime\\s+stories|cartoon\\s+(?:songs?|rhymes?)|cocomelon|chuchu\\s*tv|pinkfong|baby\\s*shark|super\\s*simple\\s*songs?|little\\s*baby\\s*bum|looloo\\s*kids|babybus|infobells|jingle\\s*toons|cvs\\s*3d\\s*rhymes?|shemaroo\\s*kids|bal\\s*geet|bacchon\\s*ke\\s*(?:gaane|geet|songs?)|chhota\\s*bheem|motu\\s*patlu|peppa\\s*pig|wheels\\s*on\\s*the\\s*bus|twinkle\\s*twinkle|johny\\s*johny|humpty\\s*dumpty|old\\s*macdonald|baa\\s*baa\\s*black\\s*sheep|lakdi\\s*ki\\s*kathi|nani\\s*teri\\s*morni|aalu\\s*kachalu|chanda\\s*mama\\s*door\\s*ke|machli\\s*jal\\s*ki\\s*rani|ek\\s*mota\\s*hathi|poem\\s+for\\s+kids|bangla\\s+chora|bengali\\s+rhymes?|hindi\\s+rhymes?)\\b|ছোটদের\\s*ছড়া|বাচ্চাদের\\s*গান|শিশুদের\\s*গান|শিশুতোষ|আতা\\s*গাছে\\s*তোতা\\s*পাখি|আয়\\s*আয়\\s*চাঁদ\\s*মামা|চাঁদ\\s*মামা|হাঁটি\\s*হাঁটি\\s*পা\\s*পা|গোপাল\\s*ভাঁড়|ঠাকুরমার\\s*ঝুলি|সিসিমপুর|মীনা\\s*কার্টুন|ছড়ার\\s*গান|बाल\\s*गीत|बच्चों\\s*के\\s*गाने|बच्चों\\s*की\\s*कविता)",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isKidsContent(item: MusicSearchItem): Boolean {
+            if (KIDS_CONTENT_REGEX.containsMatchIn(item.title)) return true
+            if (KIDS_CONTENT_REGEX.containsMatchIn(item.subtitle)) return true
+            if (item.artists.any { KIDS_CONTENT_REGEX.containsMatchIn(it.name) }) return true
+            return false
+        }
 
         /**
-         * Global cap for the main Home screen so no user sees > 7-minute audio tracks
-         * (e.g. 10–40+ minute mixes, jukeboxes, or podcasts). Playlists/albums/artists pass through.
+         * Global filter for the main Home screen:
+         * - Removes kids/nursery-rhyme audio and cards.
+         * - Caps playable audio at 7 minutes (420s) and blocks long compilation/mix titles.
+         * Non-kids playlists/albums/artists pass through.
          */
         fun isAllowedOnHomeFeed(item: MusicSearchItem): Boolean {
+            if (isKidsContent(item)) return false
             if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO && item.videoId == null) {
                 return true
             }
@@ -387,7 +402,8 @@ class MusicApiClient(
 
         private val LANGUAGE_MAP = MUSIC_LANGUAGE_OPTIONS.associateBy { it.id }
 
-        fun isValidVideoId(id: String?): Boolean = !id.isNullOrBlank() && VIDEO_ID_REGEX.matches(id)
+        fun isValidVideoId(id: String?): Boolean =
+            !id.isNullOrBlank() && (VIDEO_ID_REGEX.matches(id) || SAAVN_TRACK_ID_REGEX.matches(id))
         fun isValidBrowseId(id: String?): Boolean = !id.isNullOrBlank() && BROWSE_ID_REGEX.matches(id)
         fun isValidPlaylistId(id: String?): Boolean = !id.isNullOrBlank() && PLAYLIST_ID_REGEX.matches(id)
 
@@ -565,6 +581,8 @@ class MusicApiClient(
     private val metadataCache = TtlLruCache<String, MusicTrackMetadataResponse>(160, 10 * 60_000L)
     internal val streamCacheTtlMs: Long = 4 * 60_000L
     private val streamCache = TtlLruCache<String, MusicStreamResponse>(64, streamCacheTtlMs)
+    private val workerCooldownUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val blockedSaavnHostUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun evictStreamCache(videoId: String) {
         if (videoId.isNotBlank()) {
@@ -584,6 +602,8 @@ class MusicApiClient(
         suggestionCache.clear()
         recommendationCache.clear()
         discoverCache.clear()
+        workerCooldownUntilMs.set(0L)
+        blockedSaavnHostUntilMs.clear()
         metadataCache.clear()
         streamCache.clear()
     }
@@ -921,6 +941,9 @@ class MusicApiClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: AppException.HttpStatusException) {
+            if (e.statusCode == 403 || e.statusCode == 404 || e.statusCode == 410) {
+                workerCooldownUntilMs.set(System.currentTimeMillis() + 5 * 60_000L)
+            }
             Log.w(
                 STREAM_LOG_TAG,
                 "Worker API HTTP ${e.statusCode} path=${pathAndQuery.substringBefore('?')}"
@@ -3229,107 +3252,202 @@ class MusicApiClient(
             val encryptedUrl = matched.optJSONObject("more_info")?.optString("encrypted_media_url", "").orEmpty()
             if (encryptedUrl.isEmpty()) return@coroutineScope emptyList()
 
-            data class SaavnCandidate(
-                val option: MusicAudioStreamOption,
-                val isPrimaryAuth: Boolean,
-                val host: String
-            )
-
-            val bitrates = listOf(320, 256, 160, 96, 64)
-            val resolvedCandidates = bitrates.map { kbps ->
-                async {
-                    try {
-                        val authUrl =
-                            "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeUrl(encryptedUrl)}&bitrate=$kbps&api_version=4&_format=json&ctx=web6dot0&_marker=0"
-                        val tokenJson = executeGetJson(authUrl, bypassHttpCache = true)
-                        val rawAuthUrl = tokenJson.optString("auth_url", "")
-                        if (rawAuthUrl.isEmpty()) return@async emptyList()
-                        val parsedUri = URI(rawAuthUrl)
-                        val directAacUrl = "https://aac.saavncdn.com${parsedUri.rawPath}"
-                        val qualityLabel = when {
-                            kbps >= 320 -> "High (320k)"
-                            kbps >= 250 -> "High (256k)"
-                            kbps >= 150 -> "Standard (160k)"
-                            kbps >= 90 -> "Economy (96k)"
-                            else -> "Saver (64k)"
-                        }
-                        buildList {
-                            if (isSafeMediaUrl(rawAuthUrl)) {
-                                add(
-                                    SaavnCandidate(
-                                        option = MusicAudioStreamOption(
-                                            url = rawAuthUrl,
-                                            mimeType = "audio/mp4",
-                                            bitrate = kbps * 1000,
-                                            audioQuality = qualityLabel,
-                                            source = StreamSourceType.SAAVN,
-                                            isFullTrack = true
-                                        ),
-                                        isPrimaryAuth = true,
-                                        host = parsedUri.host?.lowercase().orEmpty()
-                                    )
-                                )
-                            }
-                            if (directAacUrl != rawAuthUrl && isSafeMediaUrl(directAacUrl)) {
-                                add(
-                                    SaavnCandidate(
-                                        option = MusicAudioStreamOption(
-                                            url = directAacUrl,
-                                            mimeType = "audio/mp4",
-                                            bitrate = kbps * 1000,
-                                            audioQuality = qualityLabel,
-                                            source = StreamSourceType.SAAVN,
-                                            isFullTrack = true
-                                        ),
-                                        isPrimaryAuth = false,
-                                        host = "aac.saavncdn.com"
-                                    )
-                                )
-                            }
-                        }
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-            }.awaitAll().flatten().distinctBy { it.option.url }
-
-            if (resolvedCandidates.isEmpty()) return@coroutineScope emptyList()
-
-            // Probe up to 1 candidate per distinct CDN host (e.g. web.saavncdn.com vs aac.saavncdn.com)
-            // so HTTP 403/404 CDN hosts are discarded immediately without cancelling working racers.
-            val hostRepresentatives = resolvedCandidates
-                .sortedWith(
-                    compareByDescending<SaavnCandidate> { it.option.bitrate }
-                        .thenByDescending { it.isPrimaryAuth }
-                )
-                .filter { it.host.isNotEmpty() }
-                .distinctBy { it.host }
-                .take(2)
-
-            val hostProbeResults = hostRepresentatives.map { rep ->
-                async {
-                    rep.host to probeStreamStatus(rep.option.url, sendRange = true)
-                }
-            }.awaitAll().toMap()
-
-            val blockedHosts = hostProbeResults
-                .filterValues { it == StreamProbeResult.BLOCKED || it == StreamProbeResult.NOT_FOUND }
-                .keys
-            val verifiedHosts = hostProbeResults
-                .filterValues { it == StreamProbeResult.REACHABLE }
-                .keys
-
-            resolvedCandidates
-                .filterNot { it.host in blockedHosts }
-                .sortedWith(
-                    compareByDescending<SaavnCandidate> { it.host in verifiedHosts }
-                        .thenByDescending { it.option.bitrate }
-                        .thenByDescending { it.isPrimaryAuth }
-                )
-                .map { it.option }
+            resolveSaavnOptionsFromEncryptedUrl(encryptedUrl)
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private suspend fun resolveSaavnOptionsFromEncryptedUrl(
+        encryptedUrl: String
+    ): List<MusicAudioStreamOption> = coroutineScope {
+        if (encryptedUrl.isBlank()) return@coroutineScope emptyList()
+
+        data class SaavnCandidate(
+            val option: MusicAudioStreamOption,
+            val isPrimaryAuth: Boolean,
+            val host: String
+        )
+
+        val bitrates = listOf(320, 160, 96)
+        val resolvedCandidates = bitrates.map { kbps ->
+            async {
+                try {
+                    val authUrl =
+                        "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeUrl(encryptedUrl)}&bitrate=$kbps&api_version=4&_format=json&ctx=web6dot0&_marker=0"
+                    val tokenJson = executeGetJson(authUrl, bypassHttpCache = true)
+                    val rawAuthUrl = tokenJson.optString("auth_url", "")
+                    if (rawAuthUrl.isEmpty()) return@async emptyList()
+                    val parsedUri = URI(rawAuthUrl)
+                    val directAacUrl = "https://aac.saavncdn.com${parsedUri.rawPath}"
+                    val qualityLabel = when {
+                        kbps >= 320 -> "High (320k)"
+                        kbps >= 250 -> "High (256k)"
+                        kbps >= 150 -> "Standard (160k)"
+                        kbps >= 90 -> "Economy (96k)"
+                        else -> "Saver (64k)"
+                    }
+                    buildList {
+                        if (isSafeMediaUrl(rawAuthUrl)) {
+                            add(
+                                SaavnCandidate(
+                                    option = MusicAudioStreamOption(
+                                        url = rawAuthUrl,
+                                        mimeType = "audio/mp4",
+                                        bitrate = kbps * 1000,
+                                        audioQuality = qualityLabel,
+                                        source = StreamSourceType.SAAVN,
+                                        isFullTrack = true
+                                    ),
+                                    isPrimaryAuth = true,
+                                    host = parsedUri.host?.lowercase().orEmpty()
+                                )
+                            )
+                        }
+                        if (directAacUrl != rawAuthUrl && isSafeMediaUrl(directAacUrl)) {
+                            add(
+                                SaavnCandidate(
+                                    option = MusicAudioStreamOption(
+                                        url = directAacUrl,
+                                        mimeType = "audio/mp4",
+                                        bitrate = kbps * 1000,
+                                        audioQuality = qualityLabel,
+                                        source = StreamSourceType.SAAVN,
+                                        isFullTrack = true
+                                    ),
+                                    isPrimaryAuth = false,
+                                    host = "aac.saavncdn.com"
+                                )
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten().distinctBy { it.option.url }
+
+        if (resolvedCandidates.isEmpty()) return@coroutineScope emptyList()
+
+        val nowMs = System.currentTimeMillis()
+        val knownBlockedHosts = blockedSaavnHostUntilMs.entries
+            .filter { it.value > nowMs }
+            .mapTo(HashSet()) { it.key }
+        val activeCandidates = resolvedCandidates
+            .filterNot { it.host in knownBlockedHosts }
+            .ifEmpty { resolvedCandidates }
+
+        // Probe up to 1 candidate per distinct non-blocked CDN host (e.g. web.saavncdn.com vs aac.saavncdn.com)
+        // so HTTP 403/404 CDN hosts are remembered and skipped immediately on subsequent songs.
+        val hostRepresentatives = activeCandidates
+            .sortedWith(
+                compareByDescending<SaavnCandidate> { it.option.bitrate }
+                    .thenByDescending { it.isPrimaryAuth }
+            )
+            .filter { it.host.isNotEmpty() }
+            .distinctBy { it.host }
+            .take(2)
+
+        val hostProbeResults = hostRepresentatives.map { rep ->
+            async {
+                rep.host to probeStreamStatus(rep.option.url, sendRange = true)
+            }
+        }.awaitAll().toMap()
+
+        hostProbeResults.forEach { (host, status) ->
+            when (status) {
+                StreamProbeResult.BLOCKED, StreamProbeResult.NOT_FOUND ->
+                    blockedSaavnHostUntilMs[host] = nowMs + 10 * 60_000L
+                StreamProbeResult.REACHABLE ->
+                    blockedSaavnHostUntilMs.remove(host)
+                StreamProbeResult.FAILED -> Unit
+            }
+        }
+
+        val blockedHosts = hostProbeResults
+            .filterValues { it == StreamProbeResult.BLOCKED || it == StreamProbeResult.NOT_FOUND }
+            .keys
+        val verifiedHosts = hostProbeResults
+            .filterValues { it == StreamProbeResult.REACHABLE }
+            .keys
+
+        activeCandidates
+            .filterNot { it.host in blockedHosts }
+            .sortedWith(
+                compareByDescending<SaavnCandidate> { it.host in verifiedHosts }
+                    .thenByDescending { it.option.bitrate }
+                    .thenByDescending { it.isPrimaryAuth }
+            )
+            .map { it.option }
+    }
+
+    private suspend fun resolveSaavnStreamsById(
+        saavnId: String,
+        hintTitle: String,
+        hintArtist: String,
+        hintDurationSec: Int?
+    ): MusicStreamResponse? {
+        val cleanId = saavnId.trim()
+        if (cleanId.isEmpty()) return null
+        val details = runCatching {
+            val url =
+                "https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=${encodeUrl(cleanId)}&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val json = executeGetJson(url, bypassHttpCache = true)
+            json.optJSONArray("songs")?.optJSONObject(0) ?: json.optJSONObject(cleanId)
+        }.getOrNull()
+
+        val moreInfo = details?.optJSONObject("more_info")
+        val encryptedUrl = moreInfo?.optString("encrypted_media_url", "").orEmpty()
+            .ifBlank { details?.optString("encrypted_media_url", "").orEmpty() }
+        val resolvedTitle = decodeHtmlEntities(details?.optString("title", "").orEmpty())
+            .trim()
+            .ifBlank { hintTitle }
+        val artistMap = moreInfo?.optJSONObject("artistMap")
+        val resolvedArtist = jsonArrayToObjectList(
+            artistMap?.optJSONArray("primary_artists") ?: artistMap?.optJSONArray("artists")
+        ).mapNotNull { it.optString("name", "").trim().takeIf(String::isNotEmpty) }
+            .distinct()
+            .joinToString(", ")
+            .let(::decodeHtmlEntities)
+            .ifBlank { decodeHtmlEntities(details?.optString("subtitle", "").orEmpty()).trim() }
+            .ifBlank { hintArtist }
+        val resolvedDuration = moreInfo?.optString("duration", "")?.toIntOrNull()?.takeIf { it > 0 }
+            ?: details?.optString("duration", "")?.toIntOrNull()?.takeIf { it > 0 }
+            ?: hintDurationSec
+        val resolvedThumb = details?.optString("image", "").orEmpty()
+            .trim()
+            .replace("150x150", "500x500")
+            .replace("50x50", "500x500")
+            .let(::normalizeImageUrl)
+
+        val streams = if (encryptedUrl.isNotBlank()) {
+            resolveSaavnOptionsFromEncryptedUrl(encryptedUrl)
+        } else {
+            emptyList()
+        }.ifEmpty {
+            if (resolvedTitle.isNotBlank()) {
+                resolveSaavnFullStreams(
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
+                    targetDurationSec = resolvedDuration,
+                    requireArtistMatchWhenProvided = false
+                )
+            } else {
+                emptyList()
+            }
+        }
+        if (streams.isEmpty()) return null
+        return MusicStreamResponse(
+            videoId = "sv_$cleanId",
+            title = resolvedTitle.ifBlank { "Track $cleanId" },
+            artist = resolvedArtist,
+            durationSeconds = resolvedDuration,
+            thumbnail = resolvedThumb,
+            bestAudioUrl = streams.first().url,
+            source = StreamSourceType.SAAVN,
+            isFullTrack = true,
+            streams = streams
+        )
     }
 
     private suspend fun resolveAlternateYouTubeTrackStreams(
@@ -4206,7 +4324,7 @@ class MusicApiClient(
         hintTitle: String,
         sanitizedHintArtist: String
     ): WorkerStreamResolution? = coroutineScope {
-        if (apiBaseUrl.isBlank()) return@coroutineScope null
+        if (apiBaseUrl.isBlank() || System.currentTimeMillis() < workerCooldownUntilMs.get()) return@coroutineScope null
         // Bypass OkHttp HTTP cache so expired CDN links are never returned from disk
         val workerStreamJson = fetchWorkerJson(
             "/api/stream?id=${encodeUrl(videoId)}",
@@ -4383,18 +4501,45 @@ class MusicApiClient(
                 }
             }
         }
+        if (videoId.startsWith("sv_") && StreamSourceType.SAAVN !in excludeSources) {
+            val rawSaavnId = videoId.removePrefix("sv_").trim()
+            val directSaavn = resolveSaavnStreamsById(
+                saavnId = rawSaavnId,
+                hintTitle = hintTitle,
+                hintArtist = sanitizedHintArtist,
+                hintDurationSec = hintDurationSec
+            )
+            val usableStreams = filterExcluded(directSaavn?.streams.orEmpty())
+            if (directSaavn != null && usableStreams.isNotEmpty()) {
+                val response = directSaavn.copy(
+                    bestAudioUrl = usableStreams.first().url,
+                    streams = usableStreams
+                )
+                if (!bypassCache && excludeUrls.isEmpty() && excludeSources.isEmpty()) {
+                    streamCache.put(videoId, response)
+                }
+                val elapsedMs = String.format(Locale.US, "%.1f", (System.nanoTime() - resolveStartNs) / 1_000_000.0)
+                streamLogSink(
+                    Log.INFO,
+                    STREAM_LOG_TAG,
+                    "[AudioStreamFetch] videoId=$videoId cacheHit=false source=SAAVN_DIRECT streamCount=${usableStreams.size} totalTimeMs=$elapsedMs"
+                )
+                return@coroutineScope response
+            }
+        }
 
         val defaultThumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
         val ytExcluded = StreamSourceType.YOUTUBE in excludeSources
         val saavnExcluded = StreamSourceType.SAAVN in excludeSources
-        val allowWorkerRacer = apiBaseUrl.isNotBlank() && !ytExcluded
+        val workerActive = apiBaseUrl.isNotBlank() && System.currentTimeMillis() >= workerCooldownUntilMs.get()
+        val allowWorkerRacer = workerActive && !ytExcluded
         val allowSaavnRacer = hintTitle.isNotBlank() && (!saavnExcluded || excludeUrls.isNotEmpty())
         // Direct YouTube Innertube uses 7 distinct clients + HLS/DASH fallbacks, so never lock it out on
         // smart retry when Saavn doesn't match (e.g. 30-40 min audio) or Worker previously failed.
         val allowYtRacer = !ytExcluded || allowSaavnRacer || excludeUrls.isNotEmpty() || preferAlternateClientOrder
         val hasAnyFilteredRacer = allowWorkerRacer || allowYtRacer || allowSaavnRacer
-        val runWorkerRacer = apiBaseUrl.isNotBlank() && (allowWorkerRacer || !hasAnyFilteredRacer)
+        val runWorkerRacer = workerActive && (allowWorkerRacer || !hasAnyFilteredRacer)
         val runYtRacer = allowYtRacer || !hasAnyFilteredRacer
         val runSaavnRacer = hintTitle.isNotBlank() && (allowSaavnRacer || !hasAnyFilteredRacer)
 
