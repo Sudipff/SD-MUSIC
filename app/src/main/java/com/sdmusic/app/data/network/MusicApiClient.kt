@@ -60,6 +60,7 @@ class MusicApiClient(
         .followRedirects(true)
         .build(),
     private val apiBaseUrl: String = BuildConfig.MUSIC_API_BASE_URL.trimEnd('/'),
+    private val gaanaApiBaseUrl: String = GAANA_API_BASE_URL,
     val diskCacheStore: DiscoveryDiskCacheStore? = null,
     private val streamLogSink: (level: Int, tag: String, message: String) -> Unit = { level, tag, message ->
         Log.println(level, tag, message)
@@ -68,6 +69,7 @@ class MusicApiClient(
     companion object {
         private const val YTM_BASE = "https://music.youtube.com/youtubei/v1"
         private const val YT_BASE = "https://www.youtube.com/youtubei/v1"
+        internal const val GAANA_API_BASE_URL = "https://gaana-api.sudipdebnathgff1.workers.dev/api"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val LRCLIB_USER_AGENT = "SDMusicAndroid/1.0"
@@ -113,6 +115,13 @@ class MusicApiClient(
                 }
                 host.contains("audius.co") && path.contains("/tracks/search") -> "audius-search"
                 host.contains("audius.co") && path.endsWith("/stream") -> "audius-stream"
+                host.contains("gaana-api.sudipdebnathgff1.workers.dev") ||
+                    host.contains("gaana-api-plum.vercel.app") -> when {
+                    path.contains("/api/search") -> "gaana-search"
+                    path.contains("/api/songs/") -> "gaana-song-detail"
+                    path.contains("/api/stream") -> "gaana-stream"
+                    else -> null
+                }
                 request.header("Range")?.startsWith("bytes=0-") == true -> "stream-probe"
                 else -> null
             }
@@ -136,6 +145,12 @@ class MusicApiClient(
             "cdnsrv.jio.com",
             ".jiosaavn.com",
             "jiosaavn.com",
+            ".akamaized.net",
+            "akamaized.net",
+            ".gaana.com",
+            "gaana.com",
+            ".gaanacdn.com",
+            "gaanacdn.com",
             ".audius.co",
             "audius.co",
             ".workers.dev"
@@ -532,6 +547,12 @@ class MusicApiClient(
     fun evictStreamCache(videoId: String) {
         if (videoId.isNotBlank()) {
             streamCache.remove(videoId)
+        }
+    }
+
+    fun cacheResolvedStream(videoId: String, response: MusicStreamResponse) {
+        if (videoId.isNotBlank() && response.streams.isNotEmpty()) {
+            streamCache.put(videoId, response)
         }
     }
 
@@ -3000,12 +3021,14 @@ class MusicApiClient(
 
         var cleanTitle = strippedTitle.ifEmpty { rawTitle.trim() }
         var cleanArtist = cleanRawArtistHint(rawArtist)
+        var dashLeftCandidate = ""
 
         val dashSplit = cleanTitle.split(Regex("\\s+[-–—]\\s+"))
         if (dashSplit.size >= 2) {
             val left = dashSplit[0].trim()
             val right = dashSplit.drop(1).joinToString(" ").trim()
             if (right.length >= 2) {
+                dashLeftCandidate = left
                 if (cleanArtist.isEmpty()) {
                     cleanArtist = cleanRawArtistHint(left).ifEmpty { left }
                 }
@@ -3031,6 +3054,12 @@ class MusicApiClient(
             addQuery("$cleanTitle $cleanArtist")
         }
         addQuery(cleanTitle)
+        if (dashLeftCandidate.length >= 2 && !dashLeftCandidate.equals(cleanArtist, ignoreCase = true)) {
+            if (primaryArtist.isNotEmpty()) {
+                addQuery("$dashLeftCandidate $primaryArtist")
+            }
+            addQuery(dashLeftCandidate)
+        }
         if (strippedTitle.isNotEmpty() && strippedTitle != cleanTitle) {
             addQuery(strippedTitle)
         }
@@ -3047,8 +3076,17 @@ class MusicApiClient(
         if (queries.isEmpty()) return@coroutineScope emptyList()
 
         val normTitle = normalizeForMatch(cleanTitle)
+        val rawDashParts = title
+            .replace(Regex("\\[[^\\]]*]"), "")
+            .replace(Regex("\\s*\\|\\s*.*$"), "")
+            .split(Regex("\\s+[-–—]\\s+"))
+        val altNormTitle = if (rawDashParts.size >= 2) {
+            normalizeForMatch(rawDashParts[0]).takeIf { it.length >= 2 && it != normTitle }.orEmpty()
+        } else {
+            ""
+        }
         val normArtist = normalizeForMatch(cleanArtist)
-        if (normTitle.isEmpty()) return@coroutineScope emptyList()
+        if (normTitle.isEmpty() && altNormTitle.isEmpty()) return@coroutineScope emptyList()
 
         try {
             var bestArtistMatchedItem: JSONObject? = null
@@ -3059,7 +3097,7 @@ class MusicApiClient(
             val suspiciousVariants = listOf("nightcore", "karaoke", "instrumental", "8d audio", "sped up", "slowed", "ringtone")
             val lowerReqTitle = title.lowercase()
 
-            for (q in queries.take(3)) {
+            for (q in queries.take(4)) {
                 val searchUrl =
                     "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=10&p=1&q=${encodeUrl(q)}"
                 val json = runCatching { executeGetJson(searchUrl, bypassHttpCache = true) }.getOrNull() ?: continue
@@ -3107,16 +3145,29 @@ class MusicApiClient(
                         0
                     }
 
-                    val titleScore = when {
-                        itemTitle == normTitle -> 65
-                        (itemTitle.contains(normTitle) || normTitle.contains(itemTitle)) &&
-                            min(itemTitle.length, normTitle.length) >= 3 -> 44
-                        else -> {
-                            val titleWords = normTitle.split(" ").filter { it.length > 1 }
-                            val hits = titleWords.count { itemTitle.contains(it) }
-                            if (titleWords.isNotEmpty() && hits == titleWords.size) 38 else min(24, hits * 8)
+                    fun scoreTitleCandidate(candidate: String): Int {
+                        if (candidate.isEmpty()) return 0
+                        return when {
+                            itemTitle == candidate -> 65
+                            (itemTitle.contains(candidate) || candidate.contains(itemTitle)) &&
+                                min(itemTitle.length, candidate.length) >= 3 -> 44
+                            else -> {
+                                val titleWords = candidate.split(" ").filter { it.length > 1 }
+                                val hits = titleWords.count { itemTitle.contains(it) }
+                                if (titleWords.isNotEmpty() && hits == titleWords.size) 38 else min(24, hits * 8)
+                            }
                         }
                     }
+
+                    val primaryTitleScore = scoreTitleCandidate(normTitle)
+                    val altTitleScore = if (altNormTitle.isNotEmpty() &&
+                        altNormTitle != normArtist
+                    ) {
+                        scoreTitleCandidate(altNormTitle)
+                    } else {
+                        0
+                    }
+                    val titleScore = max(primaryTitleScore, altTitleScore)
 
                     var score = titleScore
                     if (artistHits > 0) score += min(35, artistHits * 16)
@@ -3419,6 +3470,689 @@ class MusicApiClient(
         }.getOrDefault(emptyList())
     }
 
+    data class GaanaSongMatch(
+        val trackId: String,
+        val seokey: String,
+        val title: String,
+        val artists: String,
+        val album: String = "",
+        val artworkUrl: String = "",
+        val durationSeconds: Int? = null,
+        val songUrl: String = "",
+        val language: String = ""
+    )
+
+    data class GaanaHealthStatus(
+        val ok: Boolean,
+        val message: String
+    )
+
+    data class GaanaSearchResult(
+        val tracks: List<GaanaSongMatch>,
+        val errorMessage: String? = null
+    )
+
+    data class GaanaStreamCheckResult(
+        val trackId: String,
+        val seokey: String,
+        val options: List<MusicAudioStreamOption>,
+        val errorMessage: String? = null
+    )
+
+    private suspend fun executeGaanaGetJson(url: String): Pair<Int, JSONObject> {
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("User-Agent", LRCLIB_USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .build()
+        return meteredHttpClient.newCall(request).awaitResponse { response ->
+            val raw = response.body?.string().orEmpty()
+            val json = runCatching { JSONObject(raw.ifBlank { "{}" }) }
+                .getOrElse {
+                    JSONObject().put("error", raw.take(180).ifBlank { "HTTP ${response.code}" })
+                }
+            response.code to json
+        }
+    }
+
+    private fun gaanaRootBase(): String {
+        val trimmed = gaanaApiBaseUrl.trimEnd('/')
+        return if (trimmed.endsWith("/api", ignoreCase = true)) {
+            trimmed.dropLast(4).trimEnd('/')
+        } else {
+            trimmed
+        }
+    }
+
+    suspend fun checkGaanaHealth(): GaanaHealthStatus {
+        val base = gaanaRootBase()
+        if (base.isBlank()) return GaanaHealthStatus(ok = false, message = "Gaana API base URL is empty")
+        return runCatching {
+            val (code, json) = executeGaanaGetJson("$base/api/health")
+            val success = json.optBoolean("success", code in 200..299)
+            val status = json.optJSONObject("data")?.optString("status", "").orEmpty()
+                .ifBlank { json.optString("status", "") }
+            val err = json.optString("error", "").trim()
+            when {
+                code in 200..299 && (success || status.equals("ok", ignoreCase = true)) ->
+                    GaanaHealthStatus(ok = true, message = "Online (HTTP $code · ${status.ifBlank { "ok" }})")
+                err.isNotEmpty() ->
+                    GaanaHealthStatus(ok = false, message = "HTTP $code · $err")
+                else ->
+                    GaanaHealthStatus(ok = false, message = "Unexpected status (HTTP $code)")
+            }
+        }.getOrElse { e ->
+            GaanaHealthStatus(ok = false, message = e.message?.take(120) ?: "Unable to reach Gaana API")
+        }
+    }
+
+    suspend fun getGaanaNewReleaseTracks(
+        language: String = "hindi",
+        page: Int = 0
+    ): List<GaanaSongMatch> {
+        val base = gaanaRootBase()
+        if (base.isBlank()) return emptyList()
+        val safeLang = language.trim().lowercase(Locale.US).ifBlank { "hindi" }
+        val safePage = page.coerceAtLeast(0)
+        return runCatching {
+            val (code, json) = executeGaanaGetJson(
+                "$base/api/new-releases?language=${encodeUrl(safeLang)}&page=$safePage"
+            )
+            if (code !in 200..299 || json.has("error")) return@runCatching emptyList()
+            val arr = when (val data = json.opt("data")) {
+                is JSONArray -> data
+                is JSONObject -> data.optJSONArray("tracks") ?: data.optJSONArray("songs")
+                else -> json.optJSONArray("tracks") ?: json.optJSONArray("songs")
+            }
+            jsonArrayToObjectList(arr).mapNotNull { obj ->
+                val itemType = obj.optString("type", "").trim().lowercase(Locale.US)
+                if (itemType.isNotEmpty() && itemType != "track" && itemType != "song") {
+                    return@mapNotNull null
+                }
+                parseGaanaSongItem(obj)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchGaanaSongsDetailed(query: String, limit: Int = 15): GaanaSearchResult {
+        val base = gaanaRootBase()
+        val cleanQuery = query.trim()
+        if (base.isBlank() || cleanQuery.isEmpty()) {
+            return GaanaSearchResult(emptyList(), if (base.isBlank()) "Gaana API URL missing" else null)
+        }
+        val encoded = encodeUrl(cleanQuery)
+        val safeLimit = limit.coerceIn(1, 25)
+        var lastErr: String? = null
+
+        val primary = runCatching {
+            val (code, json) = executeGaanaGetJson("$base/api/search?q=$encoded&limit=$safeLimit")
+            if (json.has("error")) {
+                lastErr = json.optString("error", "Search error (HTTP $code)").trim()
+                return@runCatching emptyList()
+            }
+            if (code !in 200..299) {
+                lastErr = "Search HTTP $code"
+                return@runCatching emptyList()
+            }
+            val arr = when (val data = json.opt("data")) {
+                is JSONArray -> data
+                is JSONObject -> data.optJSONArray("songs")
+                else -> json.optJSONArray("songs")
+            }
+            jsonArrayToObjectList(arr).mapNotNull(::parseGaanaSongItem)
+        }.onFailure { e ->
+            lastErr = e.message?.take(140) ?: "Search request failed"
+        }.getOrDefault(emptyList())
+        if (primary.isNotEmpty()) return GaanaSearchResult(primary, null)
+
+        val fallback = runCatching {
+            val (code, json) = executeGaanaGetJson("$base/api/search/songs?q=$encoded&limit=$safeLimit")
+            if (json.has("error")) {
+                lastErr = json.optString("error", "Search error (HTTP $code)").trim()
+                return@runCatching emptyList()
+            }
+            if (code !in 200..299) {
+                lastErr = "Search HTTP $code"
+                return@runCatching emptyList()
+            }
+            val arr = when (val data = json.opt("data")) {
+                is JSONArray -> data
+                is JSONObject -> data.optJSONArray("songs")
+                else -> json.optJSONArray("songs")
+            }
+            jsonArrayToObjectList(arr).mapNotNull(::parseGaanaSongItem)
+        }.onFailure { e ->
+            lastErr = e.message?.take(140) ?: "Fallback search request failed"
+        }.getOrDefault(emptyList())
+
+        val readableErr = when {
+            fallback.isNotEmpty() -> null
+            !lastErr.isNullOrBlank() && lastErr!!.contains("<HTML>", ignoreCase = true) ->
+                "Blocked by Gaana WAF (HTML returned from Cloudflare Worker IP)"
+            !lastErr.isNullOrBlank() -> lastErr
+            else -> "No matching songs returned by /api/search"
+        }
+        return GaanaSearchResult(fallback, readableErr)
+    }
+
+    suspend fun resolveGaanaTrackForPlayback(
+        match: GaanaSongMatch,
+        preferredQuality: String = "high"
+    ): GaanaStreamCheckResult {
+        val base = gaanaRootBase()
+        if (base.isBlank()) {
+            return GaanaStreamCheckResult(match.trackId, match.seokey, emptyList(), "Gaana API URL is empty")
+        }
+        var resolvedTrackId = match.trackId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }.orEmpty()
+        var lookupError: String? = null
+        if (resolvedTrackId.isEmpty() && match.seokey.isNotBlank()) {
+            runCatching {
+                val (code, json) = executeGaanaGetJson("$base/api/songs/${encodeUrl(match.seokey.trim())}")
+                val err = json.optString("error", "").trim()
+                if (err.isNotEmpty()) {
+                    lookupError = if (err.contains("<HTML>", ignoreCase = true)) {
+                        "seokey lookup blocked by Gaana WAF (HTTP $code)"
+                    } else {
+                        "seokey lookup failed: $err"
+                    }
+                } else if (code in 200..299) {
+                    val node = json.optJSONObject("data") ?: json
+                    resolvedTrackId = node.optString("track_id", "")
+                        .ifBlank { node.optString("entity_id", "") }
+                        .trim()
+                        .takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                        .orEmpty()
+                    if (resolvedTrackId.isEmpty()) {
+                        lookupError = "No numeric track_id found for seokey '${match.seokey}'"
+                    }
+                } else {
+                    lookupError = "seokey lookup HTTP $code"
+                }
+            }.onFailure { e ->
+                lookupError = e.message?.take(140) ?: "seokey lookup failed"
+            }
+        }
+
+        if (resolvedTrackId.isEmpty()) {
+            return GaanaStreamCheckResult(
+                trackId = "",
+                seokey = match.seokey,
+                options = emptyList(),
+                errorMessage = lookupError ?: "Missing numeric track_id for this song"
+            )
+        }
+
+        val qualityOrder = listOf(preferredQuality.lowercase(Locale.US), "high", "medium", "low")
+            .filter { it in setOf("high", "medium", "low") }
+            .distinct()
+        var lastStreamErr: String? = null
+
+        for (quality in qualityOrder) {
+            val result = runCatching {
+                executeGaanaGetJson("$base/api/stream/${encodeUrl(resolvedTrackId)}?quality=$quality")
+            }.onFailure { e ->
+                lastStreamErr = e.message?.take(140) ?: "Stream request failed"
+            }.getOrNull() ?: continue
+
+            val (code, json) = result
+            val err = json.optString("error", "").trim()
+            if (err.isNotEmpty()) {
+                lastStreamErr = if (err.contains("<HTML>", ignoreCase = true)) {
+                    "Stream endpoint blocked by Gaana WAF (HTTP $code)"
+                } else {
+                    "$err (HTTP $code, quality=$quality)"
+                }
+                continue
+            }
+            if (code !in 200..299) {
+                lastStreamErr = "Stream endpoint returned HTTP $code (quality=$quality)"
+                continue
+            }
+
+            val payload = json.optJSONObject("data") ?: json
+            val hlsUrl = payload.optString("hlsUrl", "").trim()
+            val directUrl = payload.optString("url", "").trim()
+            val rawFormat = payload.optString("format", "").trim().lowercase(Locale.US)
+            val bitRateKbps = payload.optString("bitRate", "").trim().toIntOrNull()
+                ?: when (quality) {
+                    "high" -> 128
+                    "medium" -> 64
+                    else -> 32
+                }
+            val qualityLabel = when (quality) {
+                "high" -> "High (${bitRateKbps}k HLS)"
+                "medium" -> "Medium (${bitRateKbps}k HLS)"
+                else -> "Low (${bitRateKbps}k HLS)"
+            }
+
+            val options = buildList {
+                if (hlsUrl.isNotEmpty() && isSafeMediaUrl(hlsUrl)) {
+                    add(
+                        MusicAudioStreamOption(
+                            url = hlsUrl,
+                            mimeType = "application/x-mpegURL",
+                            bitrate = bitRateKbps * 1000,
+                            audioQuality = qualityLabel,
+                            source = StreamSourceType.GAANA,
+                            isFullTrack = true
+                        )
+                    )
+                } else if (directUrl.isNotEmpty() &&
+                    isSafeMediaUrl(directUrl) &&
+                    !directUrl.lowercase(Locale.US).contains("segment-0.")
+                ) {
+                    val mime = when {
+                        directUrl.lowercase(Locale.US).contains(".m3u8") -> "application/x-mpegURL"
+                        rawFormat == "mp3" -> "audio/mpeg"
+                        else -> "audio/mp4"
+                    }
+                    add(
+                        MusicAudioStreamOption(
+                            url = directUrl,
+                            mimeType = mime,
+                            bitrate = bitRateKbps * 1000,
+                            audioQuality = qualityLabel.replace(" HLS", ""),
+                            source = StreamSourceType.GAANA,
+                            isFullTrack = true
+                        )
+                    )
+                } else {
+                    lastStreamErr = if (directUrl.contains("segment-0.", ignoreCase = true)) {
+                        "API returned only segment-0 without playable hlsUrl (.m3u8)"
+                    } else {
+                        "No playable HLS/audio URL returned (quality=$quality)"
+                    }
+                }
+            }
+            if (options.isNotEmpty()) {
+                return GaanaStreamCheckResult(
+                    trackId = resolvedTrackId,
+                    seokey = match.seokey,
+                    options = options,
+                    errorMessage = null
+                )
+            }
+        }
+
+        return GaanaStreamCheckResult(
+            trackId = resolvedTrackId,
+            seokey = match.seokey,
+            options = emptyList(),
+            errorMessage = lastStreamErr ?: "Failed to get stream URL"
+        )
+    }
+
+    suspend fun searchPlayableFallbackTracks(
+        query: String,
+        limit: Int = 20,
+        page: Int = 1
+    ): List<GaanaSongMatch> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val safeLimit = limit.coerceIn(1, 30)
+        val safePage = page.coerceAtLeast(1)
+        return runCatching {
+            val url =
+                "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=$safeLimit&p=$safePage&q=${encodeUrl(cleanQuery)}"
+            val json = executeGetJson(url, bypassHttpCache = true)
+            jsonArrayToObjectList(json.optJSONArray("results")).mapNotNull { item ->
+                val rawId = item.optString("id", "").trim()
+                val moreInfo = item.optJSONObject("more_info") ?: return@mapNotNull null
+                val encUrl = moreInfo.optString("encrypted_media_url", "").trim()
+                if (rawId.isEmpty() || encUrl.isEmpty()) return@mapNotNull null
+                val title = decodeHtmlEntities(item.optString("title", "")).trim()
+                if (title.isEmpty()) return@mapNotNull null
+                val artistMap = moreInfo.optJSONObject("artistMap")
+                val artists = jsonArrayToObjectList(
+                    artistMap?.optJSONArray("primary_artists") ?: artistMap?.optJSONArray("artists")
+                ).mapNotNull { it.optString("name", "").trim().takeIf(String::isNotEmpty) }
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { decodeHtmlEntities(item.optString("subtitle", "")).trim() }
+                val artwork = item.optString("image", "")
+                    .trim()
+                    .replace("150x150", "500x500")
+                    .replace("50x50", "500x500")
+                val durationSec = moreInfo.optString("duration", "").toIntOrNull()?.takeIf { it > 0 }
+                GaanaSongMatch(
+                    trackId = "sv_$rawId",
+                    seokey = rawId,
+                    title = title,
+                    artists = decodeHtmlEntities(artists),
+                    album = decodeHtmlEntities(moreInfo.optString("album", "").trim()),
+                    artworkUrl = normalizeImageUrl(artwork),
+                    durationSeconds = durationSec,
+                    songUrl = item.optString("perma_url", "").trim(),
+                    language = item.optString("language", "").trim()
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun resolveDirectPlayableFallback(
+        title: String,
+        artist: String = "",
+        durationSeconds: Int? = null,
+        thumbnail: String = ""
+    ): MusicStreamResponse? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return null
+        val saavnOptions = runCatching {
+            resolveSaavnFullStreams(
+                title = cleanTitle,
+                artist = artist,
+                targetDurationSec = durationSeconds,
+                requireArtistMatchWhenProvided = false
+            )
+        }.getOrDefault(emptyList())
+        val finalOptions = if (saavnOptions.isNotEmpty()) {
+            saavnOptions
+        } else {
+            runCatching {
+                resolveAudiusFallbackStreams(cleanTitle, artist, durationSeconds)
+            }.getOrDefault(emptyList())
+        }
+        val best = finalOptions.firstOrNull() ?: return null
+        return MusicStreamResponse(
+            videoId = "sv_fallback",
+            title = cleanTitle,
+            artist = artist,
+            durationSeconds = durationSeconds,
+            thumbnail = thumbnail,
+            bestAudioUrl = best.url,
+            source = best.source,
+            isFullTrack = true,
+            streams = finalOptions
+        )
+    }
+
+    private fun parseGaanaArtists(obj: JSONObject): String {
+        val raw = obj.opt("artists")
+        return when (raw) {
+            is String -> raw.trim()
+            is JSONArray -> jsonArrayToObjectList(raw)
+                .mapNotNull { it.optString("name", "").trim().takeIf(String::isNotEmpty) }
+                .joinToString(", ")
+            else -> obj.optString("artists_string", "").trim()
+        }
+    }
+
+    private fun parseGaanaSongItem(obj: JSONObject): GaanaSongMatch? {
+        val rawTrackId = obj.optString("track_id", "")
+            .ifBlank { obj.optString("entity_id", "") }
+            .ifBlank { obj.optString("id", "") }
+            .trim()
+        val seokey = obj.optString("seokey", "").trim()
+        if (rawTrackId.isEmpty() && seokey.isEmpty()) return null
+        val title = decodeHtmlEntities(obj.optString("title", "")).trim()
+        if (title.isEmpty()) return null
+        val durationSec = when (val d = obj.opt("duration")) {
+            is Number -> d.toInt().takeIf { it > 0 }
+            is String -> d.trim().toIntOrNull()?.takeIf { it > 0 }
+            else -> null
+        }
+        return GaanaSongMatch(
+            trackId = rawTrackId,
+            seokey = seokey,
+            title = title,
+            artists = decodeHtmlEntities(parseGaanaArtists(obj)),
+            album = decodeHtmlEntities(obj.optString("album", "").trim()),
+            artworkUrl = normalizeImageUrl(obj.optString("artworkUrl", "").trim()),
+            durationSeconds = durationSec,
+            songUrl = obj.optString("song_url", "").trim(),
+            language = obj.optString("language", "").trim()
+        )
+    }
+
+    suspend fun searchGaanaSongs(query: String, limit: Int = 10): List<GaanaSongMatch> {
+        val base = gaanaRootBase()
+        val cleanQuery = query.trim()
+        if (base.isBlank() || cleanQuery.isEmpty()) return emptyList()
+        val encoded = encodeUrl(cleanQuery)
+        val safeLimit = limit.coerceIn(1, 25)
+        val headers = mapOf("User-Agent" to LRCLIB_USER_AGENT)
+
+        val primary = runCatching {
+            val json = executeGetJson(
+                url = "$base/api/search?q=$encoded&limit=$safeLimit",
+                headers = headers,
+                bypassHttpCache = true
+            )
+            if (json.has("error")) return@runCatching emptyList()
+            val arr = when (val data = json.opt("data")) {
+                is JSONArray -> data
+                is JSONObject -> data.optJSONArray("songs")
+                else -> json.optJSONArray("songs")
+            }
+            jsonArrayToObjectList(arr).mapNotNull(::parseGaanaSongItem)
+        }.getOrDefault(emptyList())
+        if (primary.isNotEmpty()) return primary
+
+        return runCatching {
+            val json = executeGetJson(
+                url = "$base/api/search/songs?q=$encoded&limit=$safeLimit",
+                headers = headers,
+                bypassHttpCache = true
+            )
+            if (json.has("error")) return@runCatching emptyList()
+            val arr = when (val data = json.opt("data")) {
+                is JSONArray -> data
+                is JSONObject -> data.optJSONArray("songs")
+                else -> json.optJSONArray("songs")
+            }
+            jsonArrayToObjectList(arr).mapNotNull(::parseGaanaSongItem)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchGaanaSongTrackId(seokey: String): String? {
+        val base = gaanaRootBase()
+        val cleanKey = seokey.trim()
+        if (base.isBlank() || cleanKey.isEmpty()) return null
+        return runCatching {
+            val json = executeGetJson(
+                url = "$base/api/songs/${encodeUrl(cleanKey)}",
+                headers = mapOf("User-Agent" to LRCLIB_USER_AGENT),
+                bypassHttpCache = true
+            )
+            if (json.has("error")) return@runCatching null
+            val node = json.optJSONObject("data") ?: json
+            node.optString("track_id", "")
+                .ifBlank { node.optString("entity_id", "") }
+                .trim()
+                .takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        }.getOrNull()
+    }
+
+    suspend fun getGaanaStreamOptions(
+        trackId: String,
+        preferredQuality: String = "high"
+    ): List<MusicAudioStreamOption> {
+        val base = gaanaRootBase()
+        val cleanId = trackId.trim()
+        if (base.isBlank() || cleanId.isEmpty() || !cleanId.all(Char::isDigit)) return emptyList()
+        val qualityOrder = listOf(preferredQuality.lowercase(Locale.US), "high", "medium", "low")
+            .filter { it in setOf("high", "medium", "low") }
+            .distinct()
+        val headers = mapOf("User-Agent" to LRCLIB_USER_AGENT)
+
+        for (quality in qualityOrder) {
+            val json = runCatching {
+                executeGetJson(
+                    url = "$base/api/stream/${encodeUrl(cleanId)}?quality=$quality",
+                    headers = headers,
+                    bypassHttpCache = true
+                )
+            }.getOrNull() ?: continue
+            if (json.has("error")) continue
+
+            val payload = json.optJSONObject("data") ?: json
+            val hlsUrl = payload.optString("hlsUrl", "").trim()
+            val directUrl = payload.optString("url", "").trim()
+            val rawFormat = payload.optString("format", "").trim().lowercase(Locale.US)
+            val bitRateKbps = payload.optString("bitRate", "").trim().toIntOrNull()
+                ?: when (quality) {
+                    "high" -> 128
+                    "medium" -> 64
+                    else -> 32
+                }
+            val qualityLabel = when (quality) {
+                "high" -> "High (${bitRateKbps}k HLS)"
+                "medium" -> "Medium (${bitRateKbps}k HLS)"
+                else -> "Low (${bitRateKbps}k HLS)"
+            }
+
+            val options = buildList {
+                if (hlsUrl.isNotEmpty() && isSafeMediaUrl(hlsUrl)) {
+                    add(
+                        MusicAudioStreamOption(
+                            url = hlsUrl,
+                            mimeType = "application/x-mpegURL",
+                            bitrate = bitRateKbps * 1000,
+                            audioQuality = qualityLabel,
+                            source = StreamSourceType.GAANA,
+                            isFullTrack = true
+                        )
+                    )
+                } else if (directUrl.isNotEmpty() &&
+                    isSafeMediaUrl(directUrl) &&
+                    !directUrl.lowercase(Locale.US).contains("segment-0.")
+                ) {
+                    val mime = when {
+                        directUrl.lowercase(Locale.US).contains(".m3u8") -> "application/x-mpegURL"
+                        rawFormat == "mp3" -> "audio/mpeg"
+                        else -> "audio/mp4"
+                    }
+                    add(
+                        MusicAudioStreamOption(
+                            url = directUrl,
+                            mimeType = mime,
+                            bitrate = bitRateKbps * 1000,
+                            audioQuality = qualityLabel.replace(" HLS", ""),
+                            source = StreamSourceType.GAANA,
+                            isFullTrack = true
+                        )
+                    )
+                }
+            }
+            if (options.isNotEmpty()) return options
+        }
+        return emptyList()
+    }
+
+    suspend fun searchAndResolveGaanaSong(
+        query: String,
+        hintArtist: String = "",
+        preferredQuality: String = "high"
+    ): MusicStreamResponse? {
+        val matches = searchGaanaSongs(query, limit = 10)
+        if (matches.isEmpty()) return null
+        val normArtist = normalizeForMatch(hintArtist)
+        val best = matches.maxByOrNull { m ->
+            val artistBonus = if (normArtist.isNotEmpty() && normalizeForMatch(m.artists).contains(normArtist)) 20 else 0
+            artistBonus + (if (m.trackId.all(Char::isDigit) && m.trackId.isNotEmpty()) 5 else 0)
+        } ?: return null
+        val resolvedTrackId = best.trackId.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            ?: best.seokey.takeIf { it.isNotEmpty() }?.let { fetchGaanaSongTrackId(it) }
+            ?: return null
+        val options = getGaanaStreamOptions(resolvedTrackId, preferredQuality)
+        if (options.isEmpty()) return null
+        return MusicStreamResponse(
+            videoId = resolvedTrackId,
+            title = best.title,
+            artist = best.artists,
+            durationSeconds = best.durationSeconds,
+            thumbnail = best.artworkUrl,
+            bestAudioUrl = options.first().url,
+            source = StreamSourceType.GAANA,
+            isFullTrack = true,
+            streams = options
+        )
+    }
+
+    private suspend fun resolveGaanaFullStreams(
+        title: String,
+        artist: String,
+        targetDurationSec: Int?
+    ): List<MusicAudioStreamOption> {
+        if (gaanaApiBaseUrl.isBlank()) return emptyList()
+        val (cleanTitle, cleanArtist, queries) = extractCleanTitleAndArtist(title, artist)
+        val normTitle = normalizeForMatch(cleanTitle)
+        if (normTitle.isEmpty() || queries.isEmpty()) return emptyList()
+        val normArtist = normalizeForMatch(cleanArtist)
+        val artistWords = normArtist.split(" ").filter { it.length > 1 }
+        val suspiciousVariants = listOf("nightcore", "karaoke", "instrumental", "8d audio", "sped up", "slowed", "ringtone")
+        val lowerReqTitle = title.lowercase(Locale.US)
+        val maxDurDiff = if (targetDurationSec != null && targetDurationSec >= 900) {
+            max(180, (targetDurationSec * 0.12).toInt())
+        } else {
+            95
+        }
+
+        return runCatching {
+            withTimeoutOrNull(6_000L) {
+                val collected = mutableListOf<Pair<Int, GaanaSongMatch>>()
+                for (q in queries.take(2)) {
+                    for (item in searchGaanaSongs(q, limit = 8)) {
+                        val itemDur = item.durationSeconds ?: 0
+                        if (targetDurationSec != null && targetDurationSec > 60 && itemDur in 1..44) continue
+                        if (targetDurationSec != null && itemDur > 0 && abs(targetDurationSec - itemDur) > maxDurDiff) continue
+
+                        val lowerRawItem = item.title.lowercase(Locale.US)
+                        if (suspiciousVariants.any { v -> lowerRawItem.contains(v) && !lowerReqTitle.contains(v) }) continue
+
+                        val itemTitle = normalizeForMatch(item.title)
+                        val titleScore = when {
+                            itemTitle == normTitle -> 65
+                            (itemTitle.contains(normTitle) || normTitle.contains(itemTitle)) &&
+                                min(itemTitle.length, normTitle.length) >= 3 -> 44
+                            else -> {
+                                val titleWords = normTitle.split(" ").filter { it.length > 1 }
+                                val hits = titleWords.count { itemTitle.contains(it) }
+                                if (titleWords.isNotEmpty() && hits == titleWords.size) 38 else min(24, hits * 8)
+                            }
+                        }
+                        if (titleScore < 38) continue
+
+                        val itemArtistsNorm = normalizeForMatch(item.artists)
+                        val artistHits = if (artistWords.isNotEmpty() && itemArtistsNorm.isNotEmpty()) {
+                            artistWords.count { itemArtistsNorm.contains(it) }
+                        } else 0
+                        if (artistWords.isNotEmpty() && artistHits == 0 && titleScore < 65) continue
+
+                        val score = titleScore + min(35, artistHits * 16)
+                        collected.add(score to item)
+                    }
+                    if (collected.any { it.first >= 75 }) break
+                }
+
+                val topMatches = collected
+                    .distinctBy { it.second.trackId.ifEmpty { it.second.seokey } }
+                    .sortedByDescending { it.first }
+                    .take(2)
+                    .map { it.second }
+
+                for (match in topMatches) {
+                    val trackId = match.trackId.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                        ?: match.seokey.takeIf { it.isNotEmpty() }?.let { fetchGaanaSongTrackId(it) }
+                        ?: continue
+                    val streamOptions = getGaanaStreamOptions(trackId)
+                    if (streamOptions.isEmpty()) continue
+                    val firstOpt = streamOptions.first()
+                    val probe = probeStreamStatus(
+                        rawUrl = firstOpt.url,
+                        sendRange = !isAdaptiveManifestOption(firstOpt)
+                    )
+                    if (probe != StreamProbeResult.BLOCKED && probe != StreamProbeResult.NOT_FOUND) {
+                        return@withTimeoutOrNull streamOptions
+                    }
+                }
+                emptyList()
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
     private fun normalizeWorkerStreamUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         return if (trimmed.startsWith("/") && apiBaseUrl.isNotBlank()) {
@@ -3600,13 +4334,35 @@ class MusicApiClient(
             }
         }
 
-        val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
-        val defaultThumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-
         fun filterExcluded(options: List<MusicAudioStreamOption>): List<MusicAudioStreamOption> {
             if (excludeUrls.isEmpty()) return options
             return options.filterNot { it.url in excludeUrls }
         }
+
+        val sanitizedHintArtist = cleanRawArtistHint(hintArtist)
+        if (videoId.startsWith("gn_") && excludeSources.none { it == StreamSourceType.GAANA }) {
+            val rawGaanaId = videoId.removePrefix("gn_").trim()
+            if (rawGaanaId.isNotEmpty() && rawGaanaId.all(Char::isDigit)) {
+                val gaanaOpts = filterExcluded(getGaanaStreamOptions(rawGaanaId))
+                if (gaanaOpts.isNotEmpty()) {
+                    val response = MusicStreamResponse(
+                        videoId = videoId,
+                        title = hintTitle.ifBlank { "Gaana Track $rawGaanaId" },
+                        artist = sanitizedHintArtist,
+                        durationSeconds = hintDurationSec,
+                        thumbnail = "",
+                        bestAudioUrl = gaanaOpts.first().url,
+                        source = StreamSourceType.GAANA,
+                        isFullTrack = true,
+                        streams = gaanaOpts
+                    )
+                    streamCache.put(videoId, response)
+                    return@coroutineScope response
+                }
+            }
+        }
+
+        val defaultThumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
         val ytExcluded = StreamSourceType.YOUTUBE in excludeSources
         val saavnExcluded = StreamSourceType.SAAVN in excludeSources
@@ -3709,7 +4465,7 @@ class MusicApiClient(
                         title = hintTitle,
                         artist = sanitizedHintArtist,
                         targetDurationSec = hintDurationSec,
-                        requireArtistMatchWhenProvided = true
+                        requireArtistMatchWhenProvided = !ytExcluded
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -3825,8 +4581,9 @@ class MusicApiClient(
 
         val allStreams = mutableListOf<MusicAudioStreamOption>()
         if (title != "Unknown Track") {
-            val ranStrictArtistSaavn = runSaavnRacer && sanitizedHintArtist.isNotBlank()
-            val saavnDeferred = if (!runSaavnRacer || ranStrictArtistSaavn || title != hintTitle || durationSeconds != null) {
+            val ranStrictArtistSaavn = runSaavnRacer && !ytExcluded && sanitizedHintArtist.isNotBlank()
+            val artistWasEnriched = sanitizedHintArtist.isBlank() && artist.isNotBlank()
+            val saavnDeferred = if (!runSaavnRacer || ranStrictArtistSaavn || artistWasEnriched || title != hintTitle || durationSeconds != null) {
                 async { resolveSaavnFullStreams(title, artist, durationSeconds) }
             } else null
             val altDef = async {
@@ -3840,11 +4597,17 @@ class MusicApiClient(
             val audiusDef = async {
                 resolveAudiusFallbackStreams(title, artist, durationSeconds)
             }
+            val gaanaDef = if (StreamSourceType.GAANA !in excludeSources || excludeUrls.isNotEmpty()) {
+                async { resolveGaanaFullStreams(title, artist, durationSeconds) }
+            } else null
             if (saavnDeferred != null) {
                 allStreams.addAll(saavnDeferred.await())
             }
             allStreams.addAll(altDef.await())
             allStreams.addAll(audiusDef.await())
+            if (gaanaDef != null) {
+                allStreams.addAll(gaanaDef.await())
+            }
         }
 
         val sortedStreams = allStreams

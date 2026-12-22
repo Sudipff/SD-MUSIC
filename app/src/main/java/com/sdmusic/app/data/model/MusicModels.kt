@@ -316,7 +316,7 @@ data class MusicChainResponse(
     val currentAlbum: MusicAlbumDetails? = null
 )
 
-enum class StreamSourceType { YOUTUBE, SAAVN, NONE }
+enum class StreamSourceType { YOUTUBE, SAAVN, GAANA, NONE }
 
 @Immutable
 data class MusicAudioStreamOption(

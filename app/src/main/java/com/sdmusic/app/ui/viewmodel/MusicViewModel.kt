@@ -75,7 +75,38 @@ sealed interface MusicScreen {
     data object Settings : MusicScreen
     data object Login : MusicScreen
     data object ListenTogether : MusicScreen
+    data object Gaana : MusicScreen
 }
+
+@Immutable
+data class GaanaBrowserUiState(
+    val apiBaseUrl: String = MusicApiClient.GAANA_API_BASE_URL,
+    val healthOk: Boolean? = null,
+    val healthMessage: String = "Tap Refresh to check API health",
+    val selectedLanguage: String = "hindi",
+    val searchQuery: String = "",
+    val submittedQuery: String = "",
+    val isLoading: Boolean = false,
+    val isResolvingStream: Boolean = false,
+    val isFallbackSearching: Boolean = false,
+    val tracks: List<MusicApiClient.GaanaSongMatch> = emptyList(),
+    val sourceLabel: String = "",
+    val statusMessage: String? = null,
+    val lastTrackTitle: String? = null,
+    val lastResolvedTrackId: String? = null,
+    val lastResolvedSeokey: String? = null,
+    val lastStreamUrl: String? = null,
+    val lastStreamMime: String? = null,
+    val lastError: String? = null,
+    val lastFailedMatch: MusicApiClient.GaanaSongMatch? = null,
+    val hasLoadedOnce: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = true,
+    val usingFallbackFeed: Boolean = false,
+    val nextGaanaPage: Int = 1,
+    val nextFallbackPage: Int = 2,
+    val fallbackQueryIndex: Int = 0
+)
 
 @Immutable
 data class ListenTogetherUiState(
@@ -268,6 +299,8 @@ class MusicViewModel(
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
 
     val listenTogetherState: StateFlow<ListenTogetherUiState> = listenTogetherSessionManager.state
+    private val _gaanaState = MutableStateFlow(GaanaBrowserUiState())
+    val gaanaState: StateFlow<GaanaBrowserUiState> = _gaanaState.asStateFlow()
     val pendingGuestControl: StateFlow<PendingGuestControlAction?> =
         listenTogetherSessionManager.pendingGuestControl
 
@@ -289,6 +322,9 @@ class MusicViewModel(
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
     private var noticeJob: Job? = null
+    private var gaanaLoadJob: Job? = null
+    private var gaanaLoadMoreJob: Job? = null
+    private var gaanaStreamJob: Job? = null
     private var lastLoadedFeedKey: String = ""
     private var lastLoadedTasteSignature: String = ""
     private var lastLoadedHadPersonalization: Boolean = false
@@ -910,6 +946,469 @@ class MusicViewModel(
     fun openListenTogether() {
         listenTogetherSessionManager.clearError()
         pushScreen(MusicScreen.ListenTogether)
+    }
+
+    // -------------------------------------------------------------------------
+    // Gaana Browser & Stream Diagnostics (Settings -> Gaana)
+    // -------------------------------------------------------------------------
+    fun openGaana() {
+        pushScreen(MusicScreen.Gaana)
+        if (!_gaanaState.value.hasLoadedOnce) {
+            refreshGaanaHealthAndTracks(_gaanaState.value.selectedLanguage)
+        }
+    }
+
+    fun updateGaanaSearchQuery(query: String) {
+        _gaanaState.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectGaanaLanguage(language: String) {
+        val safeLang = language.trim().lowercase().ifBlank { "hindi" }
+        _gaanaState.update { it.copy(selectedLanguage = safeLang, searchQuery = "", submittedQuery = "") }
+        refreshGaanaHealthAndTracks(safeLang)
+    }
+
+    private fun gaanaFallbackBrowseQuery(language: String, queryIndex: Int): String {
+        val lang = language.trim().lowercase().ifBlank { "hindi" }
+        val templates = listOf(
+            "latest $lang songs",
+            "trending $lang songs",
+            "hit $lang songs",
+            "best $lang songs",
+            "romantic $lang songs",
+            "$lang superhits",
+            "new $lang hits"
+        )
+        return templates[queryIndex.mod(templates.size)]
+    }
+
+    private fun gaanaTrackDedupKey(track: MusicApiClient.GaanaSongMatch): String {
+        val id = track.trackId.trim()
+        if (id.isNotEmpty()) return "id:$id"
+        val key = track.seokey.trim()
+        if (key.isNotEmpty()) return "key:$key"
+        return "t:${track.title.trim().lowercase()}|${track.artists.trim().lowercase()}"
+    }
+
+    fun refreshGaanaHealthAndTracks(language: String = _gaanaState.value.selectedLanguage) {
+        val safeLang = language.trim().lowercase().ifBlank { "hindi" }
+        gaanaLoadJob?.cancel()
+        gaanaLoadMoreJob?.cancel()
+        gaanaLoadJob = viewModelScope.launch(vmErrorHandler) {
+            _gaanaState.update {
+                it.copy(
+                    isLoading = true,
+                    isLoadingMore = false,
+                    hasMore = true,
+                    usingFallbackFeed = false,
+                    nextGaanaPage = 1,
+                    nextFallbackPage = 2,
+                    fallbackQueryIndex = 0,
+                    selectedLanguage = safeLang,
+                    submittedQuery = "",
+                    statusMessage = "Connecting to ${it.apiBaseUrl}…"
+                )
+            }
+            val healthDeferred = async(Dispatchers.IO) { repository.checkGaanaHealth() }
+            val tracksDeferred = async(Dispatchers.IO) { repository.getGaanaNewReleaseTracks(safeLang, page = 0) }
+            val health = healthDeferred.await()
+            val gaanaTracks = tracksDeferred.await().distinctBy(::gaanaTrackDedupKey)
+            if (gaanaTracks.isNotEmpty()) {
+                _gaanaState.update {
+                    it.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        healthOk = health.ok,
+                        healthMessage = health.message,
+                        tracks = gaanaTracks,
+                        usingFallbackFeed = false,
+                        nextGaanaPage = 1,
+                        nextFallbackPage = 1,
+                        fallbackQueryIndex = 0,
+                        hasMore = true,
+                        sourceLabel = "/api/new-releases?language=$safeLang&page=0",
+                        statusMessage = "Loaded ${gaanaTracks.size} live ${safeLang.replaceFirstChar(Char::uppercase)} tracks from Gaana API"
+                    )
+                }
+            } else {
+                val query = gaanaFallbackBrowseQuery(safeLang, 0)
+                val fallbackTracks = withContext(Dispatchers.IO) {
+                    repository.searchPlayableFallbackTracks(query, limit = 20, page = 1)
+                }.distinctBy(::gaanaTrackDedupKey)
+                _gaanaState.update {
+                    it.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        healthOk = health.ok,
+                        healthMessage = health.message,
+                        tracks = fallbackTracks,
+                        usingFallbackFeed = true,
+                        nextGaanaPage = 1,
+                        nextFallbackPage = 2,
+                        fallbackQueryIndex = 0,
+                        hasMore = fallbackTracks.isNotEmpty(),
+                        sourceLabel = if (fallbackTracks.isNotEmpty()) {
+                            "Fallback: JioSaavn (aac.saavncdn.com)"
+                        } else {
+                            "/api/new-releases?language=$safeLang&page=0"
+                        },
+                        statusMessage = if (fallbackTracks.isNotEmpty()) {
+                            "Gaana /api/new-releases blocked by WAF — showing ${fallbackTracks.size} playable ${safeLang.replaceFirstChar(Char::uppercase)} songs via JioSaavn fallback"
+                        } else {
+                            "Gaana /api/new-releases returned no tracks and fallback is unavailable"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitGaanaSearch(rawQuery: String = _gaanaState.value.searchQuery) {
+        val clean = rawQuery.trim()
+        if (clean.isEmpty()) {
+            refreshGaanaHealthAndTracks(_gaanaState.value.selectedLanguage)
+            return
+        }
+        gaanaLoadJob?.cancel()
+        gaanaLoadMoreJob?.cancel()
+        gaanaLoadJob = viewModelScope.launch(vmErrorHandler) {
+            _gaanaState.update {
+                it.copy(
+                    isLoading = true,
+                    isLoadingMore = false,
+                    hasMore = true,
+                    usingFallbackFeed = false,
+                    nextGaanaPage = 1,
+                    nextFallbackPage = 2,
+                    fallbackQueryIndex = 0,
+                    searchQuery = rawQuery,
+                    submittedQuery = clean,
+                    statusMessage = "Searching '$clean' via /api/search…"
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                repository.searchGaanaSongsDetailed(clean, limit = 20)
+            }
+            val gaanaTracks = result.tracks.distinctBy(::gaanaTrackDedupKey)
+            if (gaanaTracks.isNotEmpty()) {
+                _gaanaState.update {
+                    it.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        tracks = gaanaTracks,
+                        usingFallbackFeed = false,
+                        nextFallbackPage = 1,
+                        hasMore = true,
+                        sourceLabel = "/api/search?q=$clean",
+                        statusMessage = "Found ${gaanaTracks.size} song(s) for '$clean'"
+                    )
+                }
+            } else {
+                val fallbackTracks = withContext(Dispatchers.IO) {
+                    repository.searchPlayableFallbackTracks(clean, limit = 20, page = 1)
+                }.distinctBy(::gaanaTrackDedupKey)
+                val gaanaErr = result.errorMessage ?: "No matching songs returned by Gaana API"
+                _gaanaState.update {
+                    it.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        tracks = fallbackTracks,
+                        usingFallbackFeed = true,
+                        nextFallbackPage = 2,
+                        hasMore = fallbackTracks.isNotEmpty(),
+                        sourceLabel = if (fallbackTracks.isNotEmpty()) {
+                            "Fallback: JioSaavn (aac.saavncdn.com)"
+                        } else {
+                            "/api/search?q=$clean"
+                        },
+                        statusMessage = if (fallbackTracks.isNotEmpty()) {
+                            "$gaanaErr — showing ${fallbackTracks.size} playable song(s) via JioSaavn fallback"
+                        } else {
+                            gaanaErr
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMoreGaanaTracks() {
+        val snap = _gaanaState.value
+        if (snap.isLoading || snap.isLoadingMore || !snap.hasMore || snap.tracks.isEmpty()) return
+        gaanaLoadMoreJob = viewModelScope.launch(vmErrorHandler) {
+            _gaanaState.update { it.copy(isLoadingMore = true) }
+            val existingKeys = snap.tracks.mapTo(HashSet(), ::gaanaTrackDedupKey)
+
+            // 1) Browse mode on Gaana API first: request next page of /api/new-releases
+            if (!snap.usingFallbackFeed && snap.submittedQuery.isBlank()) {
+                val nextPage = snap.nextGaanaPage
+                val fetched = withContext(Dispatchers.IO) {
+                    repository.getGaanaNewReleaseTracks(snap.selectedLanguage, page = nextPage)
+                }
+                val newTracks = fetched.filter { existingKeys.add(gaanaTrackDedupKey(it)) }
+                if (newTracks.isNotEmpty()) {
+                    _gaanaState.update {
+                        it.copy(
+                            isLoadingMore = false,
+                            tracks = it.tracks + newTracks,
+                            nextGaanaPage = nextPage + 1,
+                            hasMore = true,
+                            sourceLabel = "/api/new-releases?language=${snap.selectedLanguage}&page=$nextPage"
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            // 2) Seamless unlimited pagination via JioSaavn fallback
+            val isSearchMode = snap.submittedQuery.isNotBlank()
+            var qIdx = snap.fallbackQueryIndex
+            var fbPage = snap.nextFallbackPage.coerceAtLeast(1)
+            val appended = mutableListOf<MusicApiClient.GaanaSongMatch>()
+            var attempts = 0
+            while (appended.isEmpty() && attempts < (if (isSearchMode) 2 else 3)) {
+                val query = if (isSearchMode) {
+                    snap.submittedQuery
+                } else {
+                    gaanaFallbackBrowseQuery(snap.selectedLanguage, qIdx)
+                }
+                val batch = withContext(Dispatchers.IO) {
+                    repository.searchPlayableFallbackTracks(query, limit = 20, page = fbPage)
+                }
+                val unique = batch.filter { existingKeys.add(gaanaTrackDedupKey(it)) }
+                if (unique.isNotEmpty()) {
+                    appended.addAll(unique)
+                    fbPage += 1
+                    break
+                } else if (isSearchMode) {
+                    if (batch.isEmpty()) break
+                    fbPage += 1
+                } else {
+                    qIdx += 1
+                    fbPage = 1
+                }
+                attempts += 1
+            }
+
+            _gaanaState.update {
+                val updatedTracks = if (appended.isNotEmpty()) it.tracks + appended else it.tracks
+                val moreAvailable = appended.isNotEmpty() || (!isSearchMode && qIdx < 14)
+                it.copy(
+                    isLoadingMore = false,
+                    usingFallbackFeed = true,
+                    tracks = updatedTracks,
+                    nextFallbackPage = fbPage,
+                    fallbackQueryIndex = qIdx,
+                    hasMore = moreAvailable,
+                    sourceLabel = if (appended.isNotEmpty()) {
+                        "Fallback: JioSaavn (aac.saavncdn.com)"
+                    } else {
+                        it.sourceLabel
+                    }
+                )
+            }
+        }
+    }
+
+    private fun startDirectStreamPlayback(
+        match: MusicApiClient.GaanaSongMatch,
+        rawIdForQueue: String,
+        streamResponse: MusicStreamResponse,
+        gaanaErrorNote: String? = null
+    ) {
+        val cleanId = rawIdForQueue.trim()
+        val queueVideoId = when {
+            MusicApiClient.isValidVideoId(cleanId) -> cleanId
+            cleanId.isNotEmpty() && ("gn_$cleanId").let(MusicApiClient::isValidVideoId) -> "gn_$cleanId"
+            else -> "gn_${cleanId.padStart(5, '0')}".take(16)
+        }
+        val finalResponse = streamResponse.copy(
+            videoId = queueVideoId,
+            title = match.title,
+            artist = match.artists.ifBlank { streamResponse.artist.ifBlank { "Music" } },
+            durationSeconds = match.durationSeconds ?: streamResponse.durationSeconds,
+            thumbnail = match.artworkUrl.ifBlank { streamResponse.thumbnail }
+        )
+        repository.cacheResolvedStream(queueVideoId, finalResponse)
+        val queueTrack = QueueTrack(
+            videoId = queueVideoId,
+            title = finalResponse.title,
+            artist = finalResponse.artist,
+            durationSeconds = finalResponse.durationSeconds,
+            thumbnail = finalResponse.thumbnail
+        )
+        val firstOpt = finalResponse.streams.first()
+        _gaanaState.update {
+            it.copy(
+                isResolvingStream = false,
+                lastResolvedTrackId = match.trackId.ifBlank { null },
+                lastResolvedSeokey = match.seokey.ifBlank { null },
+                lastStreamUrl = firstOpt.url,
+                lastStreamMime = firstOpt.mimeType,
+                lastError = gaanaErrorNote,
+                lastFailedMatch = null
+            )
+        }
+        playTracksQueue(listOf(queueTrack), 0, openPlayer = true)
+    }
+
+    fun playGaanaTrack(match: MusicApiClient.GaanaSongMatch) {
+        gaanaStreamJob?.cancel()
+        gaanaStreamJob = viewModelScope.launch(vmErrorHandler) {
+            _gaanaState.update {
+                it.copy(
+                    isResolvingStream = true,
+                    lastTrackTitle = match.title,
+                    lastResolvedTrackId = match.trackId.ifBlank { null },
+                    lastResolvedSeokey = match.seokey.ifBlank { null },
+                    lastStreamUrl = null,
+                    lastStreamMime = null,
+                    lastError = null,
+                    lastFailedMatch = null
+                )
+            }
+            // Fallback catalog tracks (sv_*) already come from JioSaavn: resolve directly via aac.saavncdn.com / Audius
+            if (match.trackId.startsWith("sv_")) {
+                val direct = withContext(Dispatchers.IO) {
+                    repository.resolveDirectPlayableFallback(
+                        title = match.title,
+                        artist = match.artists,
+                        durationSeconds = match.durationSeconds,
+                        thumbnail = match.artworkUrl
+                    )
+                }
+                if (direct != null) {
+                    startDirectStreamPlayback(
+                        match = match,
+                        rawIdForQueue = match.trackId,
+                        streamResponse = direct,
+                        gaanaErrorNote = null
+                    )
+                    showNotice("Playing \"${match.title}\" via ${direct.source.name}")
+                } else {
+                    playGaanaTrackViaFallback(match)
+                }
+                return@launch
+            }
+
+            val check = withContext(Dispatchers.IO) {
+                repository.resolveGaanaTrackForPlayback(match, preferredQuality = "high")
+            }
+            val firstOption = check.options.firstOrNull()
+            if (firstOption != null) {
+                val cleanTrackId = check.trackId
+                val queueVideoId = when {
+                    cleanTrackId.isNotEmpty() && ("gn_$cleanTrackId").let(MusicApiClient::isValidVideoId) -> "gn_$cleanTrackId"
+                    MusicApiClient.isValidVideoId(cleanTrackId) -> cleanTrackId
+                    else -> "gn_${cleanTrackId.padStart(5, '0')}".take(16)
+                }
+                val streamResponse = MusicStreamResponse(
+                    videoId = queueVideoId,
+                    title = match.title,
+                    artist = match.artists.ifBlank { "Gaana" },
+                    durationSeconds = match.durationSeconds,
+                    thumbnail = match.artworkUrl,
+                    bestAudioUrl = firstOption.url,
+                    source = StreamSourceType.GAANA,
+                    isFullTrack = true,
+                    streams = check.options
+                )
+                startDirectStreamPlayback(
+                    match = match.copy(trackId = check.trackId.ifBlank { match.trackId }),
+                    rawIdForQueue = queueVideoId,
+                    streamResponse = streamResponse,
+                    gaanaErrorNote = null
+                )
+            } else {
+                val gaanaErr = check.errorMessage ?: "Failed to get stream URL"
+                val directFallback = withContext(Dispatchers.IO) {
+                    repository.resolveDirectPlayableFallback(
+                        title = match.title,
+                        artist = match.artists,
+                        durationSeconds = match.durationSeconds,
+                        thumbnail = match.artworkUrl
+                    )
+                }
+                if (directFallback != null) {
+                    val queueId = check.trackId.takeIf { it.isNotBlank() }?.let { "gn_$it" } ?: "sv_${match.seokey}"
+                    startDirectStreamPlayback(
+                        match = match.copy(trackId = check.trackId.ifBlank { match.trackId }),
+                        rawIdForQueue = queueId,
+                        streamResponse = directFallback,
+                        gaanaErrorNote = "Gaana failed ($gaanaErr) — playing via ${directFallback.source.name} fallback"
+                    )
+                    showNotice("Gaana unavailable — playing via ${directFallback.source.name}")
+                } else {
+                    _gaanaState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            lastResolvedTrackId = check.trackId.ifBlank { null },
+                            lastResolvedSeokey = check.seokey.ifBlank { null },
+                            lastStreamUrl = null,
+                            lastStreamMime = null,
+                            lastError = gaanaErr,
+                            lastFailedMatch = match
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun playGaanaTrackViaFallback(match: MusicApiClient.GaanaSongMatch) {
+        gaanaStreamJob?.cancel()
+        gaanaStreamJob = viewModelScope.launch(vmErrorHandler) {
+            _gaanaState.update { it.copy(isFallbackSearching = true, isResolvingStream = false) }
+            val directFallback = withContext(Dispatchers.IO) {
+                repository.resolveDirectPlayableFallback(
+                    title = match.title,
+                    artist = match.artists,
+                    durationSeconds = match.durationSeconds,
+                    thumbnail = match.artworkUrl
+                )
+            }
+            if (directFallback != null) {
+                _gaanaState.update { it.copy(isFallbackSearching = false) }
+                startDirectStreamPlayback(
+                    match = match,
+                    rawIdForQueue = match.trackId.ifBlank { "sv_fallback" },
+                    streamResponse = directFallback,
+                    gaanaErrorNote = "Playing via ${directFallback.source.name} fallback"
+                )
+                showNotice("Playing fallback for \"${match.title}\"")
+                return@launch
+            }
+            val query = listOf(match.title, match.artists).filter { it.isNotBlank() }.joinToString(" ")
+            val found: MusicSearchItem? = withContext(Dispatchers.IO) {
+                runCatching {
+                    repository.search(
+                        query = query,
+                        source = preferences.value.searchSource,
+                        filter = "songs"
+                    ).results.firstOrNull { !it.videoId.isNullOrBlank() }
+                }.getOrNull() ?: runCatching {
+                    repository.search(
+                        query = query,
+                        source = MusicSearchSource.YOUTUBE,
+                        filter = ""
+                    ).results.firstOrNull { !it.videoId.isNullOrBlank() }
+                }.getOrNull()
+            }
+            _gaanaState.update { it.copy(isFallbackSearching = false) }
+            val track = found?.toQueueTrack()
+            if (track != null) {
+                playTracksQueue(listOf(track), 0, openPlayer = true)
+                showNotice("Playing fallback for \"${match.title}\"")
+            } else {
+                _gaanaState.update {
+                    it.copy(
+                        lastError = "All sources (Gaana, JioSaavn, Audius, YouTube) failed for \"${match.title}\".",
+                        lastFailedMatch = match
+                    )
+                }
+                showErrorNotice("No fallback track found for \"${match.title}\".")
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

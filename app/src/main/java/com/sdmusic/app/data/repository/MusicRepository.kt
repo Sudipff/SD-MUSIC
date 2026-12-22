@@ -201,6 +201,52 @@ class MusicRepository(
         api.evictStreamCache(videoId)
     }
 
+    fun cacheResolvedStream(videoId: String, response: MusicStreamResponse) {
+        api.cacheResolvedStream(videoId, response)
+    }
+
+    suspend fun checkGaanaHealth(): MusicApiClient.GaanaHealthStatus = withContext(Dispatchers.IO) {
+        api.checkGaanaHealth()
+    }
+
+    suspend fun getGaanaNewReleaseTracks(
+        language: String = "hindi",
+        page: Int = 0
+    ): List<MusicApiClient.GaanaSongMatch> = withContext(Dispatchers.IO) {
+        api.getGaanaNewReleaseTracks(language, page)
+    }
+
+    suspend fun searchGaanaSongsDetailed(
+        query: String,
+        limit: Int = 15
+    ): MusicApiClient.GaanaSearchResult = withContext(Dispatchers.IO) {
+        api.searchGaanaSongsDetailed(query, limit)
+    }
+
+    suspend fun resolveGaanaTrackForPlayback(
+        match: MusicApiClient.GaanaSongMatch,
+        preferredQuality: String = "high"
+    ): MusicApiClient.GaanaStreamCheckResult = withContext(Dispatchers.IO) {
+        api.resolveGaanaTrackForPlayback(match, preferredQuality)
+    }
+
+    suspend fun searchPlayableFallbackTracks(
+        query: String,
+        limit: Int = 20,
+        page: Int = 1
+    ): List<MusicApiClient.GaanaSongMatch> = withContext(Dispatchers.IO) {
+        api.searchPlayableFallbackTracks(query, limit, page)
+    }
+
+    suspend fun resolveDirectPlayableFallback(
+        title: String,
+        artist: String = "",
+        durationSeconds: Int? = null,
+        thumbnail: String = ""
+    ): MusicStreamResponse? = withContext(Dispatchers.IO) {
+        api.resolveDirectPlayableFallback(title, artist, durationSeconds, thumbnail)
+    }
+
     fun discoveryCacheSizeBytes(): Long = diskCacheStore?.totalSizeBytes() ?: 0L
 
     suspend fun clearDiscoveryAndSearchCaches() {

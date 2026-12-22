@@ -604,6 +604,171 @@ class PlaybackReliabilityAndNoFalseHideTest {
         )
     }
 
+    @Test
+    fun smartRetryAfterYouTubeFailureUsesRelaxedJioSaavnOverSoftYouTubeFallback() = runBlocking {
+        val failedYtUrl = "https://rr1---dead.googlevideo.com/videoplayback?id=ytfail&c=ANDROID"
+        val workingSaavnUrl = "https://aac.saavncdn.com/retry/moneri_320.mp4"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val host = req.url.host.lowercase()
+            val call = req.url.queryParameter("__call").orEmpty()
+
+            when {
+                url.contains("youtubei/v1/player") -> {
+                    jsonResponse(
+                        req,
+                        """
+                        {
+                          "playabilityStatus": {"status": "OK"},
+                          "videoDetails": {"title": "Moneri Manush", "author": "SVF Productions", "lengthSeconds": "240"},
+                          "streamingData": {
+                            "adaptiveFormats": [
+                              {"itag": 140, "url": "$failedYtUrl", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000}
+                            ]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                }
+                host.contains("jiosaavn.com") && call == "search.getResults" -> {
+                    Thread.sleep(60L)
+                    jsonResponse(
+                        req,
+                        """
+                        {
+                          "results": [
+                            {
+                              "title": "Moneri Manush",
+                              "subtitle": "Arijit Singh",
+                              "more_info": {
+                                "encrypted_media_url": "ENC_RETRY",
+                                "duration": "240",
+                                "artistMap": {
+                                  "primary_artists": [{"name": "Arijit Singh"}]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                }
+                host.contains("jiosaavn.com") && call == "song.generateAuthToken" -> {
+                    val bitrate = req.url.queryParameter("bitrate") ?: "320"
+                    val signed = workingSaavnUrl.replace("_320.mp4", "_${bitrate}.mp4")
+                    jsonResponse(req, """{"auth_url":"$signed"}""")
+                }
+                host == "aac.saavncdn.com" || host.contains("googlevideo.com") -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "ytRetrySvn1",
+            hintTitle = "Moneri Manush",
+            hintArtist = "SVF Productions",
+            bypassCache = true,
+            hintDurationSec = 240,
+            excludeSources = setOf(StreamSourceType.YOUTUBE),
+            preferAlternateClientOrder = true
+        )
+
+        assertEquals(StreamSourceType.SAAVN, result.source)
+        assertEquals(workingSaavnUrl, result.bestAudioUrl)
+    }
+
+    @Test
+    fun jioSaavnMatchesDashSeparatedTitleMovieFormat() = runBlocking {
+        val workingAacUrl = "https://aac.saavncdn.com/dash/kesariya_320.mp4"
+        val queriedTerms = CopyOnWriteArrayList<String>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host.lowercase()
+            val call = req.url.queryParameter("__call").orEmpty()
+
+            when {
+                req.url.toString().contains("youtubei/v1/player") -> {
+                    jsonResponse(req, """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""")
+                }
+                host.contains("jiosaavn.com") && call == "search.getResults" -> {
+                    val q = req.url.queryParameter("q").orEmpty()
+                    queriedTerms.add(q)
+                    if (q.contains("Kesariya", ignoreCase = true)) {
+                        jsonResponse(
+                            req,
+                            """
+                            {
+                              "results": [
+                                {
+                                  "title": "Kesariya",
+                                  "subtitle": "Arijit Singh",
+                                  "more_info": {
+                                    "encrypted_media_url": "ENC_KESARIYA_DASH",
+                                    "duration": "268",
+                                    "artistMap": {
+                                      "primary_artists": [{"name": "Arijit Singh"}]
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+                    } else {
+                        jsonResponse(req, """{"results":[]}""")
+                    }
+                }
+                host.contains("jiosaavn.com") && call == "song.generateAuthToken" -> {
+                    val bitrate = req.url.queryParameter("bitrate") ?: "320"
+                    val signed = workingAacUrl.replace("_320.mp4", "_${bitrate}.mp4")
+                    jsonResponse(req, """{"auth_url":"$signed"}""")
+                }
+                host == "aac.saavncdn.com" -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "dashTitle01",
+            hintTitle = "Kesariya - Brahmastra | Ranbir Kapoor",
+            hintArtist = "Arijit Singh",
+            hintDurationSec = 268
+        )
+
+        assertEquals(StreamSourceType.SAAVN, result.source)
+        assertEquals(workingAacUrl, result.bestAudioUrl)
+        assertTrue(queriedTerms.any { it.contains("Kesariya", ignoreCase = true) })
+    }
+
     private fun setupAndroidTestContext(isOnline: Boolean): Context {
         val context = ApplicationProvider.getApplicationContext<Context>()
         Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(

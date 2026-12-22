@@ -45,4 +45,13 @@
     <string name="cd_close_mini_player">Close player</string>
     <string name="cd_expand_liquid_glass">Expand Liquid Glass options</string>
     <string name="cd_collapse_liquid_glass">Collapse Liquid Glass options</string>
+    <string name="gaana_title">Gaana</string>
+    <string name="gaana_settings_subtitle">Search &amp; test gaana-api.sudipdebnathgff1.workers.dev/api streams</string>
+    <string name="gaana_search_hint">Search songs on Gaana…</string>
+    <string name="gaana_refresh_cd">Refresh Gaana API status and songs</string>
+    <string name="gaana_clear_search_cd">Clear search</string>
+    <string name="gaana_search_action">Search</string>
+    <string name="gaana_play_fallback_action">Play via Fallback</string>
+    <string name="gaana_empty_tracks">No songs returned for this request.</string>
+    <string name="gaana_resolving_stream">Resolving track_id &amp; HLS stream…</string>
 </resources>
