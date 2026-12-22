@@ -184,7 +184,18 @@ object ErrorMapper {
                 isRetryable = true
             )
 
-            is AppException.HttpStatusException -> mapHttpStatus(throwable.statusCode)
+            is AppException.HttpStatusException -> {
+                if (throwable.statusCode == 403 && throwable.endpoint.contains("youtubei/v1/player", ignoreCase = true)) {
+                    UiError(
+                        category = ErrorCategory.SERVER,
+                        title = "Verification required",
+                        message = "YouTube requested bot verification (LOGIN_REQUIRED) for this track and no alternate audio source matched. Try another track or tap Retry.",
+                        isRetryable = true
+                    )
+                } else {
+                    mapHttpStatus(throwable.statusCode)
+                }
+            }
 
             is SecurityException -> UiError(
                 category = ErrorCategory.PERMISSION,

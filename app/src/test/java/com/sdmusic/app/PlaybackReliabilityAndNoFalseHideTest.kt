@@ -452,6 +452,158 @@ class PlaybackReliabilityAndNoFalseHideTest {
         assertEquals(TrackAudioStatusDoc.STATUS_UNPLAYABLE, trueUnplayableDoc.normalizedEffectiveStatus())
     }
 
+    @Test
+    fun jioSaavnBlockedWebCdnFallsBackToReachableDirectAacUrl() = runBlocking {
+        val blockedWebUrl = "https://web.saavncdn.com/999/hit_song_320.mp4?Expires=999999&Signature=dead"
+        val workingAacUrl = "https://aac.saavncdn.com/999/hit_song_320.mp4"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val host = req.url.host.lowercase()
+            val call = req.url.queryParameter("__call").orEmpty()
+
+            when {
+                host.contains("jiosaavn.com") && call == "search.getResults" -> {
+                    jsonResponse(
+                        req,
+                        """
+                        {
+                          "results": [
+                            {
+                              "title": "Kesariya",
+                              "subtitle": "Arijit Singh",
+                              "more_info": {
+                                "encrypted_media_url": "ENC_KESARIYA",
+                                "duration": "268",
+                                "artistMap": {
+                                  "primary_artists": [{"name": "Arijit Singh"}]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                }
+                host.contains("jiosaavn.com") && call == "song.generateAuthToken" -> {
+                    val bitrate = req.url.queryParameter("bitrate") ?: "320"
+                    val signed = blockedWebUrl.replace("_320.mp4", "_${bitrate}.mp4")
+                    jsonResponse(req, """{"auth_url":"$signed"}""")
+                }
+                host == "web.saavncdn.com" -> {
+                    jsonResponse(req, "Forbidden", code = 403)
+                }
+                host == "aac.saavncdn.com" -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02, 0x03).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                url.contains("youtubei/v1/player") -> {
+                    jsonResponse(req, """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""")
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "saavnWeb403",
+            hintTitle = "Kesariya",
+            hintArtist = "Arijit Singh",
+            hintDurationSec = 268
+        )
+
+        assertEquals(StreamSourceType.SAAVN, result.source)
+        assertEquals(workingAacUrl, result.bestAudioUrl)
+        assertFalse(
+            "Blocked web.saavncdn.com URLs must be dropped after 403 probe",
+            result.streams.any { it.url.contains("web.saavncdn.com") }
+        )
+        assertTrue(result.streams.all { it.url.contains("aac.saavncdn.com") })
+    }
+
+    @Test
+    fun singleTrackWithEndlessQueueDoesNotAutoSkipAndDistinctHostFallbackRemainsSelectable() {
+        val context = setupAndroidTestContext(isOnline = true)
+        val viewModel = buildViewModel(context, Interceptor { chain -> jsonResponse(chain.request(), "{}") })
+        val controllerField = MusicViewModel::class.java.getDeclaredField("playerController").apply {
+            isAccessible = true
+        }
+        val controller = controllerField.get(viewModel) as MusicPlayerController
+        val stateField = MusicPlayerController::class.java.getDeclaredField("_state").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+        val attemptedField = MusicPlayerController::class.java.getDeclaredField("attemptedFallbackStreamIndices").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val attemptedIndices = attemptedField.get(controller) as MutableSet<Int>
+        val failedUrlsField = MusicPlayerController::class.java.getDeclaredField("failedStreamUrls").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val failedUrls = failedUrlsField.get(controller) as MutableSet<String>
+
+        val singleTrack = QueueTrack("single0001", "Single Song", "Artist", durationSeconds = 210)
+        stateFlow.value = stateFlow.value.copy(
+            queue = listOf(singleTrack),
+            currentTrackIndex = 0,
+            activeTrack = singleTrack,
+            endlessQueue = true
+        )
+        assertFalse(
+            "Single-track failure must never auto-skip away from user's selected song even when endlessQueue=true",
+            controller.canAutoSkipToNextTrack()
+        )
+
+        val streams = listOf(
+            com.sdmusic.app.data.model.MusicAudioStreamOption(
+                url = "https://web.saavncdn.com/track_320.mp4",
+                mimeType = "audio/mp4",
+                bitrate = 320_000,
+                audioQuality = "High (320k)",
+                source = StreamSourceType.SAAVN
+            ),
+            com.sdmusic.app.data.model.MusicAudioStreamOption(
+                url = "https://web.saavncdn.com/track_160.mp4",
+                mimeType = "audio/mp4",
+                bitrate = 160_000,
+                audioQuality = "Standard (160k)",
+                source = StreamSourceType.SAAVN
+            ),
+            com.sdmusic.app.data.model.MusicAudioStreamOption(
+                url = "https://aac.saavncdn.com/track_320.mp4",
+                mimeType = "audio/mp4",
+                bitrate = 320_000,
+                audioQuality = "High (320k)",
+                source = StreamSourceType.SAAVN
+            )
+        )
+        attemptedIndices.clear()
+        attemptedIndices.addAll(listOf(0, 1))
+        failedUrls.clear()
+        failedUrls.add("https://web.saavncdn.com/track_320.mp4")
+        failedUrls.add("https://web.saavncdn.com/track_160.mp4")
+
+        val nextIdx = controller.pickNextFallbackStreamIndex(streams, currentIdx = 1)
+        assertEquals(
+            "Distinct working host aac.saavncdn.com must still be selected even after 2 failed web.saavncdn.com attempts",
+            2,
+            nextIdx
+        )
+    }
+
     private fun setupAndroidTestContext(isOnline: Boolean): Context {
         val context = ApplicationProvider.getApplicationContext<Context>()
         Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(

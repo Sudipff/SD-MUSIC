@@ -648,7 +648,9 @@ class MusicPlayerController(
                         "SdMusicStream",
                         "Playback error HTTP ${httpCode ?: "timeout"} videoId=${activeTrack?.videoId} source=${failedOption.source}; attempting smart recovery"
                     )
-                    failedStreamSources.add(failedOption.source)
+                    if (!hasUntriedDistinctHostForSource(streams, failedOption.source)) {
+                        failedStreamSources.add(failedOption.source)
+                    }
                 }
             }
 
@@ -761,8 +763,15 @@ class MusicPlayerController(
                                         playbackError = mapped
                                     )
                                 }
-                                if (!userPausedPlayback && !isListenTogetherGuest) {
-                                    scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId, allowOnlineRetry = true)
+                                if (!userPausedPlayback && !isListenTogetherGuest &&
+                                    (!isOnline || mapped.code == PlaybackErrorCode.NETWORK || mapped.code == PlaybackErrorCode.TIMEOUT)
+                                ) {
+                                    scheduleOfflineReconnectCheck(
+                                        activeTrack.videoId,
+                                        sessionId,
+                                        allowOnlineRetry = isOnline &&
+                                            (mapped.code == PlaybackErrorCode.NETWORK || mapped.code == PlaybackErrorCode.TIMEOUT)
+                                    )
                                 }
                                 SdMusicPlaybackService.refreshNotification()
                             }
@@ -787,14 +796,21 @@ class MusicPlayerController(
                 }
             }
 
-            if (activeTrack != null && !_state.value.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest) {
+            val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
+            if (activeTrack != null && !_state.value.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest &&
+                (!isOnline || mapped.code == PlaybackErrorCode.NETWORK || mapped.code == PlaybackErrorCode.TIMEOUT)
+            ) {
                 val sessionId = playbackSessionCounter.get()
                 if (!isOnline) {
                     pausedForNetworkDrop = true
                 }
-                scheduleOfflineReconnectCheck(activeTrack.videoId, sessionId, allowOnlineRetry = isOnline)
+                scheduleOfflineReconnectCheck(
+                    activeTrack.videoId,
+                    sessionId,
+                    allowOnlineRetry = isOnline &&
+                        (mapped.code == PlaybackErrorCode.NETWORK || mapped.code == PlaybackErrorCode.TIMEOUT)
+                )
             }
-            val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
             _state.update {
                 it.copy(
                     streamLoading = false,
@@ -845,26 +861,72 @@ class MusicPlayerController(
             lowerUrl.contains(".ism")
     }
 
-    private fun pickNextFallbackStreamIndex(
+    private fun streamHostKey(rawUrl: String): String {
+        val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return ""
+        val host = parsed.host?.lowercase().orEmpty()
+        if (host.isEmpty()) return ""
+        val isProxy = parsed.encodedPath?.endsWith("/api/proxy", ignoreCase = true) == true
+        return if (isProxy) "$host/proxy" else host
+    }
+
+    private fun hasUntriedDistinctHostForSource(
+        streams: List<MusicAudioStreamOption>,
+        source: StreamSourceType
+    ): Boolean {
+        val failedHosts = (
+            attemptedFallbackStreamIndices.mapNotNull { streams.getOrNull(it)?.url?.let(::streamHostKey) } +
+                failedStreamUrls.map(::streamHostKey)
+            ).filter { it.isNotEmpty() }.toSet()
+        return streams.indices.any { idx ->
+            idx !in attemptedFallbackStreamIndices &&
+                streams[idx].source == source &&
+                streams[idx].url !in failedStreamUrls &&
+                streamHostKey(streams[idx].url).let { it.isNotEmpty() && it !in failedHosts }
+        }
+    }
+
+    internal fun pickNextFallbackStreamIndex(
         streams: List<MusicAudioStreamOption>,
         currentIdx: Int = _state.value.selectedStreamIdx
     ): Int? {
         if (streams.isEmpty()) return null
         val untriedDifferentSource = streams.indices.firstOrNull { idx ->
-            idx !in attemptedFallbackStreamIndices && streams[idx].source !in failedStreamSources
+            idx != currentIdx &&
+                idx !in attemptedFallbackStreamIndices &&
+                streams[idx].source !in failedStreamSources &&
+                streams[idx].url !in failedStreamUrls
         }
         if (untriedDifferentSource != null) return untriedDifferentSource
 
+        val triedHostKeys = (
+            attemptedFallbackStreamIndices.mapNotNull { streams.getOrNull(it)?.url?.let(::streamHostKey) } +
+                failedStreamUrls.map(::streamHostKey) +
+                listOfNotNull(streams.getOrNull(currentIdx)?.url?.let(::streamHostKey))
+            ).filter { it.isNotEmpty() }.toSet()
+
+        val untriedDistinctHost = streams.indices.firstOrNull { idx ->
+            idx != currentIdx &&
+                idx !in attemptedFallbackStreamIndices &&
+                streams[idx].url !in failedStreamUrls &&
+                streamHostKey(streams[idx].url).let { it.isNotEmpty() && it !in triedHostKeys }
+        }
+        if (untriedDistinctHost != null) return untriedDistinctHost
+
         // Always try untried adaptive manifests (HLS/DASH) or distinct containers before smart retry
         val untriedManifest = streams.indices.firstOrNull { idx ->
-            idx !in attemptedFallbackStreamIndices && isAdaptiveManifestStream(streams[idx])
+            idx != currentIdx &&
+                idx !in attemptedFallbackStreamIndices &&
+                streams[idx].url !in failedStreamUrls &&
+                isAdaptiveManifestStream(streams[idx])
         }
         if (untriedManifest != null) return untriedManifest
 
         val currentMime = streams.getOrNull(currentIdx)?.mimeType?.substringBefore(';')?.lowercase()
         val untriedDifferentContainer = if (!currentMime.isNullOrBlank()) {
             streams.indices.firstOrNull { idx ->
-                idx !in attemptedFallbackStreamIndices &&
+                idx != currentIdx &&
+                    idx !in attemptedFallbackStreamIndices &&
+                    streams[idx].url !in failedStreamUrls &&
                     !streams[idx].mimeType.substringBefore(';').equals(currentMime, ignoreCase = true)
             }
         } else {
@@ -877,7 +939,11 @@ class MusicPlayerController(
             return null
         }
 
-        return streams.indices.firstOrNull { it !in attemptedFallbackStreamIndices }
+        return streams.indices.firstOrNull {
+            it != currentIdx &&
+                it !in attemptedFallbackStreamIndices &&
+                streams[it].url !in failedStreamUrls
+        }
     }
 
     init {
@@ -959,9 +1025,6 @@ class MusicPlayerController(
                 val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
                 if (onlineNow && (pausedForNetworkDrop || allowOnlineRetry)) {
                     pausedForNetworkDrop = false
-                    if (allowOnlineRetry && consecutiveAutoSkipCount >= MAX_CONSECUTIVE_AUTO_SKIPS) {
-                        consecutiveAutoSkipCount = 0
-                    }
                     retryCurrentTrack()
                     return@launch
                 }
@@ -977,10 +1040,6 @@ class MusicPlayerController(
                     pausedForNetworkDrop = false
                     consecutiveAutoSkipCount += 1
                     playNextTrack(fromAutoEnd = false, isAutoSkip = true)
-                } else if (onlineNow && _state.value.endlessQueue && _state.value.queue.isNotEmpty() && canAutoSkipToNextTrack()) {
-                    pausedForNetworkDrop = false
-                    consecutiveAutoSkipCount = 0
-                    playNextTrack(fromAutoEnd = true)
                 }
             }
         }
@@ -1468,15 +1527,11 @@ class MusicPlayerController(
         )
     }
 
-    private fun canAutoSkipToNextTrack(): Boolean {
+    internal fun canAutoSkipToNextTrack(): Boolean {
         if (consecutiveAutoSkipCount >= MAX_CONSECUTIVE_AUTO_SKIPS) return false
         val st = _state.value
-        if (st.queue.size > 1 &&
+        return st.queue.size > 1 &&
             (st.repeatMode == RepeatMode.ALL || st.currentTrackIndex < st.queue.lastIndex || st.shuffleEnabled || st.endlessQueue)
-        ) {
-            return true
-        }
-        return st.endlessQueue && st.queue.size == 1
     }
 
     override fun shouldRetryActiveTrackOnPlay(currentMediaId: String?): Boolean {
@@ -2308,8 +2363,9 @@ class MusicPlayerController(
                             playbackError = err
                         )
                     }
-                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest) {
-                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = onlineNow)
+                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest && !onlineNow) {
+                        pausedForNetworkDrop = true
+                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = false)
                     }
                     SdMusicPlaybackService.refreshNotification()
                 } else {
@@ -2481,8 +2537,9 @@ class MusicPlayerController(
                             playbackError = playbackErr
                         )
                     }
-                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest) {
-                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = onlineNow)
+                    if (!isOfflineSource && !userPausedPlayback && !isListenTogetherGuest && !onlineNow) {
+                        pausedForNetworkDrop = true
+                        scheduleOfflineReconnectCheck(track.videoId, sessionId, allowOnlineRetry = false)
                     }
                     SdMusicPlaybackService.refreshNotification()
                 }
@@ -2893,6 +2950,11 @@ class MusicPlayerController(
         stableCacheKey: String,
         sessionId: Int
     ) {
+        val durationSec = maxOf(track.durationSeconds ?: 0, _progressState.value.durationSec.toInt())
+        if (durationSec >= 1200 && !autoSaveSongsEnabled) {
+            fullTrackCacheJob?.cancel()
+            return
+        }
         if (cachedFullTrackKey == stableCacheKey &&
             (fullTrackCacheJob?.isActive == true || _state.value.isActiveTrackCached)
         ) {
@@ -3013,6 +3075,8 @@ class MusicPlayerController(
     private fun reprioritizeCacheForSeek(targetMs: Long, durationMs: Long) {
         val st = _state.value
         if (st.isPlayingOffline || st.isActiveTrackCached || targetMs <= 0L || durationMs <= 0L) return
+        val durationSec = maxOf(st.activeTrack?.durationSeconds ?: 0, (durationMs / 1000L).toInt())
+        if (durationSec >= 1200 && !autoSaveSongsEnabled) return
         val cacheKey = activeTrackCachedKey ?: return
         val option = activeTrackCachedOption ?: return
         val track = activeTrackCachedItem ?: return
@@ -3261,16 +3325,23 @@ class MusicPlayerController(
                 isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
                 val bufferedPositionMs = max(0L, inspectPlayer?.bufferedPosition ?: 0L)
                 val madeProgress = bufferedPositionMs > lastBufferedPositionMs + 512L
+                val isLongOrManifest = (track.durationSeconds ?: 0) >= 900 ||
+                    _progressState.value.durationSec >= 900.0 ||
+                    streamData.streams.getOrNull(streamIdx)?.let(::isAdaptiveManifestStream) == true
+                val maxWaitCycles = if (isLongOrManifest) 4 else MAX_SEEK_BUFFERING_WAIT_CYCLES
+                val maxProgressExt = if (isLongOrManifest) 12 else MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS
                 if (shouldDeferBufferingTimeout(
                         isOnline = isOnline,
                         isPlayWhenReady = inspectPlayer?.playWhenReady == true,
                         bufferedPositionMs = bufferedPositionMs,
                         lastBufferedPositionMs = lastBufferedPositionMs,
                         waitCyclesUsed = waitCyclesUsed,
-                        progressExtensionsUsed = progressExtensionsUsed
+                        progressExtensionsUsed = progressExtensionsUsed,
+                        maxWaitCycles = maxWaitCycles,
+                        maxProgressExtensions = maxProgressExt
                     )
                 ) {
-                    if (madeProgress && progressExtensionsUsed < MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS) {
+                    if (madeProgress && progressExtensionsUsed < maxProgressExt) {
                         lastBufferedPositionMs = bufferedPositionMs
                         progressExtensionsUsed += 1
                     } else {
@@ -3287,7 +3358,9 @@ class MusicPlayerController(
             val failedOption = streamData.streams.getOrNull(streamIdx)
             if (failedOption != null) {
                 failedStreamUrls.add(failedOption.url)
-                failedStreamSources.add(failedOption.source)
+                if (!hasUntriedDistinctHostForSource(streamData.streams, failedOption.source)) {
+                    failedStreamSources.add(failedOption.source)
+                }
             }
             if (!isOnline && !st.isPlayingOffline) {
                 delay(OFFLINE_RECHECK_DELAY_MS)
@@ -3460,16 +3533,23 @@ class MusicPlayerController(
                 isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
                 val bufferedPositionMs = max(0L, inspectPlayer.bufferedPosition)
                 val madeProgress = bufferedPositionMs > lastBufferedPositionMs + 512L
+                val isLongOrManifest = (track.durationSeconds ?: 0) >= 900 ||
+                    _progressState.value.durationSec >= 900.0 ||
+                    st.streamData?.streams?.getOrNull(st.selectedStreamIdx)?.let(::isAdaptiveManifestStream) == true
+                val maxWaitCycles = if (isLongOrManifest) 4 else MAX_SEEK_BUFFERING_WAIT_CYCLES
+                val maxProgressExt = if (isLongOrManifest) 12 else MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS
                 if (shouldDeferBufferingTimeout(
                         isOnline = isOnline,
                         isPlayWhenReady = livePlayer.playWhenReady,
                         bufferedPositionMs = bufferedPositionMs,
                         lastBufferedPositionMs = lastBufferedPositionMs,
                         waitCyclesUsed = waitCyclesUsed,
-                        progressExtensionsUsed = progressExtensionsUsed
+                        progressExtensionsUsed = progressExtensionsUsed,
+                        maxWaitCycles = maxWaitCycles,
+                        maxProgressExtensions = maxProgressExt
                     )
                 ) {
-                    if (madeProgress && progressExtensionsUsed < MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS) {
+                    if (madeProgress && progressExtensionsUsed < maxProgressExt) {
                         lastBufferedPositionMs = bufferedPositionMs
                         progressExtensionsUsed += 1
                     } else {
@@ -3486,7 +3566,9 @@ class MusicPlayerController(
                 val failedOption = streamData.streams.getOrNull(st.selectedStreamIdx)
                 if (failedOption != null) {
                     failedStreamUrls.add(failedOption.url)
-                    failedStreamSources.add(failedOption.source)
+                    if (!hasUntriedDistinctHostForSource(streamData.streams, failedOption.source)) {
+                        failedStreamSources.add(failedOption.source)
+                    }
                 }
                 val nextIdx = pickNextFallbackStreamIndex(streamData.streams, st.selectedStreamIdx)
                 if (nextIdx != null) {

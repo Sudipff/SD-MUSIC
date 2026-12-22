@@ -305,4 +305,125 @@ class LongAudioPlaybackReliabilityTest {
         assertEquals(4350, MusicApiClient.parseDurationToSeconds("1:12:30"))
         assertEquals(6320, MusicApiClient.parseDurationToSeconds("105:20"))
     }
+
+    @Test
+    fun longAudio_tier3AlternateCompilationFallbackResolves35MinuteMixWhenPrimaryBlocked() = runBlocking {
+        val altVideoId = "alt35MinMix1"
+        val altStreamUrl = "https://rr7---alt.googlevideo.com/videoplayback?id=mix35m&c=ANDROID"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath.lowercase()
+            val bodyBuf = okio.Buffer()
+            req.body?.writeTo(bodyBuf)
+            val bodyStr = bodyBuf.readUtf8()
+            val reqJson = runCatching { JSONObject(bodyStr) }.getOrNull()
+            val reqVideoId = reqJson?.optString("videoId", "").orEmpty()
+
+            when {
+                path.endsWith("/youtubei/v1/player") && reqVideoId == altVideoId -> {
+                    val ytBody = JSONObject().apply {
+                        put("playabilityStatus", JSONObject().put("status", "OK"))
+                        put(
+                            "videoDetails",
+                            JSONObject().apply {
+                                put("title", "35 Min Nonstop Bollywood Mashup")
+                                put("author", "DJ Mixes")
+                                put("lengthSeconds", "2115")
+                            }
+                        )
+                        put(
+                            "streamingData",
+                            JSONObject().put(
+                                "adaptiveFormats",
+                                JSONArray().put(
+                                    JSONObject().apply {
+                                        put("itag", 140)
+                                        put("url", altStreamUrl)
+                                        put("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"")
+                                        put("bitrate", 128_000)
+                                    }
+                                )
+                            )
+                        )
+                    }.toString()
+                    jsonResponse(req, ytBody)
+                }
+                path.endsWith("/youtubei/v1/player") -> {
+                    jsonResponse(req, """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""")
+                }
+                path.endsWith("/youtubei/v1/search") && req.url.host.contains("www.youtube.com") -> {
+                    val searchJson = """
+                        {
+                          "contents": {
+                            "twoColumnSearchResultsRenderer": {
+                              "primaryContents": {
+                                "sectionListRenderer": {
+                                  "contents": [
+                                    {
+                                      "itemSectionRenderer": {
+                                        "contents": [
+                                          {
+                                            "videoRenderer": {
+                                              "videoId": "$altVideoId",
+                                              "title": {"runs": [{"text": "35 Min Nonstop Bollywood Mashup"}]},
+                                              "ownerText": {"runs": [{"text": "DJ Mixes"}]},
+                                              "lengthText": {"simpleText": "35:15"}
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    jsonResponse(req, searchJson)
+                }
+                req.header("Range")?.startsWith("bytes=0-") == true -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(byteArrayOf(0x01, 0x02).toResponseBody("audio/mp4".toMediaType()))
+                        .build()
+                }
+                else -> jsonResponse(req, "{}")
+            }
+        }
+
+        val api = MusicApiClient(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            apiBaseUrl = ""
+        )
+
+        val result = api.getAudioStreamsForVideo(
+            videoId = "orig35Min01",
+            hintTitle = "35 Min Nonstop Bollywood Mashup",
+            hintArtist = "DJ Mixes",
+            hintDurationSec = 2100
+        )
+
+        assertEquals(StreamSourceType.YOUTUBE, result.source)
+        assertEquals(altStreamUrl, result.bestAudioUrl)
+    }
+
+    @Test
+    fun longAudio_bufferingWatchdogGrantsExtraWaitCyclesWhenConfiguredForLongTracks() {
+        assertTrue(
+            com.sdmusic.app.player.MusicPlayerController.shouldDeferBufferingTimeout(
+                isOnline = true,
+                isPlayWhenReady = true,
+                bufferedPositionMs = 0L,
+                lastBufferedPositionMs = 0L,
+                waitCyclesUsed = 2,
+                progressExtensionsUsed = 0,
+                maxWaitCycles = 4
+            )
+        )
+    }
 }

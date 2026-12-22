@@ -2881,7 +2881,7 @@ class MusicApiClient(
 
         val resolvedResult = try {
             val (primaryClients, _) = buildClientBatches(initialVisitorData)
-            val primaryWin = withTimeoutOrNull(6_000L) {
+            val primaryWin = withTimeoutOrNull(9_000L) {
                 evaluateBatchFirstWins(primaryClients)
             }
             if (primaryWin != null) {
@@ -2893,7 +2893,7 @@ class MusicApiClient(
                     initialVisitorData
                 }
                 val (_, secondaryClients) = buildClientBatches(refreshedVisitor)
-                withTimeoutOrNull(5_500L) {
+                withTimeoutOrNull(8_500L) {
                     evaluateBatchFirstWins(secondaryClients)
                 } ?: transientFallbackRef.get()
             }
@@ -3072,7 +3072,12 @@ class MusicApiClient(
 
                     val itemDur = moreInfo.optString("duration", "0").toIntOrNull() ?: 0
                     if (targetDurationSec != null && targetDurationSec > 60 && itemDur in 1..44) continue
-                    if (targetDurationSec != null && itemDur > 0 && abs(targetDurationSec - itemDur) > 95) continue
+                    val maxDurDiff = if (targetDurationSec != null && targetDurationSec >= 900) {
+                        max(180, (targetDurationSec * 0.12).toInt())
+                    } else {
+                        95
+                    }
+                    if (targetDurationSec != null && itemDur > 0 && abs(targetDurationSec - itemDur) > maxDurDiff) continue
 
                     val rawItemTitle = decodeHtmlEntities(item.optString("title", ""))
                     val itemTitle = normalizeForMatch(rawItemTitle)
@@ -3151,8 +3156,14 @@ class MusicApiClient(
             val encryptedUrl = matched.optJSONObject("more_info")?.optString("encrypted_media_url", "").orEmpty()
             if (encryptedUrl.isEmpty()) return@coroutineScope emptyList()
 
+            data class SaavnCandidate(
+                val option: MusicAudioStreamOption,
+                val isPrimaryAuth: Boolean,
+                val host: String
+            )
+
             val bitrates = listOf(320, 256, 160, 96, 64)
-            val resolved = bitrates.map { kbps ->
+            val resolvedCandidates = bitrates.map { kbps ->
                 async {
                     try {
                         val authUrl =
@@ -3172,25 +3183,33 @@ class MusicApiClient(
                         buildList {
                             if (isSafeMediaUrl(rawAuthUrl)) {
                                 add(
-                                    MusicAudioStreamOption(
-                                        url = rawAuthUrl,
-                                        mimeType = "audio/mp4",
-                                        bitrate = kbps * 1000,
-                                        audioQuality = qualityLabel,
-                                        source = StreamSourceType.SAAVN,
-                                        isFullTrack = true
+                                    SaavnCandidate(
+                                        option = MusicAudioStreamOption(
+                                            url = rawAuthUrl,
+                                            mimeType = "audio/mp4",
+                                            bitrate = kbps * 1000,
+                                            audioQuality = qualityLabel,
+                                            source = StreamSourceType.SAAVN,
+                                            isFullTrack = true
+                                        ),
+                                        isPrimaryAuth = true,
+                                        host = parsedUri.host?.lowercase().orEmpty()
                                     )
                                 )
                             }
                             if (directAacUrl != rawAuthUrl && isSafeMediaUrl(directAacUrl)) {
                                 add(
-                                    MusicAudioStreamOption(
-                                        url = directAacUrl,
-                                        mimeType = "audio/mp4",
-                                        bitrate = kbps * 1000,
-                                        audioQuality = qualityLabel,
-                                        source = StreamSourceType.SAAVN,
-                                        isFullTrack = true
+                                    SaavnCandidate(
+                                        option = MusicAudioStreamOption(
+                                            url = directAacUrl,
+                                            mimeType = "audio/mp4",
+                                            bitrate = kbps * 1000,
+                                            audioQuality = qualityLabel,
+                                            source = StreamSourceType.SAAVN,
+                                            isFullTrack = true
+                                        ),
+                                        isPrimaryAuth = false,
+                                        host = "aac.saavncdn.com"
                                     )
                                 )
                             }
@@ -3199,9 +3218,42 @@ class MusicApiClient(
                         emptyList()
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll().flatten().distinctBy { it.option.url }
 
-            resolved.distinctBy { it.url }.sortedByDescending { it.bitrate }
+            if (resolvedCandidates.isEmpty()) return@coroutineScope emptyList()
+
+            // Probe up to 1 candidate per distinct CDN host (e.g. web.saavncdn.com vs aac.saavncdn.com)
+            // so HTTP 403/404 CDN hosts are discarded immediately without cancelling working racers.
+            val hostRepresentatives = resolvedCandidates
+                .sortedWith(
+                    compareByDescending<SaavnCandidate> { it.option.bitrate }
+                        .thenByDescending { it.isPrimaryAuth }
+                )
+                .filter { it.host.isNotEmpty() }
+                .distinctBy { it.host }
+                .take(2)
+
+            val hostProbeResults = hostRepresentatives.map { rep ->
+                async {
+                    rep.host to probeStreamStatus(rep.option.url, sendRange = true)
+                }
+            }.awaitAll().toMap()
+
+            val blockedHosts = hostProbeResults
+                .filterValues { it == StreamProbeResult.BLOCKED || it == StreamProbeResult.NOT_FOUND }
+                .keys
+            val verifiedHosts = hostProbeResults
+                .filterValues { it == StreamProbeResult.REACHABLE }
+                .keys
+
+            resolvedCandidates
+                .filterNot { it.host in blockedHosts }
+                .sortedWith(
+                    compareByDescending<SaavnCandidate> { it.host in verifiedHosts }
+                        .thenByDescending { it.option.bitrate }
+                        .thenByDescending { it.isPrimaryAuth }
+                )
+                .map { it.option }
         } catch (_: Exception) {
             emptyList()
         }
@@ -3218,12 +3270,28 @@ class MusicApiClient(
         val normTitle = normalizeForMatch(cleanTitle)
         if (normTitle.isEmpty()) return emptyList()
 
-        val searchResults = runCatching {
-            searchYouTubeMusic("$query audio", "songs").results
-        }.getOrDefault(emptyList())
-            .ifEmpty {
-                runCatching { searchYouTube("$query official audio", "videos").results }.getOrDefault(emptyList())
-            }
+        val isLongOrMixTarget = (targetDurationSec != null && targetDurationSec >= 900) ||
+            COMPILATION_REGEX.containsMatchIn(title)
+
+        val searchResults = if (isLongOrMixTarget) {
+            runCatching { searchYouTube(cleanTitle, "videos").results }.getOrDefault(emptyList())
+                .ifEmpty {
+                    runCatching { searchYouTubeMusic("$query audio", "songs").results }.getOrDefault(emptyList())
+                }
+        } else {
+            runCatching {
+                searchYouTubeMusic("$query audio", "songs").results
+            }.getOrDefault(emptyList())
+                .ifEmpty {
+                    runCatching { searchYouTube("$query official audio", "videos").results }.getOrDefault(emptyList())
+                }
+        }
+
+        val maxDurDiff = if (isLongOrMixTarget && targetDurationSec != null) {
+            max(120, (targetDurationSec * 0.15).toInt())
+        } else {
+            60
+        }
 
         val candidates = searchResults
             .asSequence()
@@ -3233,7 +3301,7 @@ class MusicApiClient(
                     vid != originalVideoId &&
                     isValidVideoId(vid) &&
                     (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
-                    !COMPILATION_REGEX.containsMatchIn(item.title)
+                    (isLongOrMixTarget || !COMPILATION_REGEX.containsMatchIn(item.title))
             }
             .mapNotNull { item ->
                 val itemTitle = normalizeForMatch(item.title)
@@ -3244,7 +3312,7 @@ class MusicApiClient(
                 val durDiff = if (targetDurationSec != null && item.durationSeconds != null) {
                     abs(targetDurationSec - item.durationSeconds)
                 } else 0
-                if (targetDurationSec != null && item.durationSeconds != null && durDiff > 60) {
+                if (targetDurationSec != null && item.durationSeconds != null && durDiff > maxDurDiff) {
                     return@mapNotNull null
                 }
 
@@ -3299,7 +3367,12 @@ class MusicApiClient(
                     val tArtist = normalizeForMatch(t.optJSONObject("user")?.optString("name", "").orEmpty())
                     val rawTitleLower = rawTitleStr.lowercase()
                     val dur = t.optInt("duration", 0)
-                    if (targetDurationSec != null && dur > 0 && abs(targetDurationSec - dur) > 65) return@mapNotNull null
+                    val maxAudiusDiff = if (targetDurationSec != null && targetDurationSec >= 900) {
+                        max(120, (targetDurationSec * 0.15).toInt())
+                    } else {
+                        65
+                    }
+                    if (targetDurationSec != null && dur > 0 && abs(targetDurationSec - dur) > maxAudiusDiff) return@mapNotNull null
 
                     val titleExact = tTitle == normTitle
                     val titleContains = !titleExact &&
@@ -3538,7 +3611,7 @@ class MusicApiClient(
         val ytExcluded = StreamSourceType.YOUTUBE in excludeSources
         val saavnExcluded = StreamSourceType.SAAVN in excludeSources
         val allowWorkerRacer = apiBaseUrl.isNotBlank() && !ytExcluded
-        val allowSaavnRacer = hintTitle.isNotBlank() && !saavnExcluded
+        val allowSaavnRacer = hintTitle.isNotBlank() && (!saavnExcluded || excludeUrls.isNotEmpty())
         // Direct YouTube Innertube uses 7 distinct clients + HLS/DASH fallbacks, so never lock it out on
         // smart retry when Saavn doesn't match (e.g. 30-40 min audio) or Worker previously failed.
         val allowYtRacer = !ytExcluded || allowSaavnRacer || excludeUrls.isNotEmpty() || preferAlternateClientOrder
@@ -3645,7 +3718,7 @@ class MusicApiClient(
                 }
                 val filteredSaavn = filterExcluded(saavnStreams)
                 if (filteredSaavn.isNotEmpty()) {
-                    val sortedSaavn = filteredSaavn.distinctBy { it.url }.sortedByDescending { it.bitrate }
+                    val sortedSaavn = filteredSaavn.distinctBy { it.url }
                     val response = MusicStreamResponse(
                         videoId = videoId,
                         title = hintTitle,

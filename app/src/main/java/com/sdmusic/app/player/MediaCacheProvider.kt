@@ -89,7 +89,7 @@ object MediaCacheProvider {
         }
     }
 
-    private val streamConnectionPool = ConnectionPool(4, 60, TimeUnit.SECONDS)
+    private val streamConnectionPool = ConnectionPool(8, 60, TimeUnit.SECONDS)
 
     fun evictIdleStreamConnections() {
         runCatching { streamConnectionPool.evictAll() }
