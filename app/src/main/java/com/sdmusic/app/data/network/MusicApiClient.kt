@@ -86,14 +86,36 @@ class MusicApiClient(
         private val VIEWS_REGEX = Regex("views?|plays?|listeners?|subscribers?", RegexOption.IGNORE_CASE)
         private val TRACK_COUNT_REGEX = Regex("\\d+\\s*(songs?|tracks?|videos?)", RegexOption.IGNORE_CASE)
         private val LRC_TAG_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?]")
+        const val MAX_HOME_AUDIO_DURATION_SECONDS = 420
+
         private val COMPILATION_REGEX = Regex(
             "\\b(nonstop|non-stop|jukebox|mashup|1 hour|2 hour|3 hour|bass boosted|car music|full album|audio jukebox|back to back)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val LONG_DURATION_TITLE_REGEX = Regex(
+            "\\b(?:[8-9]|\\d{2,})\\s*(?:min|mins|minutes?)\\b|\\b\\d+\\s*(?:hr|hrs|hours?)\\b",
             RegexOption.IGNORE_CASE
         )
         private val NON_MUSIC_SPAM_REGEX = Regex(
             "\\b(reaction|trailer|teaser|full movie|episode|status video|#shorts|ringtone|vlog|interview clip)\\b",
             RegexOption.IGNORE_CASE
         )
+
+        /**
+         * Global cap for the main Home screen so no user sees > 7-minute audio tracks
+         * (e.g. 10–40+ minute mixes, jukeboxes, or podcasts). Playlists/albums/artists pass through.
+         */
+        fun isAllowedOnHomeFeed(item: MusicSearchItem): Boolean {
+            if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO && item.videoId == null) {
+                return true
+            }
+            val secs = item.durationSeconds?.takeIf { it > 0 } ?: parseDurationToSeconds(item.duration) ?: 0
+            if (secs > MAX_HOME_AUDIO_DURATION_SECONDS) return false
+            if (COMPILATION_REGEX.containsMatchIn(item.title) || LONG_DURATION_TITLE_REGEX.containsMatchIn(item.title)) {
+                return false
+            }
+            return true
+        }
 
         internal const val API_CONNECT_TIMEOUT_SECONDS = 30L
         internal const val API_READ_TIMEOUT_SECONDS = 30L
@@ -4986,28 +5008,25 @@ class MusicApiClient(
         return matched + rest
     }
 
-    private fun isCleanDiscoveryTrack(item: MusicSearchItem, allowLong: Boolean = false): Boolean {
+    private fun isCleanDiscoveryTrack(item: MusicSearchItem): Boolean {
         val vid = item.videoId ?: return false
         if (!isValidVideoId(vid)) return false
         if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO) return false
         if (NON_MUSIC_SPAM_REGEX.containsMatchIn(item.title)) return false
-        if (!allowLong) {
-            if (COMPILATION_REGEX.containsMatchIn(item.title)) return false
-            val secs = item.durationSeconds ?: 0
-            if (secs > 0 && (secs < 70 || secs > 600)) return false
-        }
+        if (!isAllowedOnHomeFeed(item)) return false
+        val secs = item.durationSeconds?.takeIf { it > 0 } ?: parseDurationToSeconds(item.duration) ?: 0
+        if (secs in 1..69) return false
         return true
     }
 
     private fun sortByLanguageAndViews(
         items: List<MusicSearchItem>,
-        lang: MusicLanguageOption?,
-        allowLong: Boolean = false
+        lang: MusicLanguageOption?
     ): List<MusicSearchItem> {
         val seen = HashSet<String>()
         val deduped = items.filter { item ->
             val vid = item.videoId ?: return@filter false
-            seen.add(vid) && isCleanDiscoveryTrack(item, allowLong = allowLong)
+            seen.add(vid) && isCleanDiscoveryTrack(item)
         }
         val targets = if (lang != null) listOf(lang) else emptyList()
         return deduped.sortedWith(
@@ -5030,7 +5049,6 @@ class MusicApiClient(
         onSuccess: () -> Unit,
         onError: (Throwable) -> Unit
     ): List<MusicSearchItem> = coroutineScope {
-        val allowLong = moodKey == "podcasts"
         val modSuffix = queryModifier.trim().let { if (it.isNotEmpty()) " $it" else "" }
         val ytQuery = when {
             moodKey != "all" -> "${lang.label} $moodLabel official song$modSuffix"
@@ -5074,7 +5092,7 @@ class MusicApiClient(
 
         val mostViewedYt = mostViewedYtDef.await()
         val ytmOrFallback = ytmOrFallbackDef.await()
-        sortByLanguageAndViews(mostViewedYt + ytmOrFallback, lang, allowLong = allowLong)
+        sortByLanguageAndViews(mostViewedYt + ytmOrFallback, lang)
     }
 
     private fun dedupePlayableTracks(
@@ -5088,14 +5106,11 @@ class MusicApiClient(
             val vid = item.videoId ?: continue
             if (!isValidVideoId(vid)) continue
             if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO) continue
+            if (!isAllowedOnHomeFeed(item)) continue
             if (seen.add(vid)) unique.add(item)
         }
         if (!preferSingleTracks || unique.size <= 1) return unique
-        val (singles, longOrCompilations) = unique.partition { item ->
-            val secs = item.durationSeconds ?: 0
-            (secs == 0 || secs <= 900) && !COMPILATION_REGEX.containsMatchIn(item.title)
-        }
-        return if (singles.isNotEmpty()) singles + longOrCompilations else unique
+        return unique
     }
 
     private fun dedupeCommunityItems(items: List<MusicSearchItem>, maxCount: Int = 180): List<MusicSearchItem> {
@@ -5224,7 +5239,7 @@ class MusicApiClient(
                             primaryStyleTerms.isNotEmpty() -> "${lang.label} $primaryStyleTerms"
                             else -> "${lang.label} most played hit songs audio"
                         }
-                        sortByLanguageAndViews(runSearch(q), lang, allowLong = moodKey == "podcasts")
+                        sortByLanguageAndViews(runSearch(q), lang)
                     }
                 }
             }
@@ -5410,7 +5425,7 @@ class MusicApiClient(
                 val ytmRes = if (source == MusicSearchSource.YTMUSIC) {
                     runSearch("$langPrefix ${feed.ytmQuery} $modifier".trim())
                 } else emptyList()
-                sortByLanguageAndViews(ytRes + ytmRes, activeLang, allowLong = moodKey == "podcasts")
+                sortByLanguageAndViews(ytRes + ytmRes, activeLang)
             } else {
                 val baseQuery = when {
                     useTasteQuery -> tasteQueries[(safePage / 2) % tasteQueries.size]
@@ -5535,15 +5550,15 @@ class MusicApiClient(
             val spotlightPool = mixPool + speedDialItems
 
             fun isCleanSingleTrack(item: MusicSearchItem): Boolean {
-                val secs = item.durationSeconds ?: 0
-                val reasonableLen = secs == 0 || secs in 90..600
-                return !item.videoId.isNullOrEmpty() && reasonableLen && !COMPILATION_REGEX.containsMatchIn(item.title)
+                val secs = item.durationSeconds?.takeIf { it > 0 } ?: parseDurationToSeconds(item.duration) ?: 0
+                val reasonableLen = secs == 0 || secs in 90..MAX_HOME_AUDIO_DURATION_SECONDS
+                return !item.videoId.isNullOrEmpty() && reasonableLen && isAllowedOnHomeFeed(item)
             }
 
             val candidate = spotlightPool.firstOrNull { isCleanSingleTrack(it) && !it.artists.firstOrNull()?.browseId.isNullOrEmpty() }
                 ?: spotlightPool.firstOrNull { isCleanSingleTrack(it) }
-                ?: mixPool.firstOrNull()
-                ?: speedDialItems.firstOrNull()
+                ?: mixPool.firstOrNull { isAllowedOnHomeFeed(it) }
+                ?: speedDialItems.firstOrNull { isAllowedOnHomeFeed(it) }
 
             if (candidate != null) {
                 val artistLine = candidate.artists.displayNames(candidate.subtitle.ifEmpty { "Featured mix" })
@@ -5839,8 +5854,7 @@ class MusicApiClient(
                             }
                             sortByLanguageAndViews(
                                 runSafeSearch(withRefreshMod(baseQ, offset = idx)),
-                                lang,
-                                allowLong = moodKey == "podcasts"
+                                lang
                             )
                         }
                     }
@@ -6082,17 +6096,18 @@ class MusicApiClient(
             }
         }
         fun isCleanSingleTrack(item: MusicSearchItem): Boolean {
-            val secs = item.durationSeconds ?: 0
-            val reasonableLen = secs == 0 || secs in 90..600
-            return !item.videoId.isNullOrEmpty() && reasonableLen && !COMPILATION_REGEX.containsMatchIn(item.title)
+            val secs = item.durationSeconds?.takeIf { it > 0 } ?: parseDurationToSeconds(item.duration) ?: 0
+            val reasonableLen = secs == 0 || secs in 90..MAX_HOME_AUDIO_DURATION_SECONDS
+            return !item.videoId.isNullOrEmpty() && reasonableLen && isAllowedOnHomeFeed(item)
         }
         val cleanArtistPool = spotlightPool.filter { isCleanSingleTrack(it) && !it.artists.firstOrNull()?.browseId.isNullOrEmpty() }
         val cleanAnyPool = spotlightPool.filter { isCleanSingleTrack(it) }
+        val allowedMixes = songMixes.filter { isAllowedOnHomeFeed(it) }
         val candidate = when {
             cleanArtistPool.isNotEmpty() -> cleanArtistPool[safeRefreshCycle % cleanArtistPool.size]
             cleanAnyPool.isNotEmpty() -> cleanAnyPool[safeRefreshCycle % cleanAnyPool.size]
-            songMixes.isNotEmpty() -> songMixes[safeRefreshCycle % songMixes.size]
-            else -> speedDialItems.firstOrNull()
+            allowedMixes.isNotEmpty() -> allowedMixes[safeRefreshCycle % allowedMixes.size]
+            else -> speedDialItems.firstOrNull { isAllowedOnHomeFeed(it) }
         }
 
         val spotlight = candidate?.let { track ->

@@ -55,7 +55,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
@@ -309,11 +311,15 @@ class MusicViewModel(
     private val recentHomeShownVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val recentHomeShownArtistIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val failedVideoIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sessionPrecheckPlayabilityCache = ConcurrentHashMap<String, Boolean>()
+    private val sessionInvalidPrecheckIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var homeRefreshCycle = 0
     private var discoveryJob: Job? = null
+    private var homePrecheckJob: Job? = null
     private var searchJob: Job? = null
+    private var searchPrecheckJob: Job? = null
     private var searchMoreJob: Job? = null
     private var searchOverflowBuffer: List<MusicSearchItem> = emptyList()
     private var searchFallbackStep: Int = 0
@@ -1491,12 +1497,112 @@ class MusicViewModel(
     }
 
     private fun effectiveHiddenIds(): Set<String> {
-        if (failedVideoIdSet.isEmpty()) return emptySet()
+        if (failedVideoIdSet.isEmpty() && sessionInvalidPrecheckIds.isEmpty()) return emptySet()
+        val combined = if (sessionInvalidPrecheckIds.isEmpty()) {
+            failedVideoIdSet
+        } else {
+            HashSet<String>(failedVideoIdSet.size + sessionInvalidPrecheckIds.size).apply {
+                addAll(failedVideoIdSet)
+                addAll(sessionInvalidPrecheckIds)
+            }
+        }
         val offlineIds = userLibraryRepository.state.value.offlineIds
         return if (offlineIds.isEmpty()) {
-            failedVideoIdSet.toSet()
+            combined.toSet()
         } else {
-            failedVideoIdSet.filterTo(HashSet()) { it !in offlineIds }
+            combined.filterTo(HashSet()) { it !in offlineIds }
+        }
+    }
+
+    /**
+     * Silently verifies top Home / Search tracks across all configured audio sources
+     * (Worker, Direct YouTube, JioSaavn, Audius, Gaana) using bounded concurrency.
+     * - VALID: keeps track visible & leaves resolved streams warm in cache for instant play.
+     * - INVALID: hides track for the current session without permanently poisoning disk/cloud.
+     * - NETWORK_ERROR / timeout: leaves track visible so transient errors never empty feeds.
+     */
+    private fun schedulePlayabilityPrecheck(
+        isHome: Boolean,
+        candidates: List<MusicSearchItem>
+    ) {
+        if (!networkMonitor.checkCurrentConnectivity()) return
+        val offlineIds = userLibraryRepository.state.value.offlineIds
+        val maxItems = if (isHome) 12 else 10
+        val toCheck = candidates
+            .asSequence()
+            .filter { item ->
+                val vid = item.videoId
+                !vid.isNullOrBlank() &&
+                    (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) &&
+                    vid !in failedVideoIdSet &&
+                    vid !in offlineIds &&
+                    !sessionPrecheckPlayabilityCache.containsKey(vid)
+            }
+            .distinctBy { it.videoId }
+            .take(maxItems)
+            .toList()
+        if (toCheck.isEmpty()) return
+
+        if (isHome) {
+            homePrecheckJob?.cancel()
+        } else {
+            searchPrecheckJob?.cancel()
+        }
+        val semaphore = Semaphore(3)
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var removedAny = false
+                coroutineScope {
+                    toCheck.map { item ->
+                        async {
+                            val vid = item.videoId ?: return@async
+                            semaphore.withPermit {
+                                if (!networkMonitor.checkCurrentConnectivity()) return@withPermit
+                                val artistHint = item.artists.displayNames(item.subtitle)
+                                val result = try {
+                                    withTimeoutOrNull(4_500L) {
+                                        repository.verifyTrackUrl(
+                                            videoId = vid,
+                                            hintTitle = item.title,
+                                            hintArtist = artistHint
+                                        )
+                                    } ?: TrackUrlVerificationResult.NETWORK_ERROR
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    TrackUrlVerificationResult.NETWORK_ERROR
+                                }
+                                when (result) {
+                                    TrackUrlVerificationResult.VALID -> {
+                                        sessionPrecheckPlayabilityCache[vid] = true
+                                    }
+                                    TrackUrlVerificationResult.INVALID -> {
+                                        sessionPrecheckPlayabilityCache[vid] = false
+                                        if (sessionInvalidPrecheckIds.add(vid)) {
+                                            removedAny = true
+                                        }
+                                    }
+                                    TrackUrlVerificationResult.NETWORK_ERROR -> Unit
+                                }
+                            }
+                        }
+                    }.forEach { it.await() }
+                }
+                if (removedAny) {
+                    withContext(Dispatchers.Main.immediate) {
+                        purgeHiddenTracksFromUiAndQueue()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Background pre-check must never disrupt visible feeds
+            }
+        }
+        if (isHome) {
+            homePrecheckJob = job
+        } else {
+            searchPrecheckJob = job
         }
     }
 
@@ -2054,7 +2160,7 @@ class MusicViewModel(
                         val cleanMixes = withContext(Dispatchers.Default) {
                             data.songMixes.ifEmpty { data.recommendations }.filter { item ->
                                 val vid = item.videoId
-                                vid != null && vid !in hiddenIds && seen.add(vid)
+                                vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
                             }
                         }
                         val cleanSections = withContext(Dispatchers.Default) {
@@ -2062,14 +2168,18 @@ class MusicViewModel(
                                 shelf.copy(
                                     items = shelf.items.filter { item ->
                                         val vid = item.videoId
-                                        if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                        if (vid != null) {
+                                            vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
+                                        } else {
+                                            item.title.isNotBlank() && MusicApiClient.isAllowedOnHomeFeed(item)
+                                        }
                                     }
                                 )
                             }.filter { it.items.isNotEmpty() }
                         }
                         val cachedSpotlight = cachedSnapshot.spotlightTracks.filter { item ->
                             val vid = item.videoId
-                            vid != null && vid !in hiddenIds
+                            vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item)
                         }.ifEmpty {
                             cleanSections.firstOrNull()?.items?.filter { it.videoId != null }?.take(8)
                                 ?.takeIf { it.isNotEmpty() }
@@ -2079,7 +2189,7 @@ class MusicViewModel(
                             batch.copy(
                                 items = batch.items.filter { item ->
                                     val vid = item.videoId
-                                    vid != null && vid !in hiddenIds && seen.add(vid)
+                                    vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
                                 }
                             )
                         }.filter { it.items.isNotEmpty() }
@@ -2092,7 +2202,9 @@ class MusicViewModel(
                         pullRefreshPage = maxOf(1, cachedSnapshot.recNextPage ?: 1)
                         lastLoadedFromCache = true
 
-                        val safeSpotlight = data.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                        val safeSpotlight = data.spotlight?.takeIf {
+                            it.track.videoId !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(it.track)
+                        }
                         val spotlightTrack = safeSpotlight?.track ?: cleanMixes.firstOrNull()
                         lastSpotlightTrack = spotlightTrack
 
@@ -2129,6 +2241,10 @@ class MusicViewModel(
                                 recLoadMoreError = null
                             )
                         }
+                        schedulePlayabilityPrecheck(
+                            isHome = true,
+                            candidates = listOfNotNull(safeSpotlight?.track) + cachedSpotlight + cleanMixes
+                        )
                         return@launch
                     }
                 }
@@ -2185,13 +2301,17 @@ class MusicViewModel(
                             val (cleanMixes, cleanSections) = withContext(Dispatchers.Default) {
                                 val mixes = data.songMixes.ifEmpty { data.recommendations }.filter { item ->
                                     val vid = item.videoId
-                                    vid != null && vid !in hiddenIds && seen.add(vid)
+                                    vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
                                 }
                                 val sections = data.homeSections.map { shelf ->
                                     shelf.copy(
                                         items = shelf.items.filter { item ->
                                             val vid = item.videoId
-                                            if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                            if (vid != null) {
+                                                vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
+                                            } else {
+                                                item.title.isNotBlank() && MusicApiClient.isAllowedOnHomeFeed(item)
+                                            }
                                         }
                                     )
                                 }.filter { it.items.isNotEmpty() }
@@ -2208,7 +2328,9 @@ class MusicViewModel(
                                 )
                             seenSpotlightVideoIds.clear()
                             initialSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
-                            val safeSpotlight = data.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                            val safeSpotlight = data.spotlight?.takeIf {
+                                it.track.videoId !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(it.track)
+                            }
 
                             _uiState.update {
                                 it.copy(
@@ -2260,7 +2382,7 @@ class MusicViewModel(
                             val cleanMixes = withContext(Dispatchers.Default) {
                                 chunk.songMixes.filter { item ->
                                     val vid = item.videoId
-                                    vid != null && vid !in hiddenIds && seen.add(vid)
+                                    vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
                                 }
                             }
                             seenRecVideoIds.addAll(seen)
@@ -2302,7 +2424,11 @@ class MusicViewModel(
                             val cleanItems = withContext(Dispatchers.Default) {
                                 chunk.shelf.items.filter { item ->
                                     val vid = item.videoId
-                                    if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                    if (vid != null) {
+                                        vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
+                                    } else {
+                                        item.title.isNotBlank() && MusicApiClient.isAllowedOnHomeFeed(item)
+                                    }
                                 }
                             }
                             seenRecVideoIds.addAll(seen)
@@ -2335,7 +2461,9 @@ class MusicViewModel(
 
                         is MusicDiscoverSectionChunk.SpotlightReady -> {
                             val hiddenIds = effectiveHiddenIds()
-                            val safeSpotlight = chunk.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                            val safeSpotlight = chunk.spotlight?.takeIf {
+                                it.track.videoId !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(it.track)
+                            }
                             _uiState.update { st ->
                                 val nextSpotlight = if (!spotlightHasUserLoadedMore && st.spotlightTracks.isEmpty()) {
                                     val fb = st.songMixes.drop(8).take(8).ifEmpty { st.songMixes.take(8) }
@@ -2375,6 +2503,10 @@ class MusicViewModel(
                                 delay(220L)
                                 loadSpotlightMetadata(spotlightTrack, bypassCache = bypassCache, feedKeyForCache = feedKey)
                             }
+                            schedulePlayabilityPrecheck(
+                                isHome = true,
+                                candidates = listOfNotNull(safeSpotlight?.track) + currentUi.spotlightTracks + currentUi.songMixes
+                            )
                         }
                     }
                 }
@@ -2476,7 +2608,7 @@ class MusicViewModel(
                     val hiddenIds = effectiveHiddenIds()
                     val fresh = data.recommendations.filter { item ->
                         val vid = item.videoId
-                        vid != null && vid !in hiddenIds && seenRecVideoIds.add(vid)
+                        vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
                     }
                     latestNextPage = data.nextPage
                     latestHasMore = data.hasMore
@@ -2575,6 +2707,7 @@ class MusicViewModel(
                         val vid = item.videoId ?: continue
                         if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO) continue
                         if (vid in excludedIds) continue
+                        if (!MusicApiClient.isAllowedOnHomeFeed(item)) continue
                         if (seenSpotlightVideoIds.add(vid)) {
                             collected.add(item)
                             if (collected.size >= 10) break
@@ -2789,7 +2922,7 @@ class MusicViewModel(
                                     val cleanMixes = withContext(Dispatchers.Default) {
                                         chunk.songMixes.filter { item ->
                                             val vid = item.videoId
-                                            vid != null && vid !in hiddenIds && seen.add(vid)
+                                            vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
                                         }
                                     }
                                     seenRecVideoIds.clear()
@@ -2824,7 +2957,11 @@ class MusicViewModel(
                                     val cleanItems = withContext(Dispatchers.Default) {
                                         chunk.shelf.items.filter { item ->
                                             val vid = item.videoId
-                                            if (vid != null) vid !in hiddenIds && seen.add(vid) else item.title.isNotBlank()
+                                            if (vid != null) {
+                                                vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seen.add(vid)
+                                            } else {
+                                                item.title.isNotBlank() && MusicApiClient.isAllowedOnHomeFeed(item)
+                                            }
                                         }
                                     }
                                     seenRecVideoIds.addAll(seen)
@@ -2862,7 +2999,9 @@ class MusicViewModel(
 
                                 is MusicDiscoverSectionChunk.SpotlightReady -> {
                                     val hiddenIds = effectiveHiddenIds()
-                                    val safeSpotlight = chunk.spotlight?.takeIf { it.track.videoId !in hiddenIds }
+                                    val safeSpotlight = chunk.spotlight?.takeIf {
+                                        it.track.videoId !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(it.track)
+                                    }
                                     _uiState.update { cur ->
                                         val nextSpotlight = (
                                             refreshedShelves.firstOrNull()?.items?.filter { it.videoId != null }?.take(8)
@@ -2907,6 +3046,10 @@ class MusicViewModel(
                                     if (spotlightTrack?.videoId != null && playerState.value.activeTrack == null) {
                                         loadSpotlightMetadata(spotlightTrack, bypassCache = true, feedKeyForCache = feedKey)
                                     }
+                                    schedulePlayabilityPrecheck(
+                                        isHome = true,
+                                        candidates = listOfNotNull(currentUi.discoverSpotlight?.track) + currentUi.spotlightTracks + currentUi.songMixes
+                                    )
                                 }
                             }
                         }
@@ -3152,6 +3295,10 @@ class MusicViewModel(
                         searchLoadMoreError = null
                     )
                 }
+                schedulePlayabilityPrecheck(
+                    isHome = false,
+                    candidates = initialPage
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
