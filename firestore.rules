@@ -120,6 +120,37 @@ service cloud.firestore {
              (!('artist' in data) || (data.artist is string && data.artist.size() <= 300));
     }
 
+    function isValidGlobalTrackHealth(data) {
+      return data.videoId is string && isValidId(data.videoId) &&
+             data.reporterUids is list &&
+             data.reporterUids.size() <= 50 &&
+             data.reporterUids.toSet().size() == data.reporterUids.size() &&
+             (data.reporterUids.size() == 0 || data.reporterUids[0] is string) &&
+             data.failureVoteCount is int &&
+             data.failureVoteCount >= 0 &&
+             data.failureVoteCount <= 50 &&
+             data.failureVoteCount == data.reporterUids.size() &&
+             data.globallyBlocked is bool &&
+             data.globallyBlocked == (data.failureVoteCount >= 3) &&
+             data.blockedAtMs is int && data.blockedAtMs >= 0 &&
+             data.lastErrorCode in ['UNAVAILABLE', 'INVALID_TRACK'] &&
+             (!('title' in data) || (data.title is string && data.title.size() <= 300)) &&
+             (!('artist' in data) || (data.artist is string && data.artist.size() <= 300)) &&
+             (!('lastReason' in data) || (data.lastReason is string && data.lastReason.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGlobalTrackHealthVote(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoId is string && isValidId(data.videoId) &&
+             data.errorCode in ['UNAVAILABLE', 'INVALID_TRACK'] &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300 &&
+             data.votedAtMs is int && data.votedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidRoomCode(code) {
       return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
     }
@@ -478,6 +509,85 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidRoomCode(roomCode) &&
                        existing().hostUid == request.auth.uid;
+    }
+
+    match /global_track_health/{videoId} {
+      allow get: if isSignedIn() && isValidId(videoId);
+      allow list: if isSignedIn() && resource.data.globallyBlocked == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(videoId) &&
+                       incoming().videoId == videoId &&
+                       incoming().reporterUids == [request.auth.uid] &&
+                       incoming().failureVoteCount == 1 &&
+                       incoming().globallyBlocked == false &&
+                       incoming().blockedAtMs == 0 &&
+                       incoming().keys().hasAll([
+                         'videoId', 'reporterUids', 'failureVoteCount', 'globallyBlocked',
+                         'blockedAtMs', 'lastErrorCode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'videoId', 'reporterUids', 'failureVoteCount', 'globallyBlocked',
+                         'blockedAtMs', 'title', 'artist', 'lastErrorCode', 'lastReason',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidGlobalTrackHealth(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(videoId) &&
+                       isValidGlobalTrackHealth(incoming()) &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'reporterUids', 'failureVoteCount', 'globallyBlocked', 'blockedAtMs',
+                         'title', 'artist', 'lastErrorCode', 'lastReason', 'updatedAt'
+                       ]) && (
+                         // Add only the caller's own genuine failure vote (cannot vote twice or forge UIDs)
+                         (!(request.auth.uid in existing().reporterUids) &&
+                          request.auth.uid in incoming().reporterUids &&
+                          incoming().reporterUids.size() == existing().reporterUids.size() + 1 &&
+                          incoming().reporterUids.toSet().difference([request.auth.uid].toSet()) ==
+                            existing().reporterUids.toSet() &&
+                          (incoming().globallyBlocked ? incoming().blockedAtMs > 0 : incoming().blockedAtMs == existing().blockedAtMs)) ||
+                         // Retract only the caller's own vote (e.g. if track plays successfully later)
+                         ((request.auth.uid in existing().reporterUids) &&
+                          !(request.auth.uid in incoming().reporterUids) &&
+                          incoming().reporterUids.size() + 1 == existing().reporterUids.size() &&
+                          existing().reporterUids.toSet().difference([request.auth.uid].toSet()) ==
+                            incoming().reporterUids.toSet() &&
+                          (incoming().globallyBlocked ? incoming().blockedAtMs == existing().blockedAtMs : incoming().blockedAtMs == 0))
+                       );
+
+      allow delete: if false;
+
+      match /votes/{userId} {
+        allow get: if isOwner(userId) && isValidId(videoId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().videoId == videoId &&
+                         incoming().keys().hasAll([
+                           'userId', 'videoId', 'errorCode', 'reason', 'votedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'videoId', 'errorCode', 'reason', 'votedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidGlobalTrackHealthVote(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         isValidGlobalTrackHealthVote(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().videoId == existing().videoId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'errorCode', 'reason', 'votedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(videoId);
+      }
     }
   }
 }

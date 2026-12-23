@@ -8,6 +8,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -573,9 +576,11 @@ private fun MixScreenRoute(viewModel: MusicViewModel) {
 
 @Composable
 private fun LibraryScreenRoute(viewModel: MusicViewModel) {
+    val context = LocalContext.current
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val youTubeState by viewModel.youTubeLibraryState.collectAsStateWithLifecycle()
     val failedVideoIds by viewModel.uiState.collectSliceWithLifecycle { it.failedVideoIds }
     val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
     val onPlayTracks = remember(viewModel) {
@@ -583,6 +588,22 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
     }
     val onCreatePlaylist = remember(viewModel) {
         { name: String -> viewModel.createPlaylist(name, null) }
+    }
+    val ytAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.handleYouTubeAuthResult(context, result.data)
+        } else {
+            viewModel.handleYouTubeAuthResult(context, null)
+        }
+    }
+    val onConnectYouTube = remember(context, viewModel, ytAuthLauncher) {
+        {
+            viewModel.connectYouTubeLibrary(context) { intentSender ->
+                ytAuthLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
+        }
     }
 
     LibraryScreen(
@@ -592,6 +613,12 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         activeVideoId = activeVideoId,
         hasActiveTrack = activeVideoId != null,
         failedVideoIds = failedVideoIds,
+        youTubeState = youTubeState,
+        onConnectYouTube = onConnectYouTube,
+        onRefreshYouTube = viewModel::refreshYouTubeLibrary,
+        onDisconnectYouTube = viewModel::disconnectYouTubeLibrary,
+        onOpenYouTubePlaylist = viewModel::openYouTubePlaylist,
+        onCloseYouTubePlaylist = viewModel::closeYouTubePlaylist,
         onPlayTracks = onPlayTracks,
         onOpenTrackMenu = viewModel::openTrackMenu,
         onCreatePlaylist = onCreatePlaylist,

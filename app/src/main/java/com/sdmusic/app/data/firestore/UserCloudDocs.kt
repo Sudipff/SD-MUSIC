@@ -16,6 +16,8 @@ import com.sdmusic.app.data.model.MusicAlbumRef
 import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.MusicSearchSource
 import com.sdmusic.app.data.model.NowPlayingStyle
+import com.sdmusic.app.data.model.PlaybackError
+import com.sdmusic.app.data.model.PlaybackErrorCode
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.model.normalizeAudioQuality
@@ -580,3 +582,173 @@ data class CloudAccountSnapshot(
     val settings: CloudUserSettings?,
     val unplayableVideoIds: Set<String> = emptySet()
 )
+
+@Keep
+@IgnoreExtraProperties
+data class GlobalTrackHealthDoc(
+    @DocumentId val id: String = "",
+    val videoId: String = "",
+    val reporterUids: List<String> = emptyList(),
+    val failureVoteCount: Int = 0,
+    val globallyBlocked: Boolean = false,
+    val blockedAtMs: Long = 0L,
+    val title: String? = null,
+    val artist: String? = null,
+    val lastErrorCode: String = ERROR_UNAVAILABLE,
+    val lastReason: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedVideoId(): String = videoId.ifBlank { id }.trim()
+
+    fun isActivelyBlocked(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!globallyBlocked || failureVoteCount < BLOCK_THRESHOLD) return false
+        if (blockedAtMs <= 0L) return true
+        return (nowMs - blockedAtMs) <= BLOCK_EXPIRY_MS
+    }
+
+    companion object {
+        const val COLLECTION = "global_track_health"
+        const val VOTES_SUBCOLLECTION = "votes"
+        const val BLOCK_THRESHOLD = 3
+        const val MAX_REPORTER_UIDS = 50
+        const val BLOCK_EXPIRY_MS = 7L * 24L * 60L * 60L * 1000L
+        const val ERROR_UNAVAILABLE = "UNAVAILABLE"
+        const val ERROR_INVALID_TRACK = "INVALID_TRACK"
+
+        private val ALLOWED_ERROR_CODES = setOf(ERROR_UNAVAILABLE, ERROR_INVALID_TRACK)
+        private val TRANSIENT_REASON_TERMS = listOf(
+            "no internet",
+            "offline",
+            "network",
+            "connection",
+            "timed out",
+            "timeout",
+            "slow",
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+            "http 5",
+            "login_required",
+            "sign in",
+            "rate limit",
+            "decoding",
+            "decode",
+            "background stream check",
+            "temporarily"
+        )
+
+        fun isGenuineGlobalUnplayableFailure(
+            error: PlaybackError?,
+            isOnline: Boolean
+        ): Boolean {
+            if (!isOnline || error == null) return false
+            if (error.code != PlaybackErrorCode.UNAVAILABLE && error.code != PlaybackErrorCode.INVALID_TRACK) {
+                return false
+            }
+            val msg = error.message.lowercase()
+            return TRANSIENT_REASON_TERMS.none { term -> msg.contains(term) }
+        }
+
+        fun normalizeErrorCode(raw: String?): String? {
+            val clean = raw?.trim()?.uppercase().orEmpty()
+            return clean.takeIf { it in ALLOWED_ERROR_CODES }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun toCreateMap(
+            reporterUid: String,
+            videoId: String,
+            title: String?,
+            artist: String?,
+            errorCode: String,
+            reason: String?
+        ): Map<String, Any> = mutableMapOf<String, Any?>(
+            "videoId" to videoId,
+            "reporterUids" to listOf(reporterUid),
+            "failureVoteCount" to 1,
+            "globallyBlocked" to false,
+            "blockedAtMs" to 0L,
+            "title" to title?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "artist" to artist?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "lastErrorCode" to errorCode,
+            "lastReason" to reason?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        fun toUpdateMap(
+            reporterUids: List<String>,
+            blockedAtMs: Long,
+            title: String?,
+            artist: String?,
+            errorCode: String,
+            reason: String?
+        ): Map<String, Any> {
+            val uniqueCount = reporterUids.size
+            val blocked = uniqueCount >= BLOCK_THRESHOLD
+            return mutableMapOf<String, Any?>(
+                "reporterUids" to reporterUids,
+                "failureVoteCount" to uniqueCount,
+                "globallyBlocked" to blocked,
+                "blockedAtMs" to if (blocked) blockedAtMs.coerceAtLeast(1L) else 0L,
+                "title" to title?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+                "artist" to artist?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+                "lastErrorCode" to errorCode,
+                "lastReason" to reason?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun toRetractUpdateMap(
+            remainingUids: List<String>,
+            existingBlockedAtMs: Long
+        ): Map<String, Any> {
+            val uniqueCount = remainingUids.size
+            val stillBlocked = uniqueCount >= BLOCK_THRESHOLD
+            return mapOf(
+                "reporterUids" to remainingUids,
+                "failureVoteCount" to uniqueCount,
+                "globallyBlocked" to stillBlocked,
+                "blockedAtMs" to if (stillBlocked) existingBlockedAtMs.coerceAtLeast(1L) else 0L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GlobalTrackHealthVoteDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val videoId: String = "",
+    val errorCode: String = GlobalTrackHealthDoc.ERROR_UNAVAILABLE,
+    val reason: String = "",
+    val votedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    companion object {
+        fun toCreateMap(
+            userId: String,
+            videoId: String,
+            errorCode: String,
+            reason: String,
+            votedAtMs: Long
+        ): Map<String, Any> = mapOf(
+            "userId" to userId,
+            "videoId" to videoId,
+            "errorCode" to errorCode,
+            "reason" to reason.trim().ifBlank { "All audio sources failed." }.take(300),
+            "votedAtMs" to votedAtMs.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+

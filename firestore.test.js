@@ -613,3 +613,238 @@ test("Listen Together rooms: strictly enforces max 8 participants on server rule
     })
   );
 });
+
+test("Global track health: unauthenticated denied; single user cannot block or forge votes", async () => {
+  const videoId = "deadTrack001";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertFails(unauthDb.collection("global_track_health").doc(videoId).get());
+  await assertFails(
+    unauthDb.collection("global_track_health").where("globallyBlocked", "==", true).get()
+  );
+  await assertFails(
+    unauthDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      lastErrorCode: "UNAVAILABLE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cannot create with globallyBlocked=true on 1 vote
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: true,
+      blockedAtMs: Date.now(),
+      lastErrorCode: "UNAVAILABLE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cannot forge extra UIDs on create
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID, BOB_UID, "charlie_789"],
+      failureVoteCount: 3,
+      globallyBlocked: true,
+      blockedAtMs: Date.now(),
+      lastErrorCode: "UNAVAILABLE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cannot report transient NETWORK/TIMEOUT error codes
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      lastErrorCode: "NETWORK",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid first vote: count=1, globallyBlocked=false
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      title: "Broken Song",
+      artist: "Some Artist",
+      lastErrorCode: "UNAVAILABLE",
+      lastReason: "All audio sources returned 404.",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cannot delete summary doc
+  await assertFails(aliceDb.collection("global_track_health").doc(videoId).delete());
+
+  // Same user cannot vote twice to inflate count
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, ALICE_UID],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  // Same user cannot sneak a fake second UID
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, "fake_uid"],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+});
+
+test("Global track health: blocks at exactly 3 distinct users, supports list filter & own vote retraction", async () => {
+  const videoId = "sv_dead9999";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieUid = "charlie_789";
+  const charlieDb = testEnv.authenticatedContext(charlieUid).firestore();
+  const daveDb = testEnv.authenticatedContext("dave_000").firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      lastErrorCode: "UNAVAILABLE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob adds 2nd vote -> still NOT blocked
+  await assertFails(
+    bobDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, BOB_UID],
+      failureVoteCount: 2,
+      globallyBlocked: true,
+      blockedAtMs: Date.now(),
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, BOB_UID],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      lastErrorCode: "INVALID_TRACK",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Charlie adds 3rd vote -> must become globallyBlocked=true with blockedAtMs > 0
+  await assertFails(
+    charlieDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, BOB_UID, charlieUid],
+      failureVoteCount: 3,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  const blockedAt = Date.now();
+  await assertSucceeds(
+    charlieDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, BOB_UID, charlieUid],
+      failureVoteCount: 3,
+      globallyBlocked: true,
+      blockedAtMs: blockedAt,
+      lastErrorCode: "UNAVAILABLE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Unfiltered list is rejected; filtered query for globallyBlocked==true succeeds
+  await assertFails(daveDb.collection("global_track_health").get());
+  await assertSucceeds(
+    daveDb.collection("global_track_health").where("globallyBlocked", "==", true).get()
+  );
+
+  // Bob cannot remove Alice's vote
+  await assertFails(
+    bobDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [BOB_UID, charlieUid],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice CAN retract her own vote (drops 3 -> 2 and unblocks)
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [BOB_UID, charlieUid],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Per-user votes subcollection isolation & errorCode validation
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).collection("votes").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      videoId,
+      errorCode: "UNAVAILABLE",
+      reason: "All audio sources returned 404.",
+      votedAtMs: Date.now(),
+      createdAt: new Date(Date.now() - 300),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    bobDb.collection("global_track_health").doc(videoId).collection("votes").doc(ALICE_UID).get()
+  );
+  await assertFails(
+    bobDb.collection("global_track_health").doc(videoId).collection("votes").get()
+  );
+  await assertFails(
+    bobDb.collection("global_track_health").doc(videoId).collection("votes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      videoId,
+      errorCode: "TIMEOUT",
+      reason: "Timed out",
+      votedAtMs: Date.now(),
+      createdAt: new Date(Date.now() - 200),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).collection("votes").doc(ALICE_UID).delete()
+  );
+});
+

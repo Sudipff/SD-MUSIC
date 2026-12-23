@@ -2,6 +2,8 @@ package com.sdmusic.app.ui.viewmodel
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -24,6 +26,7 @@ import com.sdmusic.app.data.firestore.ListenTogetherParticipant
 import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
+import com.sdmusic.app.data.firestore.GlobalTrackHealthDoc
 import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
@@ -39,6 +42,11 @@ import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.data.update.AppVersionManifest
+import com.sdmusic.app.data.youtube.YouTubeApiException
+import com.sdmusic.app.data.youtube.YouTubeAuthOutcome
+import com.sdmusic.app.data.youtube.YouTubeLibraryRepository
+import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
+import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.player.ListenTogetherSessionManager
 import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
@@ -303,6 +311,11 @@ class MusicViewModel(
     val listenTogetherState: StateFlow<ListenTogetherUiState> = listenTogetherSessionManager.state
     private val _gaanaState = MutableStateFlow(GaanaBrowserUiState())
     val gaanaState: StateFlow<GaanaBrowserUiState> = _gaanaState.asStateFlow()
+    private val youTubeLibraryRepository = YouTubeLibraryRepository()
+    private val _youTubeLibraryState = MutableStateFlow(YouTubeLibraryUiState())
+    val youTubeLibraryState: StateFlow<YouTubeLibraryUiState> = _youTubeLibraryState.asStateFlow()
+    @Volatile
+    private var ytAccessToken: String? = null
     val pendingGuestControl: StateFlow<PendingGuestControlAction?> =
         listenTogetherSessionManager.pendingGuestControl
 
@@ -311,6 +324,8 @@ class MusicViewModel(
     private val recentHomeShownVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val recentHomeShownArtistIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val failedVideoIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val globalBlockedVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sessionReportedGlobalIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val sessionPrecheckPlayabilityCache = ConcurrentHashMap<String, Boolean>()
     private val sessionInvalidPrecheckIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private var spotlightHasUserLoadedMore = false
@@ -353,6 +368,10 @@ class MusicViewModel(
                 val entry = userLibraryRepository.recordHistory(startedTrack, session)
                 activeUid()?.let { uid ->
                     firestoreUserDataRepository.saveHistoryEntry(uid, entry)
+                    if (startedTrack.videoId in sessionReportedGlobalIds || startedTrack.videoId in globalBlockedVideoIds) {
+                        sessionReportedGlobalIds.remove(startedTrack.videoId)
+                        firestoreUserDataRepository.retractOwnGlobalUnplayableVote(uid, startedTrack.videoId)
+                    }
                 }
             }
         }
@@ -715,6 +734,10 @@ class MusicViewModel(
                 homeCatalogQueryIdx = 0
                 lastLoadedTasteSignature = ""
                 failedVideoIdSet.clear()
+                globalBlockedVideoIds.clear()
+                sessionReportedGlobalIds.clear()
+                ytAccessToken = null
+                _youTubeLibraryState.value = YouTubeLibraryUiState()
                 _uiState.update { it.copy(failedVideoIds = emptySet()) }
                 _authState.update {
                     it.copy(
@@ -907,6 +930,17 @@ class MusicViewModel(
                         purgeHiddenTracksFromUiAndQueue()
                     }
             }
+
+            // 8. Global crowdsourced unplayable track health (blocked when >= 3 distinct users report real failures)
+            launch {
+                firestoreUserDataRepository.observeGlobalBlockedTrackIds(uid)
+                    .catch { error -> handleStreamFailure(error, "Failed to sync global track availability.") }
+                    .collect { blockedIds ->
+                        globalBlockedVideoIds.clear()
+                        globalBlockedVideoIds.addAll(blockedIds)
+                        purgeHiddenTracksFromUiAndQueue()
+                    }
+            }
         }
     }
 
@@ -958,6 +992,164 @@ class MusicViewModel(
     fun openListenTogether() {
         listenTogetherSessionManager.clearError()
         pushScreen(MusicScreen.ListenTogether)
+    }
+
+    // -------------------------------------------------------------------------
+    // YouTube / YouTube Music Library (Official OAuth youtube.readonly)
+    // -------------------------------------------------------------------------
+    fun connectYouTubeLibrary(
+        context: Context,
+        onResolutionRequired: (IntentSender) -> Unit
+    ) {
+        viewModelScope.launch(vmErrorHandler) {
+            _youTubeLibraryState.update { it.copy(isLoading = true, errorMessage = null) }
+            when (val outcome = youTubeLibraryRepository.authorizeYouTubeReadOnly(context)) {
+                is YouTubeAuthOutcome.Authorized -> {
+                    ytAccessToken = outcome.accessToken
+                    loadYouTubeLibraryWithToken(outcome.accessToken)
+                }
+                is YouTubeAuthOutcome.NeedsResolution -> {
+                    _youTubeLibraryState.update { it.copy(isLoading = false) }
+                    onResolutionRequired(outcome.intentSender)
+                }
+                is YouTubeAuthOutcome.Failed -> {
+                    _youTubeLibraryState.update {
+                        it.copy(isLoading = false, errorMessage = outcome.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun handleYouTubeAuthResult(context: Context, intent: Intent?) {
+        val token = youTubeLibraryRepository.extractAccessTokenFromIntent(context, intent)
+        if (token.isNullOrBlank()) {
+            _youTubeLibraryState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = "YouTube access was not granted."
+                )
+            }
+            return
+        }
+        ytAccessToken = token
+        viewModelScope.launch(vmErrorHandler) {
+            loadYouTubeLibraryWithToken(token)
+        }
+    }
+
+    fun refreshYouTubeLibrary() {
+        val token = ytAccessToken
+        if (token.isNullOrBlank()) {
+            _youTubeLibraryState.update {
+                it.copy(
+                    isConnected = false,
+                    isLoading = false,
+                    errorMessage = "Please connect your Google account to refresh YouTube Music."
+                )
+            }
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            loadYouTubeLibraryWithToken(token)
+        }
+    }
+
+    private suspend fun loadYouTubeLibraryWithToken(token: String) {
+        _youTubeLibraryState.update { it.copy(isLoading = true, errorMessage = null) }
+        try {
+            val playlists = youTubeLibraryRepository.fetchMyPlaylists(token)
+            val liked = youTubeLibraryRepository.fetchLikedTracks(token)
+            _youTubeLibraryState.update {
+                it.copy(
+                    isConnected = true,
+                    isLoading = false,
+                    playlists = playlists,
+                    likedTracks = liked,
+                    errorMessage = null
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: YouTubeApiException) {
+            if (e.statusCode == 401) {
+                ytAccessToken = null
+                _youTubeLibraryState.update {
+                    YouTubeLibraryUiState(errorMessage = e.message)
+                }
+            } else {
+                _youTubeLibraryState.update {
+                    it.copy(isConnected = true, isLoading = false, errorMessage = e.message)
+                }
+            }
+        } catch (e: Exception) {
+            _youTubeLibraryState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = e.localizedMessage ?: "Failed to load YouTube library."
+                )
+            }
+        }
+    }
+
+    fun openYouTubePlaylist(playlist: YouTubePlaylistSummary) {
+        val token = ytAccessToken
+        if (token.isNullOrBlank()) {
+            _youTubeLibraryState.update {
+                it.copy(isConnected = false, errorMessage = "Please reconnect YouTube to open this playlist.")
+            }
+            return
+        }
+        _youTubeLibraryState.update {
+            it.copy(
+                selectedPlaylist = playlist,
+                selectedPlaylistTracks = emptyList(),
+                isLoadingTracks = true,
+                errorMessage = null
+            )
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                val tracks = youTubeLibraryRepository.fetchPlaylistTracks(token, playlist.id)
+                _youTubeLibraryState.update { cur ->
+                    if (cur.selectedPlaylist?.id != playlist.id) cur
+                    else cur.copy(
+                        selectedPlaylistTracks = tracks,
+                        isLoadingTracks = false,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: YouTubeApiException) {
+                if (e.statusCode == 401) {
+                    ytAccessToken = null
+                    _youTubeLibraryState.value = YouTubeLibraryUiState(errorMessage = e.message)
+                } else {
+                    _youTubeLibraryState.update {
+                        it.copy(isLoadingTracks = false, errorMessage = e.message)
+                    }
+                }
+            } catch (e: Exception) {
+                _youTubeLibraryState.update {
+                    it.copy(
+                        isLoadingTracks = false,
+                        errorMessage = e.localizedMessage ?: "Failed to load playlist tracks."
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeYouTubePlaylist() {
+        _youTubeLibraryState.update {
+            it.copy(selectedPlaylist = null, selectedPlaylistTracks = emptyList(), isLoadingTracks = false)
+        }
+    }
+
+    fun disconnectYouTubeLibrary() {
+        ytAccessToken = null
+        _youTubeLibraryState.value = YouTubeLibraryUiState()
     }
 
     // -------------------------------------------------------------------------
@@ -1503,22 +1695,30 @@ class MusicViewModel(
     }
 
     private fun effectiveHiddenIds(): Set<String> {
-        if (failedVideoIdSet.isEmpty() && sessionInvalidPrecheckIds.isEmpty()) return emptySet()
-        val combined = if (sessionInvalidPrecheckIds.isEmpty()) {
-            failedVideoIdSet
-        } else {
-            HashSet<String>(failedVideoIdSet.size + sessionInvalidPrecheckIds.size).apply {
-                addAll(failedVideoIdSet)
-                addAll(sessionInvalidPrecheckIds)
-            }
+        if (failedVideoIdSet.isEmpty() && sessionInvalidPrecheckIds.isEmpty() && globalBlockedVideoIds.isEmpty()) {
+            return emptySet()
+        }
+        val combined = HashSet<String>(
+            failedVideoIdSet.size + sessionInvalidPrecheckIds.size + globalBlockedVideoIds.size
+        ).apply {
+            addAll(failedVideoIdSet)
+            addAll(sessionInvalidPrecheckIds)
+            addAll(globalBlockedVideoIds)
         }
         val offlineIds = userLibraryRepository.state.value.offlineIds
         return if (offlineIds.isEmpty()) {
-            combined.toSet()
+            combined
         } else {
             combined.filterTo(HashSet()) { it !in offlineIds }
         }
     }
+
+    private fun combinedPersistentHiddenIds(): Set<String> =
+        if (globalBlockedVideoIds.isEmpty()) failedVideoIdSet.toSet()
+        else HashSet<String>(failedVideoIdSet.size + globalBlockedVideoIds.size).apply {
+            addAll(failedVideoIdSet)
+            addAll(globalBlockedVideoIds)
+        }
 
     /**
      * Silently verifies top Home / Search tracks across all configured audio sources
@@ -1587,6 +1787,17 @@ class MusicViewModel(
                                         if (sessionInvalidPrecheckIds.add(vid)) {
                                             removedAny = true
                                         }
+                                        val uid = activeUid()
+                                        if (uid != null && networkMonitor.checkCurrentConnectivity() && sessionReportedGlobalIds.add(vid)) {
+                                            firestoreUserDataRepository.recordGlobalUnplayableVote(
+                                                userId = uid,
+                                                videoId = vid,
+                                                title = item.title,
+                                                artist = artistHint,
+                                                errorCode = GlobalTrackHealthDoc.ERROR_UNAVAILABLE,
+                                                reason = "All audio sources returned not found (404)."
+                                            )
+                                        }
                                     }
                                     TrackUrlVerificationResult.NETWORK_ERROR -> Unit
                                 }
@@ -1614,7 +1825,8 @@ class MusicViewModel(
 
     private fun isTrackHidden(videoId: String?): Boolean {
         if (videoId.isNullOrBlank()) return false
-        return videoId in failedVideoIdSet && videoId !in userLibraryRepository.state.value.offlineIds
+        return (videoId in failedVideoIdSet || videoId in globalBlockedVideoIds) &&
+            videoId !in userLibraryRepository.state.value.offlineIds
     }
 
     private suspend fun verifyTrackPlayableInDatabase(videoId: String): Boolean {
@@ -1634,7 +1846,7 @@ class MusicViewModel(
         if (status == TrackAudioStatusDoc.STATUS_PLAYABLE && videoId in failedVideoIdSet) {
             failedVideoIdSet.remove(videoId)
             userLibraryRepository.markTrackPlayableLocal(videoId)
-            _uiState.update { it.copy(failedVideoIds = failedVideoIdSet.toSet()) }
+            _uiState.update { it.copy(failedVideoIds = combinedPersistentHiddenIds()) }
         }
         return true
     }
@@ -1647,7 +1859,7 @@ class MusicViewModel(
 
         _uiState.update { st ->
             if (hiddenIds.isEmpty()) {
-                return@update st.copy(failedVideoIds = failedVideoIdSet.toSet())
+                return@update st.copy(failedVideoIds = combinedPersistentHiddenIds())
             }
             val nextMixes = st.songMixes.filter { it.videoId == null || it.videoId !in hiddenIds }
             val nextSections = st.homeSections.map { shelf ->
@@ -1676,7 +1888,7 @@ class MusicViewModel(
             }
 
             st.copy(
-                failedVideoIds = failedVideoIdSet.toSet(),
+                failedVideoIds = combinedPersistentHiddenIds(),
                 songMixes = nextMixes,
                 homeSections = nextSections,
                 recBatches = nextBatches,
@@ -1729,6 +1941,18 @@ class MusicViewModel(
                     reason = error?.message,
                     errorCode = error?.code?.name
                 )
+                if (GlobalTrackHealthDoc.isGenuineGlobalUnplayableFailure(error, isOnline = true) &&
+                    sessionReportedGlobalIds.add(vid)
+                ) {
+                    firestoreUserDataRepository.recordGlobalUnplayableVote(
+                        userId = uid,
+                        videoId = vid,
+                        title = track.title,
+                        artist = track.artist,
+                        errorCode = error!!.code.name,
+                        reason = error.message
+                    )
+                }
             }
         }
 

@@ -32,6 +32,8 @@ import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
+import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
@@ -50,7 +52,8 @@ private enum class LibraryFilter(val label: String) {
     LIKED("Liked"),
     DOWNLOADS("Downloads"),
     HISTORY("History"),
-    DISLIKED("Disliked")
+    DISLIKED("Disliked"),
+    YOUTUBE("YouTube")
 }
 
 @Composable
@@ -61,6 +64,12 @@ fun LibraryScreen(
     activeVideoId: String?,
     hasActiveTrack: Boolean,
     failedVideoIds: Set<String> = emptySet(),
+    youTubeState: YouTubeLibraryUiState = YouTubeLibraryUiState(),
+    onConnectYouTube: () -> Unit = {},
+    onRefreshYouTube: () -> Unit = {},
+    onDisconnectYouTube: () -> Unit = {},
+    onOpenYouTubePlaylist: (YouTubePlaylistSummary) -> Unit = {},
+    onCloseYouTubePlaylist: () -> Unit = {},
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
     onCreatePlaylist: (String) -> Unit,
@@ -123,8 +132,12 @@ fun LibraryScreen(
         }
     }
 
-    BackHandler(enabled = openedPlaylist != null) {
-        openPlaylistId = null
+    BackHandler(enabled = openedPlaylist != null || youTubeState.selectedPlaylist != null) {
+        if (youTubeState.selectedPlaylist != null) {
+            onCloseYouTubePlaylist()
+        } else {
+            openPlaylistId = null
+        }
     }
 
     BoxWithConstraints(
@@ -144,7 +157,19 @@ fun LibraryScreen(
             94.dp
         }
 
-        if (openedPlaylist != null) {
+        if (youTubeState.selectedPlaylist != null) {
+            YouTubePlaylistDetailView(
+                playlist = youTubeState.selectedPlaylist,
+                tracks = youTubeState.selectedPlaylistTracks.filter { it.videoId !in hiddenIds },
+                isLoading = youTubeState.isLoadingTracks,
+                errorMessage = youTubeState.errorMessage,
+                activeVideoId = activeVideoId,
+                bottomClearance = bottomClearance,
+                onBack = onCloseYouTubePlaylist,
+                onPlayTracks = onPlayTracks,
+                onOpenTrackMenu = onOpenTrackMenu
+            )
+        } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
                 playlist = openedPlaylist,
                 activeVideoId = activeVideoId,
@@ -674,6 +699,204 @@ fun LibraryScreen(
                         }
                     }
                 }
+
+                // YouTube / YouTube Music OAuth Library Section
+                if (selectedFilter == LibraryFilter.YOUTUBE) {
+                    if (!youTubeState.isConnected) {
+                        item(key = "yt_connect_card") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "YouTube Music Library",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Connect with Google (youtube.readonly) to load your YouTube Music playlists and liked songs here and play them in this app.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!youTubeState.errorMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = youTubeState.errorMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                Button(
+                                    onClick = onConnectYouTube,
+                                    enabled = !youTubeState.isLoading,
+                                    modifier = Modifier.testTag("youtube_connect_button")
+                                ) {
+                                    if (youTubeState.isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text("Connect YouTube")
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "yt_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "YouTube Library",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = onRefreshYouTube,
+                                        modifier = Modifier.testTag("youtube_refresh_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh YouTube library")
+                                    }
+                                    IconButton(
+                                        onClick = onDisconnectYouTube,
+                                        modifier = Modifier.testTag("youtube_disconnect_button")
+                                    ) {
+                                        Icon(Icons.Rounded.LinkOff, contentDescription = "Disconnect YouTube library")
+                                    }
+                                }
+                            }
+                        }
+                        if (youTubeState.isLoading) {
+                            item(key = "yt_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                        }
+                        if (!youTubeState.errorMessage.isNullOrBlank()) {
+                            item(key = "yt_error") {
+                                EmptyLibraryHint(
+                                    text = youTubeState.errorMessage,
+                                    modifier = Modifier.padding(horizontal = hPad)
+                                )
+                            }
+                        }
+                        item(key = "yt_playlists_title") {
+                            Text(
+                                text = "Playlists (${youTubeState.playlists.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = hPad)
+                            )
+                        }
+                        if (youTubeState.playlists.isEmpty() && !youTubeState.isLoading) {
+                            item(key = "yt_playlists_empty") {
+                                EmptyLibraryHint(
+                                    text = "No playlists found on this Google account.",
+                                    modifier = Modifier.padding(horizontal = hPad)
+                                )
+                            }
+                        } else {
+                            items(youTubeState.playlists, key = { "yt_pl_${it.id}" }) { pl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = hPad)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .clickable { onOpenYouTubePlaylist(pl) }
+                                        .padding(10.dp)
+                                        .testTag("youtube_playlist_${pl.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ArtworkImage(
+                                        url = pl.thumbnail,
+                                        contentDescription = pl.title,
+                                        modifier = Modifier.size(52.dp),
+                                        shape = ArtworkShape.ROUNDED,
+                                        decodeSizePx = 180
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${pl.itemCount} songs",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = "Open playlist",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        val visibleYtLiked = youTubeState.likedTracks.filter { it.videoId !in hiddenIds }
+                        item(key = "yt_liked_title") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Liked Songs (${visibleYtLiked.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (visibleYtLiked.isNotEmpty()) {
+                                    TextButton(onClick = { onPlayTracks(visibleYtLiked, 0) }) {
+                                        Text("Play all")
+                                    }
+                                }
+                            }
+                        }
+                        if (visibleYtLiked.isEmpty() && !youTubeState.isLoading) {
+                            item(key = "yt_liked_empty") {
+                                EmptyLibraryHint(
+                                    text = "No liked songs returned from YouTube for this account.",
+                                    modifier = Modifier.padding(horizontal = hPad)
+                                )
+                            }
+                        } else {
+                            itemsIndexed(visibleYtLiked, key = { idx, tr -> "yt_liked_${tr.videoId}_$idx" }) { idx, track ->
+                                LibraryTrackRow(
+                                    track = track,
+                                    isActive = track.videoId == activeVideoId,
+                                    badge = track.duration,
+                                    hPad = hPad,
+                                    onClick = { onPlayTracks(visibleYtLiked, idx) },
+                                    onMenu = { onOpenTrackMenu(track) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
             }
 
@@ -1024,3 +1247,109 @@ private fun EmptyLibraryHint(text: String, modifier: Modifier = Modifier) {
         )
     }
 }
+
+@Composable
+private fun YouTubePlaylistDetailView(
+    playlist: YouTubePlaylistSummary,
+    tracks: List<QueueTrack>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    activeVideoId: String?,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    onBack: () -> Unit,
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onOpenTrackMenu: (QueueTrack) -> Unit
+) {
+    val density = LocalDensity.current
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val effectiveHeaderTopPad = maxOf(with(density) { headerHeightPx.toDp() }, statusTopPad + 60.dp)
+    val bgColor = MaterialTheme.colorScheme.background
+    val blurState = rememberBackdropBlurState()
+
+    Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .backdropBlurSource(blurState, bgColor),
+            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isLoading) {
+                item(key = "yt_pl_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+            } else if (!errorMessage.isNullOrBlank()) {
+                item(key = "yt_pl_error") {
+                    EmptyLibraryHint(text = errorMessage, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            } else if (tracks.isEmpty()) {
+                item(key = "yt_pl_empty") {
+                    EmptyLibraryHint(text = "This playlist has no playable songs.", modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            } else {
+                item(key = "yt_pl_play_all") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${tracks.size} songs",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = { onPlayTracks(tracks, 0) }) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Play all")
+                        }
+                    }
+                }
+                itemsIndexed(tracks, key = { idx, tr -> "yt_pl_tr_${tr.videoId}_$idx" }) { idx, track ->
+                    LibraryTrackRow(
+                        track = track,
+                        isActive = track.videoId == activeVideoId,
+                        badge = track.duration,
+                        hPad = 16.dp,
+                        onClick = { onPlayTracks(tracks, idx) },
+                        onMenu = { onOpenTrackMenu(track) }
+                    )
+                }
+            }
+        }
+
+        LiquidGlassTopHeaderBar(
+            backdropBlurState = blurState,
+            fallbackBackgroundColor = bgColor,
+            blurRadius = 15.dp,
+            onHeightChanged = { headerHeightPx = it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = playlist.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
+            }
+        }
+    }
+}
+

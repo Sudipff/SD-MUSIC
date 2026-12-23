@@ -590,6 +590,117 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GlobalTrackHealth": {
+      "title": "GlobalTrackHealth",
+      "description": "Shared crowdsourced track playability summary where distinct authenticated user votes determine global blocking (threshold >= 3).",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "description": "Unique track video ID matching document ID."
+        },
+        "reporterUids": {
+          "type": "array",
+          "description": "Bounded unique list (max 50) of authenticated user UIDs who reported a genuine permanent failure."
+        },
+        "failureVoteCount": {
+          "type": "integer",
+          "description": "Exact count of distinct failure voters; must equal reporterUids.size()."
+        },
+        "globallyBlocked": {
+          "type": "boolean",
+          "description": "True if and only if failureVoteCount >= 3."
+        },
+        "blockedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when globallyBlocked became true (0 when not blocked)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Optional track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Optional track artist."
+        },
+        "lastErrorCode": {
+          "type": "string",
+          "enum": ["UNAVAILABLE", "INVALID_TRACK"],
+          "description": "Most recent genuine permanent failure code."
+        },
+        "lastReason": {
+          "type": "string",
+          "description": "Optional summary of the latest permanent failure reason."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "videoId",
+        "reporterUids",
+        "failureVoteCount",
+        "globallyBlocked",
+        "blockedAtMs",
+        "lastErrorCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GlobalTrackHealthVote": {
+      "title": "GlobalTrackHealthVote",
+      "description": "Per-user audit record of a genuine permanent playback failure report under a track's global health document.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the reporting user (matches document ID)."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Track video ID matching parent document ID."
+        },
+        "errorCode": {
+          "type": "string",
+          "enum": ["UNAVAILABLE", "INVALID_TRACK"],
+          "description": "Genuine permanent failure code (network/timeout/decode excluded)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Failure reason summary."
+        },
+        "votedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the vote was recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "errorCode",
+        "reason",
+        "votedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -646,6 +757,18 @@
         "$ref": "#/entities/ListenTogetherRoom"
       },
       "description": "Shared real-time Listen Together rooms keyed by 8-character uppercase room code."
+    },
+    "/global_track_health/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/GlobalTrackHealth"
+      },
+      "description": "Global crowdsourced track playability summary keyed by videoId (blocked at >= 3 distinct user votes)."
+    },
+    "/global_track_health/{videoId}/votes/{userId}": {
+      "schema": {
+        "$ref": "#/entities/GlobalTrackHealthVote"
+      },
+      "description": "Per-user genuine permanent failure vote record keyed by reporter UID."
     }
   }
 }

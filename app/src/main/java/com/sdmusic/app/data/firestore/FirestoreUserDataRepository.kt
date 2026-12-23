@@ -59,6 +59,12 @@ class FirestoreUserDataRepository(
     private fun deletedLyricsCollection(uid: String) = userRoot(uid).collection("deleted_lyrics")
     private fun preferencesDocRef(uid: String) = userRoot(uid).collection("settings").document("preferences")
     private fun trackAudioStatusCollection(uid: String) = userRoot(uid).collection("track_audio_status")
+    private fun globalTrackHealthCollection() = db.collection(GlobalTrackHealthDoc.COLLECTION)
+    private fun globalTrackVoteDoc(videoId: String, uid: String) =
+        globalTrackHealthCollection()
+            .document(videoId)
+            .collection(GlobalTrackHealthDoc.VOTES_SUBCOLLECTION)
+            .document(uid)
 
     // -------------------------------------------------------------------------
     // Disliked Tracks
@@ -921,6 +927,181 @@ class FirestoreUserDataRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, opType, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Crowdsourced Track Health (Threshold >= 3 Distinct Users)
+    // -------------------------------------------------------------------------
+    fun observeGlobalBlockedTrackIds(userId: String): Flow<Set<String>> = flow {
+        val uid = requireUserId(userId)
+        val path = GlobalTrackHealthDoc.COLLECTION
+        emitAll(
+            globalTrackHealthCollection()
+                .whereEqualTo("globallyBlocked", true)
+                .snapshots()
+                .map { snapshot ->
+                    val nowMs = System.currentTimeMillis()
+                    snapshot
+                        .toObjects(GlobalTrackHealthDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .asSequence()
+                        .filter { it.isActivelyBlocked(nowMs) }
+                        .mapNotNull { it.resolvedVideoId().takeIf(String::isNotEmpty) }
+                        .toSet()
+                }
+                .catch { error -> handleStreamError(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    suspend fun recordGlobalUnplayableVote(
+        userId: String,
+        videoId: String,
+        title: String? = null,
+        artist: String? = null,
+        errorCode: String,
+        reason: String?,
+        reportedAtMs: Long = System.currentTimeMillis()
+    ): Result<Boolean> {
+        val cleanId = videoId.trim()
+        var docPath = "${GlobalTrackHealthDoc.COLLECTION}/$cleanId"
+        return try {
+            val uid = requireUserId(userId)
+            val normalizedCode = GlobalTrackHealthDoc.normalizeErrorCode(errorCode)
+                ?: return Result.success(false)
+            if (!FirestoreTrackMapHelper.isValidDocId(cleanId)) {
+                return Result.success(false)
+            }
+            val safeReason = reason?.trim()?.takeIf { it.isNotBlank() }?.take(300)
+                ?: "All audio sources failed."
+            val summaryRef = globalTrackHealthCollection().document(cleanId)
+            val voteRef = globalTrackVoteDoc(cleanId, uid)
+            docPath = summaryRef.path
+
+            val becameBlocked = db.runTransaction { tx ->
+                val snap = tx.get(summaryRef)
+                val existingVote = tx.get(voteRef)
+                if (!snap.exists()) {
+                    tx.set(
+                        summaryRef,
+                        GlobalTrackHealthDoc.toCreateMap(
+                            reporterUid = uid,
+                            videoId = cleanId,
+                            title = title,
+                            artist = artist,
+                            errorCode = normalizedCode,
+                            reason = safeReason
+                        )
+                    )
+                    if (!existingVote.exists()) {
+                        tx.set(
+                            voteRef,
+                            GlobalTrackHealthVoteDoc.toCreateMap(
+                                userId = uid,
+                                videoId = cleanId,
+                                errorCode = normalizedCode,
+                                reason = safeReason,
+                                votedAtMs = reportedAtMs
+                            )
+                        )
+                    }
+                    false
+                } else {
+                    val doc = snap.toObject(
+                        GlobalTrackHealthDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    val existingUids = doc?.reporterUids?.distinct().orEmpty()
+                    if (uid in existingUids || existingUids.size >= GlobalTrackHealthDoc.MAX_REPORTER_UIDS) {
+                        doc?.globallyBlocked == true
+                    } else {
+                        val nextUids = existingUids + uid
+                        val willBlock = nextUids.size >= GlobalTrackHealthDoc.BLOCK_THRESHOLD
+                        val nextBlockedAt = when {
+                            willBlock && (doc?.blockedAtMs ?: 0L) > 0L -> doc!!.blockedAtMs
+                            willBlock -> reportedAtMs.coerceAtLeast(1L)
+                            else -> doc?.blockedAtMs ?: 0L
+                        }
+                        tx.update(
+                            summaryRef,
+                            GlobalTrackHealthDoc.toUpdateMap(
+                                reporterUids = nextUids,
+                                blockedAtMs = nextBlockedAt,
+                                title = title,
+                                artist = artist,
+                                errorCode = normalizedCode,
+                                reason = safeReason
+                            )
+                        )
+                        if (!existingVote.exists()) {
+                            tx.set(
+                                voteRef,
+                                GlobalTrackHealthVoteDoc.toCreateMap(
+                                    userId = uid,
+                                    videoId = cleanId,
+                                    errorCode = normalizedCode,
+                                    reason = safeReason,
+                                    votedAtMs = reportedAtMs
+                                )
+                            )
+                        }
+                        willBlock
+                    }
+                }
+            }.await()
+            Result.success(becameBlocked)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun retractOwnGlobalUnplayableVote(
+        userId: String,
+        videoId: String
+    ): Result<Unit> {
+        val cleanId = videoId.trim()
+        var docPath = "${GlobalTrackHealthDoc.COLLECTION}/$cleanId"
+        return try {
+            val uid = requireUserId(userId)
+            if (!FirestoreTrackMapHelper.isValidDocId(cleanId)) {
+                return Result.success(Unit)
+            }
+            val summaryRef = globalTrackHealthCollection().document(cleanId)
+            val voteRef = globalTrackVoteDoc(cleanId, uid)
+            docPath = summaryRef.path
+
+            db.runTransaction { tx ->
+                val snap = tx.get(summaryRef)
+                val existingVote = tx.get(voteRef)
+                if (snap.exists()) {
+                    val doc = snap.toObject(
+                        GlobalTrackHealthDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    val existingUids = doc?.reporterUids?.distinct().orEmpty()
+                    if (uid in existingUids) {
+                        val remaining = existingUids.filterNot { it == uid }
+                        tx.update(
+                            summaryRef,
+                            GlobalTrackHealthDoc.toRetractUpdateMap(
+                                remainingUids = remaining,
+                                existingBlockedAtMs = doc?.blockedAtMs ?: 0L
+                            )
+                        )
+                    }
+                }
+                if (existingVote.exists()) {
+                    tx.delete(voteRef)
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
