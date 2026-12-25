@@ -1,0 +1,68 @@
+{
+  "project_info": {
+    "project_number": "649259065456",
+    "project_id": "silver-racer-55jvd",
+    "storage_bucket": "silver-racer-55jvd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:649259065456:android:d25ec46542a40718a8d4b5",
+        "android_client_info": {
+          "package_name": "com.sdmusic.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB4C52eBQNk8BC_GhzE1E0nPBeI6j2rtpA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:649259065456:android:a79e66de527c0afaa8d4b5",
+        "android_client_info": {
+          "package_name": "com.sdmusic.app.debug"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB4C52eBQNk8BC_GhzE1E0nPBeI6j2rtpA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "649259065456-28dlmd7dsqj3nttf68kks46o69lr6p4u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
