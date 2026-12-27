@@ -615,6 +615,66 @@ class UserLibraryRepository(
         return playlist
     }
 
+    data class SavedPlaylistResult(
+        val playlist: UserPlaylist,
+        val alreadyExisted: Boolean,
+        val addedTracksCount: Int
+    )
+
+    suspend fun savePlaylist(
+        name: String,
+        tracks: List<QueueTrack>,
+        session: AuthSession?
+    ): SavedPlaylistResult {
+        val cleanName = name.trim().take(60).ifBlank { "Saved Playlist" }
+        val dedupedTracks = LinkedHashMap<String, QueueTrack>().apply {
+            tracks.forEach { tr ->
+                if (tr.videoId.isNotBlank() && !containsKey(tr.videoId)) {
+                    put(tr.videoId, tr)
+                }
+            }
+        }.values.toList()
+        val now = System.currentTimeMillis()
+        var existed = false
+        var addedCount = dedupedTracks.size
+        var savedPlaylist: UserPlaylist? = null
+
+        val updated = _state.updateAndGet { cur ->
+            val existingIdx = cur.playlists.indexOfFirst { it.name.equals(cleanName, ignoreCase = true) }
+            if (existingIdx >= 0) {
+                existed = true
+                val existing = cur.playlists[existingIdx]
+                val existingIds = existing.tracks.mapTo(mutableSetOf()) { it.videoId }
+                val newTracks = dedupedTracks.filter { it.videoId !in existingIds }
+                addedCount = newTracks.size
+                val merged = existing.copy(
+                    tracks = existing.tracks + newTracks,
+                    updatedAtMs = now
+                )
+                savedPlaylist = merged
+                cur.copy(
+                    playlists = cur.playlists.toMutableList().apply { set(existingIdx, merged) }
+                )
+            } else {
+                val created = UserPlaylist(
+                    id = UUID.randomUUID().toString(),
+                    name = cleanName,
+                    createdAtMs = now,
+                    updatedAtMs = now,
+                    tracks = dedupedTracks
+                )
+                savedPlaylist = created
+                cur.copy(playlists = listOf(created) + cur.playlists)
+            }
+        }
+        persistToDisk(updated)
+        return SavedPlaylistResult(
+            playlist = requireNotNull(savedPlaylist),
+            alreadyExisted = existed,
+            addedTracksCount = addedCount
+        )
+    }
+
     suspend fun renamePlaylist(playlistId: String, newName: String, session: AuthSession?) {
         val clean = newName.trim().take(60)
         if (clean.isBlank()) return

@@ -951,10 +951,16 @@ class MusicPlayerController(
     init {
         syncDeviceVolume(force = true)
         registerDeviceVolumeObservers()
+        restorePlaybackOrderPreference()
         restoreLastPlaybackSession()
         observeServicePlayer()
         observeNetworkReconnect()
         connectToMediaService()
+    }
+
+    private fun restorePlaybackOrderPreference() {
+        val (savedRepeat, savedShuffle) = sessionStore?.loadPlaybackOrder() ?: return
+        _state.update { it.copy(repeatMode = savedRepeat, shuffleEnabled = savedShuffle) }
     }
 
     internal fun shouldAutoResumeOnReconnect(
@@ -1128,13 +1134,15 @@ class MusicPlayerController(
             durationSec = durMs / 1000.0,
             bufferedPercent = 0f
         )
+        val (orderRepeat, orderShuffle) = sessionStore?.loadPlaybackOrder()
+            ?: (saved.repeatMode to saved.shuffleEnabled)
         _state.update {
             it.copy(
                 queue = saved.queue,
                 currentTrackIndex = saved.currentTrackIndex,
                 activeTrack = saved.activeTrack,
-                shuffleEnabled = saved.shuffleEnabled,
-                repeatMode = saved.repeatMode,
+                shuffleEnabled = orderShuffle,
+                repeatMode = orderRepeat,
                 isPlaying = false,
                 isBuffering = false,
                 isPlayableReady = false,
@@ -4616,10 +4624,11 @@ class MusicPlayerController(
         _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
         clearPrequeuedNextTrack()
         val st = _state.value
+        sessionStore?.savePlaybackOrder(st.repeatMode, st.shuffleEnabled, commitImmediately = true)
         if (st.activeTrack != null && !st.streamLoading && !userPausedPlayback && !isListenTogetherGuest) {
             preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
         }
-        persistPlaybackSession(commitImmediately = false)
+        persistPlaybackSession(commitImmediately = true)
     }
 
     fun cycleRepeatMode() {
@@ -4633,10 +4642,11 @@ class MusicPlayerController(
         }
         clearPrequeuedNextTrack()
         val st = _state.value
+        sessionStore?.savePlaybackOrder(st.repeatMode, st.shuffleEnabled, commitImmediately = true)
         if (st.activeTrack != null && !st.streamLoading && !userPausedPlayback && !isListenTogetherGuest && st.repeatMode != RepeatMode.ONE) {
             preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
         }
-        persistPlaybackSession(commitImmediately = false)
+        persistPlaybackSession(commitImmediately = true)
     }
 
     fun cyclePlaybackOrderMode(): PlaybackOrderMode {
@@ -4646,10 +4656,11 @@ class MusicPlayerController(
         _state.update { it.copy(repeatMode = nextRepeat, shuffleEnabled = nextShuffle) }
         clearPrequeuedNextTrack()
         val st = _state.value
+        sessionStore?.savePlaybackOrder(nextRepeat, nextShuffle, commitImmediately = true)
         if (st.activeTrack != null && !st.streamLoading && !userPausedPlayback && !isListenTogetherGuest && next != PlaybackOrderMode.REPEAT_ONE) {
             preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
         }
-        persistPlaybackSession(commitImmediately = false)
+        persistPlaybackSession(commitImmediately = true)
         return next
     }
 

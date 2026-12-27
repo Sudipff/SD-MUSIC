@@ -840,7 +840,8 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         onPlayTracks = onPlayTracks,
         onPlayNext = viewModel::playNext,
         onAddToQueue = viewModel::addToQueue,
-        onOpenArtist = viewModel::openArtist
+        onOpenArtist = viewModel::openArtist,
+        onAddToPlaylist = viewModel::openPlaylistPicker
     )
 }
 
@@ -897,7 +898,8 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         onPlayNext = viewModel::playNext,
         onAddToQueue = viewModel::addToQueue,
         onOpenAlbum = viewModel::openAlbum,
-        onOpenArtist = viewModel::openArtist
+        onOpenArtist = viewModel::openArtist,
+        onAddToPlaylist = viewModel::openPlaylistPicker
     )
 }
 
@@ -957,7 +959,15 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         onPlayTracks = onPlayTracks,
         onPlayNext = viewModel::playNext,
         onAddToQueue = viewModel::addToQueue,
-        onOpenArtist = viewModel::openArtist
+        onOpenArtist = viewModel::openArtist,
+        onSavePlaylist = { details, tracks ->
+            viewModel.savePlaylistToLibrary(
+                title = details.title.ifBlank { screen.titleHint ?: "Saved Playlist" },
+                tracks = tracks
+            )
+        },
+        onAddToPlaylist = viewModel::openPlaylistPicker,
+        onOpenTrackMenu = viewModel::openTrackMenu
     )
 }
 

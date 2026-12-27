@@ -63,7 +63,8 @@ fun ArtistDetailScreen(
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
-    onOpenArtist: (String, String?) -> Unit
+    onOpenArtist: (String, String?) -> Unit,
+    onAddToPlaylist: (QueueTrack) -> Unit = {}
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
@@ -272,6 +273,7 @@ fun ArtistDetailScreen(
                                                 onItemClick = onItemClick,
                                                 onPlayNext = onPlayNext,
                                                 onAddToQueue = onAddToQueue,
+                                                onAddToPlaylist = onAddToPlaylist,
                                                 onOpenAlbum = onOpenAlbum
                                             )
                                         }
@@ -296,6 +298,7 @@ fun ArtistDetailScreen(
                                     onItemClick = onItemClick,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
+                                    onAddToPlaylist = onAddToPlaylist,
                                     onOpenAlbum = onOpenAlbum
                                 )
                             }
@@ -512,6 +515,7 @@ private fun ArtistTopSongRow(
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
+    onAddToPlaylist: (QueueTrack) -> Unit = {},
     onOpenAlbum: (String, String?) -> Unit
 ) {
     val isCurrent = song.videoId != null && song.videoId == activeVideoId
@@ -585,6 +589,9 @@ private fun ArtistTopSongRow(
                 onPlayNow = { onItemClick(song, visibleTopSongs) },
                 onPlayNext = { onPlayNext(song) },
                 onAddToQueue = { onAddToQueue(song) },
+                onAddToPlaylist = {
+                    song.toQueueTrack()?.let(onAddToPlaylist)
+                },
                 onOpenAlbum = onOpenAlbum
             )
         }

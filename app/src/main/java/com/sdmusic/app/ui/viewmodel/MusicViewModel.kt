@@ -4203,6 +4203,30 @@ class MusicViewModel(
         }
     }
 
+    fun savePlaylistToLibrary(title: String, tracks: List<QueueTrack>) {
+        viewModelScope.launch(vmErrorHandler) {
+            val session = authClient.currentSession()
+            val saved = userLibraryRepository.savePlaylist(title, tracks, session)
+            val uid = activeUid()
+            if (uid != null) {
+                firestoreUserDataRepository.savePlaylistFull(uid, saved.playlist)
+                    .onFailure { err ->
+                        showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                        return@launch
+                    }
+            }
+            val msg = when {
+                saved.alreadyExisted && saved.addedTracksCount > 0 ->
+                    "Updated \"${saved.playlist.name}\" (+${saved.addedTracksCount} songs)"
+                saved.alreadyExisted ->
+                    "\"${saved.playlist.name}\" is already saved in Library"
+                else ->
+                    "Saved \"${saved.playlist.name}\" to Library"
+            }
+            showNotice(msg)
+        }
+    }
+
     fun renamePlaylist(playlistId: String, newName: String) {
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()

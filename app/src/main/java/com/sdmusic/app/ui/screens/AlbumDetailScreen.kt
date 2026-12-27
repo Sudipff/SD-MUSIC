@@ -57,7 +57,8 @@ fun AlbumDetailScreen(
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
-    onOpenArtist: (String, String?) -> Unit
+    onOpenArtist: (String, String?) -> Unit,
+    onAddToPlaylist: (QueueTrack) -> Unit = {}
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
@@ -318,6 +319,7 @@ fun AlbumDetailScreen(
                                             onPlayTracks = onPlayTracks,
                                             onPlayNext = onPlayNext,
                                             onAddToQueue = onAddToQueue,
+                                            onAddToPlaylist = onAddToPlaylist,
                                             onOpenArtist = onOpenArtist
                                         )
                                     }
@@ -344,6 +346,7 @@ fun AlbumDetailScreen(
                                 onPlayTracks = onPlayTracks,
                                 onPlayNext = onPlayNext,
                                 onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
                                 onOpenArtist = onOpenArtist
                             )
                         }
@@ -404,6 +407,7 @@ private fun AlbumTrackRow(
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
+    onAddToPlaylist: (QueueTrack) -> Unit = {},
     onOpenArtist: (String, String?) -> Unit
 ) {
     val isCurrent = activeVideoId == track.videoId
@@ -523,6 +527,9 @@ private fun AlbumTrackRow(
                 onPlayNow = { onPlayTracks(queueTracks, index) },
                 onPlayNext = { onPlayNext(asSearchItem) },
                 onAddToQueue = { onAddToQueue(asSearchItem) },
+                onAddToPlaylist = {
+                    asSearchItem.toQueueTrack()?.let(onAddToPlaylist)
+                },
                 onOpenArtist = onOpenArtist
             )
         }

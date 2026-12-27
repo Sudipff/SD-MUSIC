@@ -190,6 +190,8 @@ class PlaybackOrderAndNowPlayingBarTest {
     @Test
     fun playerController_cyclePlaybackOrderMode_updatesStateSequentially() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        com.sdmusic.app.player.PlaybackSessionStore(context)
+            .savePlaybackOrder(RepeatMode.OFF, false, commitImmediately = true)
         val controller = MusicPlayerController(context, MusicRepository(MusicApiClient()))
         try {
             assertEquals(RepeatMode.OFF, controller.state.value.repeatMode)
@@ -212,6 +214,39 @@ class PlaybackOrderAndNowPlayingBarTest {
             assertFalse(controller.state.value.shuffleEnabled)
         } finally {
             controller.stopAndDismissPlayer(clearPersistedSession = false)
+        }
+    }
+
+    @Test
+    fun playbackOrderMode_persistsAcrossFreshStoreAndControllerAndSessionClear() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.sdmusic.app.player.PlaybackSessionStore(context)
+        val modes = listOf(
+            PlaybackOrderMode.REPEAT_ONE,
+            PlaybackOrderMode.REPEAT_ALL,
+            PlaybackOrderMode.SHUFFLE,
+            PlaybackOrderMode.NONE
+        )
+
+        modes.forEach { mode ->
+            val (repeat, shuffle) = mode.toRepeatAndShuffle()
+            store.savePlaybackOrder(repeat, shuffle, commitImmediately = true)
+            store.clear(commitImmediately = true)
+
+            val freshStore = com.sdmusic.app.player.PlaybackSessionStore(context)
+            assertEquals(repeat to shuffle, freshStore.loadPlaybackOrder())
+
+            val freshController = MusicPlayerController(
+                context = context,
+                repository = MusicRepository(MusicApiClient()),
+                sessionStore = freshStore
+            )
+            try {
+                assertEquals(repeat, freshController.state.value.repeatMode)
+                assertEquals(shuffle, freshController.state.value.shuffleEnabled)
+            } finally {
+                freshController.stopAndDismissPlayer(clearPersistedSession = false)
+            }
         }
     }
 }

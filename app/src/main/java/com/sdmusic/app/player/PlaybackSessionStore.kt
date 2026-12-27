@@ -42,6 +42,59 @@ class PlaybackSessionStore(private val context: Context) {
     @Volatile
     private var cacheInitialized: Boolean = false
 
+    @Volatile
+    private var cachedPlaybackOrder: Pair<RepeatMode, Boolean>? = null
+
+    fun savePlaybackOrder(
+        repeatMode: RepeatMode,
+        shuffleEnabled: Boolean,
+        commitImmediately: Boolean = true
+    ) {
+        val pair = repeatMode to shuffleEnabled
+        cachedPlaybackOrder = pair
+        if (commitImmediately) {
+            synchronized(diskWriteLock) {
+                runCatching {
+                    prefs.edit()
+                        .putString(KEY_ORDER_REPEAT_MODE, repeatMode.name)
+                        .putBoolean(KEY_ORDER_SHUFFLE_ENABLED, shuffleEnabled)
+                        .commit()
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to persist playback order mode", err)
+                }
+            }
+        } else {
+            ioExecutor.execute {
+                synchronized(diskWriteLock) {
+                    runCatching {
+                        prefs.edit()
+                            .putString(KEY_ORDER_REPEAT_MODE, repeatMode.name)
+                            .putBoolean(KEY_ORDER_SHUFFLE_ENABLED, shuffleEnabled)
+                            .apply()
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to persist playback order mode", err)
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadPlaybackOrder(): Pair<RepeatMode, Boolean> {
+        cachedPlaybackOrder?.let { return it }
+        val resolved = if (prefs.contains(KEY_ORDER_REPEAT_MODE) || prefs.contains(KEY_ORDER_SHUFFLE_ENABLED)) {
+            val repeatName = prefs.getString(KEY_ORDER_REPEAT_MODE, RepeatMode.OFF.name)
+            val repeatMode = RepeatMode.entries.firstOrNull { it.name == repeatName } ?: RepeatMode.OFF
+            val shuffleEnabled = prefs.getBoolean(KEY_ORDER_SHUFFLE_ENABLED, false)
+            repeatMode to shuffleEnabled
+        } else {
+            val legacy = load()
+            if (legacy != null) legacy.repeatMode to legacy.shuffleEnabled
+            else RepeatMode.OFF to false
+        }
+        cachedPlaybackOrder = resolved
+        return resolved
+    }
+
     fun save(session: PersistedPlaybackSession, commitImmediately: Boolean = false) {
         if (!MusicApiClient.isValidVideoId(session.activeTrack.videoId)) return
         val (boundedQueue, boundedIndex) = boundQueueWindow(
@@ -251,6 +304,8 @@ class PlaybackSessionStore(private val context: Context) {
         private const val TAG = "PlaybackSessionStore"
         private const val PREFS_NAME = "sd_music_playback_session_v1"
         private const val KEY_SESSION_JSON = "session_v1"
+        private const val KEY_ORDER_REPEAT_MODE = "playback_order_repeat_mode_v1"
+        private const val KEY_ORDER_SHUFFLE_ENABLED = "playback_order_shuffle_enabled_v1"
         private const val SCHEMA_VERSION = 1
         private const val MAX_PERSISTED_QUEUE_SIZE = 100
     }

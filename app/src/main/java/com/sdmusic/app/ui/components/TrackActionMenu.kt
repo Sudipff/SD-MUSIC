@@ -1,12 +1,14 @@
 package com.sdmusic.app.ui.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.sdmusic.app.data.model.MusicSearchItem
 
 @Composable
@@ -15,6 +17,7 @@ fun TrackOverflowMenuButton(
     onPlayNow: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
     onOpenArtist: ((String, String?) -> Unit)? = null,
     onOpenAlbum: ((String, String?) -> Unit)? = null
 ) {
@@ -22,7 +25,9 @@ fun TrackOverflowMenuButton(
 
     IconButton(
         onClick = { expanded = true },
-        modifier = Modifier.minimumInteractiveComponentSize()
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("track_overflow_menu_${item.videoId ?: item.title}")
     ) {
         Icon(
             imageVector = Icons.Rounded.MoreVert,
@@ -58,6 +63,17 @@ fun TrackOverflowMenuButton(
                         onAddToQueue()
                     }
                 )
+                if (onAddToPlaylist != null) {
+                    DropdownMenuItem(
+                        text = { Text("Add to Playlist") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                        onClick = {
+                            expanded = false
+                            onAddToPlaylist()
+                        },
+                        modifier = Modifier.testTag("track_menu_add_to_playlist")
+                    )
+                }
                 val artistRef = item.artists.firstOrNull { !it.browseId.isNullOrBlank() }
                 val artistBrowseId = artistRef?.browseId?.takeIf { it.isNotBlank() }
                 if (artistRef != null && artistBrowseId != null && onOpenArtist != null) {

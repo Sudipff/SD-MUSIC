@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -18,6 +19,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,7 +64,10 @@ fun PlaylistDetailScreen(
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
-    onOpenArtist: (String, String?) -> Unit
+    onOpenArtist: (String, String?) -> Unit,
+    onSavePlaylist: (MusicPlaylistDetails, List<QueueTrack>) -> Unit = { _, _ -> },
+    onAddToPlaylist: (QueueTrack) -> Unit = {},
+    onOpenTrackMenu: ((QueueTrack) -> Unit)? = null
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
@@ -314,6 +319,8 @@ fun PlaylistDetailScreen(
                                                 onPlayTracks = onPlayTracks,
                                                 onPlayNext = onPlayNext,
                                                 onAddToQueue = onAddToQueue,
+                                                onAddToPlaylist = onAddToPlaylist,
+                                                onOpenTrackMenu = onOpenTrackMenu,
                                                 onOpenArtist = onOpenArtist
                                             )
                                         }
@@ -339,6 +346,8 @@ fun PlaylistDetailScreen(
                                     onPlayTracks = onPlayTracks,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
+                                    onAddToPlaylist = onAddToPlaylist,
+                                    onOpenTrackMenu = onOpenTrackMenu,
                                     onOpenArtist = onOpenArtist
                                 )
                             }
@@ -384,14 +393,43 @@ fun PlaylistDetailScreen(
                     modifier = Modifier.weight(1f)
                 )
                 if (playlistDetails != null) {
-                    IconButton(
-                        onClick = onRefreshPrepend,
-                        enabled = !isPullRefreshing,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("playlist_detail_refresh_button")
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch fresh tracks")
+                    var menuExpanded by remember { mutableStateOf(false) }
+                    val saveableTracks = remember(playlistDetails, excludedVideoIds, strictPlaylistMatch) {
+                        val base = if (excludedVideoIds.isEmpty()) playlistDetails.tracks
+                        else playlistDetails.tracks.filter { it.videoId !in excludedVideoIds }
+                        val filtered = if (strictPlaylistMatch) PlaylistRelevanceFilter.filterTracks(playlistDetails, base)
+                        else base
+                        filtered.map { it.toQueueTrack(fallbackThumbnail = playlistDetails.thumbnail) }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("playlist_detail_more_button")
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Playlist options")
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Save Playlist") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSavePlaylist(playlistDetails, saveableTracks)
+                                },
+                                modifier = Modifier.testTag("playlist_detail_save_playlist_item")
+                            )
+                        }
                     }
                 }
             }
@@ -410,6 +448,8 @@ private fun PlaylistTrackRow(
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
+    onAddToPlaylist: (QueueTrack) -> Unit = {},
+    onOpenTrackMenu: ((QueueTrack) -> Unit)? = null,
     onOpenArtist: (String, String?) -> Unit
 ) {
     val isCurrent = activeVideoId == track.videoId
@@ -484,13 +524,36 @@ private fun PlaylistTrackRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TrackOverflowMenuButton(
-                item = asSearchItem,
-                onPlayNow = { onPlayTracks(queueTracks, index) },
-                onPlayNext = { onPlayNext(asSearchItem) },
-                onAddToQueue = { onAddToQueue(asSearchItem) },
-                onOpenArtist = onOpenArtist
-            )
+            if (onOpenTrackMenu != null) {
+                IconButton(
+                    onClick = {
+                        val queueTrack = queueTracks.getOrNull(index) ?: asSearchItem.toQueueTrack()
+                        if (queueTrack != null) {
+                            onOpenTrackMenu(queueTrack)
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("playlist_track_menu_${track.videoId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Track options for ${track.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                TrackOverflowMenuButton(
+                    item = asSearchItem,
+                    onPlayNow = { onPlayTracks(queueTracks, index) },
+                    onPlayNext = { onPlayNext(asSearchItem) },
+                    onAddToQueue = { onAddToQueue(asSearchItem) },
+                    onAddToPlaylist = {
+                        asSearchItem.toQueueTrack()?.let(onAddToPlaylist)
+                    },
+                    onOpenArtist = onOpenArtist
+                )
+            }
         }
     }
 }

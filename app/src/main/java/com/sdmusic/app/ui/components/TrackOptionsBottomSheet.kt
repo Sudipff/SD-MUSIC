@@ -632,7 +632,8 @@ fun AddToPlaylistBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = sheetBg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        modifier = Modifier.testTag("add_to_playlist_sheet")
     ) {
         Column(
             modifier = Modifier
@@ -676,6 +677,7 @@ fun AddToPlaylistBottomSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .testTag("add_to_playlist_item_${pl.id}")
                                 .clickable { onSelectPlaylist(pl) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
