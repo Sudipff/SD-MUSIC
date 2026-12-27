@@ -2303,13 +2303,70 @@ class MusicApiClient(
     // -------------------------------------------------------------------------
     // 7. Playlist Details
     // -------------------------------------------------------------------------
+    private fun parseDeclaredTrackCount(rawCount: String?): Int? {
+        if (rawCount.isNullOrBlank()) return null
+        val digits = rawCount.replace(",", "").let { Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1) }
+        return digits?.toIntOrNull()
+    }
+
+    private fun isLikelyTruncatedCachedPlaylist(details: MusicPlaylistDetails): Boolean {
+        val declared = parseDeclaredTrackCount(details.trackCount) ?: return false
+        return details.tracks.size <= 100 && declared > details.tracks.size
+    }
+
+    private fun extractPlaylistContinuationItems(data: JSONObject): Pair<List<JSONObject>, String?> {
+        val entries = mutableListOf<JSONObject>()
+        var nextToken: String? = null
+
+        val contContents = data.optJSONObject("continuationContents")
+        val playlistCont = contContents?.optJSONObject("musicPlaylistShelfContinuation")
+            ?: contContents?.optJSONObject("musicShelfContinuation")
+        if (playlistCont != null) {
+            nextToken = extractYtmContinuationToken(playlistCont)
+            for (entry in jsonArrayToObjectList(playlistCont.optJSONArray("contents"))) {
+                val tok = extractYtmContinuationToken(entry)
+                if (tok != null) {
+                    nextToken = tok
+                } else {
+                    entries.add(entry)
+                }
+            }
+        }
+
+        val actionArrays = listOfNotNull(
+            data.optJSONArray("onResponseReceivedActions"),
+            data.optJSONArray("onResponseReceivedCommands")
+        )
+        for (arr in actionArrays) {
+            for (cmd in jsonArrayToObjectList(arr)) {
+                val contItems = jsonArrayToObjectList(
+                    cmd.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+                )
+                for (entry in contItems) {
+                    val tok = extractYtmContinuationToken(entry)
+                    if (tok != null) {
+                        nextToken = tok
+                    } else {
+                        entries.add(entry)
+                    }
+                }
+            }
+        }
+
+        return entries to nextToken
+    }
+
     suspend fun getPlaylistDetails(playlistId: String, bypassCache: Boolean = false): MusicPlaylistDetails {
         val cleanId = playlistId.removePrefix("VL").trim()
         if (!isValidPlaylistId(cleanId)) {
             throw AppException.UnavailableContentException("Invalid playlist identifier.")
         }
         if (!bypassCache) {
-            diskCacheStore?.loadPlaylist(cleanId)?.let { return it }
+            diskCacheStore?.loadPlaylist(cleanId)?.let { cached ->
+                if (!isLikelyTruncatedCachedPlaylist(cached)) {
+                    return cached
+                }
+            }
         }
         val browseId = "VL$cleanId"
         val data = fetchWorkerJson("/api/browse/${encodeUrl(browseId)}")
@@ -2341,42 +2398,82 @@ class MusicApiClient(
         val thumbnail = getBestThumbnail(header?.optJSONObject("thumbnail"))
 
         val tracks = mutableListOf<MusicAlbumTrack>()
-        val sections = jsonArrayToObjectList(
-            data.optJSONObject("contents")
-                ?.optJSONObject("twoColumnBrowseResultsRenderer")
-                ?.optJSONObject("secondaryContents")
+        val seenVideoIds = HashSet<String>()
+        var continuationToken: String? = null
+
+        fun appendPlaylistEntry(entry: JSONObject) {
+            val item = parseYtmResponsiveListItem(
+                entry.optJSONObject("musicResponsiveListItemRenderer"),
+                "Playlist"
+            ) ?: return
+            val vid = item.videoId ?: return
+            if (!seenVideoIds.add(vid)) return
+            tracks.add(
+                MusicAlbumTrack(
+                    videoId = vid,
+                    title = item.title,
+                    artists = item.artists,
+                    duration = item.duration,
+                    durationSeconds = item.durationSeconds,
+                    trackNumber = tracks.size + 1,
+                    thumbnail = item.thumbnail.ifEmpty { thumbnail },
+                    isExplicit = item.isExplicit
+                )
+            )
+        }
+
+        val secondarySectionList = data.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONObject("secondaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?: data.optJSONObject("contents")
+                ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")?.optJSONObject("content")
                 ?.optJSONObject("sectionListRenderer")
-                ?.optJSONArray("contents")
-                ?: data.optJSONObject("contents")
-                    ?.optJSONObject("singleColumnBrowseResultsRenderer")
-                    ?.optJSONArray("tabs")?.optJSONObject(0)
-                    ?.optJSONObject("tabRenderer")?.optJSONObject("content")
-                    ?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")
-        )
+
+        continuationToken = extractYtmContinuationToken(secondarySectionList)
+        val sections = jsonArrayToObjectList(secondarySectionList?.optJSONArray("contents"))
 
         for (section in sections) {
+            if (continuationToken == null) {
+                continuationToken = extractYtmContinuationToken(section)
+            }
             val shelf = section.optJSONObject("musicPlaylistShelfRenderer")
                 ?: section.optJSONObject("musicShelfRenderer")
                 ?: continue
-            for (entry in jsonArrayToObjectList(shelf.optJSONArray("contents"))) {
-                val item = parseYtmResponsiveListItem(
-                    entry.optJSONObject("musicResponsiveListItemRenderer"),
-                    "Playlist"
-                ) ?: continue
-                val vid = item.videoId ?: continue
-                tracks.add(
-                    MusicAlbumTrack(
-                        videoId = vid,
-                        title = item.title,
-                        artists = item.artists,
-                        duration = item.duration,
-                        durationSeconds = item.durationSeconds,
-                        trackNumber = tracks.size + 1,
-                        thumbnail = item.thumbnail.ifEmpty { thumbnail },
-                        isExplicit = item.isExplicit
-                    )
-                )
+            if (continuationToken == null) {
+                continuationToken = extractYtmContinuationToken(shelf)
             }
+            for (entry in jsonArrayToObjectList(shelf.optJSONArray("contents"))) {
+                val entryToken = extractYtmContinuationToken(entry)
+                if (entryToken != null) {
+                    continuationToken = entryToken
+                    continue
+                }
+                appendPlaylistEntry(entry)
+            }
+        }
+
+        val seenContinuationTokens = HashSet<String>()
+        var pageCount = 0
+        while (!continuationToken.isNullOrBlank() && pageCount < 50) {
+            val token = continuationToken
+            if (!seenContinuationTokens.add(token)) break
+            pageCount++
+            val encoded = encodeUrl(token)
+            val pageJson = runCatching {
+                postYtmInnertube(
+                    endpoint = "browse?ctoken=$encoded&continuation=$encoded&type=next",
+                    body = JSONObject().put("continuation", token)
+                )
+            }.getOrNull() ?: break
+            val (contEntries, nextToken) = extractPlaylistContinuationItems(pageJson)
+            if (contEntries.isEmpty()) break
+            for (entry in contEntries) {
+                appendPlaylistEntry(entry)
+            }
+            continuationToken = nextToken
         }
 
         val secondParts = secondSubText.split("•").map { it.trim() }
@@ -2389,7 +2486,7 @@ class MusicApiClient(
             trackCount = secondParts.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: "${tracks.size} tracks",
             duration = secondParts.getOrNull(1)?.takeIf { it.isNotEmpty() },
             thumbnail = thumbnail,
-            tracks = tracks.take(100)
+            tracks = tracks
         )
         diskCacheStore?.savePlaylist(details)
         return details

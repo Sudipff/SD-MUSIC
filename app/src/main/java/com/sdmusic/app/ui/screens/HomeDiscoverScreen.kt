@@ -45,15 +45,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sdmusic.app.R
 import com.sdmusic.app.core.error.ErrorCategory
 import com.sdmusic.app.data.auth.AuthUser
+import com.sdmusic.app.data.library.DeviceAudioScanner
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.library.toHomeSearchItem
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
@@ -118,7 +122,11 @@ fun HomeDiscoverScreen(
     updateState: AppUpdateUiState = AppUpdateUiState(),
     onInstallReadyUpdate: () -> Unit = {},
     onOpenUpdateProgress: () -> Unit = {},
-    onDismissUpdateBanner: () -> Unit = {}
+    onDismissUpdateBanner: () -> Unit = {},
+    onRefreshDeviceAudio: () -> Unit = {},
+    onRequestDeviceAudioPermission: () -> Unit = {},
+    onOfflineItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit = onItemClick,
+    resolveLocalArtworkUri: (String) -> String? = { null }
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -173,6 +181,21 @@ fun HomeDiscoverScreen(
             filteredSections.getOrNull(0)?.items?.take(8) ?: filteredSongMixes.drop(8).take(8)
         }
     }
+    val offlineDownloadItems = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.map { offline ->
+            val base = offline.toHomeSearchItem()
+            val localArt = resolveLocalArtworkUri(offline.track.videoId)
+            if (!localArt.isNullOrBlank()) base.copy(thumbnail = localArt) else base
+        }
+    }
+    val offlineDeviceItems = remember(uiState.deviceAudioTracks, libraryState.offlineIds) {
+        uiState.deviceAudioTracks
+            .filter { it.track.videoId !in libraryState.offlineIds }
+            .map { it.toHomeSearchItem() }
+    }
+    val combinedOfflineItems = remember(offlineDownloadItems, offlineDeviceItems) {
+        offlineDownloadItems + offlineDeviceItems
+    }
 
     val effectiveMetadata = activeTrackMetadata ?: uiState.spotlightMetadata
     val effectiveMetadataLoading = if (activeTrackMetadata != null) {
@@ -220,13 +243,13 @@ fun HomeDiscoverScreen(
         val shelfCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 144.dp
 
         PullToRefreshBox(
-            isRefreshing = uiState.isPullRefreshing,
-            onRefresh = onRefreshPrepend,
+            isRefreshing = if (uiState.isOffline) uiState.deviceAudioLoading else uiState.isPullRefreshing,
+            onRefresh = if (uiState.isOffline) onRefreshDeviceAudio else onRefreshPrepend,
             state = pullRefreshState,
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullRefreshState,
-                    isRefreshing = uiState.isPullRefreshing,
+                    isRefreshing = if (uiState.isOffline) uiState.deviceAudioLoading else uiState.isPullRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = effectiveHeaderTopPad + 4.dp)
@@ -242,7 +265,7 @@ fun HomeDiscoverScreen(
         ) {
             @SuppressLint("UnusedContentLambdaTargetStateParameter")
             AnimatedContent(
-                targetState = uiState.selectedMood,
+                targetState = uiState.isOffline to uiState.selectedMood,
                 transitionSpec = {
                     (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
                         slideInVertically(tween(260, easing = FastOutSlowInEasing)) { 24 } +
@@ -281,6 +304,186 @@ fun HomeDiscoverScreen(
                     }
                 }
 
+                if (uiState.isOffline) {
+                    val offlineGridColumns = if (responsive.trackColumns >= 2) 2 else 1
+
+                    if (offlineDownloadItems.isNotEmpty()) {
+                        item(key = "offline_downloads_header") {
+                            Text(
+                                text = stringResource(R.string.offline_downloads_section_title),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier
+                                    .padding(horizontal = hPad)
+                                    .testTag("home_offline_downloads_header")
+                            )
+                        }
+                        item(key = "offline_downloads_list") {
+                            HomeTrackRowsGrid(
+                                items = offlineDownloadItems,
+                                columns = offlineGridColumns,
+                                activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
+                                isOffline = true,
+                                hPad = hPad,
+                                onTrackClick = { item -> onOfflineItemClick(item, combinedOfflineItems) },
+                                onMoreClick = { item -> item.toQueueTrack()?.let(onOpenTrackMenu) }
+                            )
+                        }
+                    }
+
+                    if (!uiState.deviceAudioPermissionGranted) {
+                        item(key = "offline_audio_permission_card") {
+                            OutlinedCard(
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad)
+                                    .testTag("home_offline_permission_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.offline_audio_permission_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Text(
+                                        text = if (uiState.deviceAudioPermissionDenied) {
+                                            stringResource(R.string.offline_audio_permission_denied_body)
+                                        } else {
+                                            stringResource(R.string.offline_audio_permission_body)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = onRequestDeviceAudioPermission,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("offline_grant_audio_permission_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.offline_audio_permission_action),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (uiState.deviceAudioLoading && offlineDeviceItems.isEmpty()) {
+                        item(key = "offline_device_loading") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = hPad),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 1.8.dp
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.offline_scanning_audio),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                val shimmerBrush = rememberSdShimmerBrush()
+                                repeat(4) {
+                                    ShimmerTrackRow(brush = shimmerBrush, hPad = hPad)
+                                }
+                            }
+                        }
+                    } else if (offlineDeviceItems.isNotEmpty()) {
+                        item(key = "offline_device_audio_header") {
+                            Text(
+                                text = stringResource(R.string.offline_device_audio_section_title),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier
+                                    .padding(horizontal = hPad)
+                                    .testTag("home_offline_device_header")
+                            )
+                        }
+                        item(key = "offline_device_audio_list") {
+                            HomeTrackRowsGrid(
+                                items = offlineDeviceItems,
+                                columns = offlineGridColumns,
+                                activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
+                                isOffline = true,
+                                hPad = hPad,
+                                onTrackClick = { item -> onOfflineItemClick(item, combinedOfflineItems) },
+                                onMoreClick = { item -> item.toQueueTrack()?.let(onOpenTrackMenu) }
+                            )
+                        }
+                    }
+
+                    if (offlineDownloadItems.isEmpty() &&
+                        offlineDeviceItems.isEmpty() &&
+                        uiState.deviceAudioPermissionGranted &&
+                        !uiState.deviceAudioLoading
+                    ) {
+                        item(key = "offline_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad, vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.offline_no_audio_found),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedButton(
+                                    onClick = onRefreshDeviceAudio,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("offline_rescan_audio_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.offline_rescan_action),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
                 // Error banner (suppress offline indicator below header)
                 if (uiState.recError != null && uiState.recError.category != ErrorCategory.OFFLINE) {
                     item(key = "home_rec_error") {
@@ -883,6 +1086,7 @@ fun HomeDiscoverScreen(
                         }
                     }
                 }
+                } // end online Home feed
             }
             }
         }
@@ -1262,6 +1466,63 @@ private fun HomeFloatingLiquidHeader(
 }
 
 @Composable
+private fun HomeTrackRowsGrid(
+    items: List<MusicSearchItem>,
+    columns: Int,
+    activeVideoId: String?,
+    isPlaying: Boolean,
+    isOffline: Boolean,
+    hPad: Dp,
+    onTrackClick: (MusicSearchItem) -> Unit,
+    onMoreClick: (MusicSearchItem) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (columns == 2) {
+            items.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    pair.forEach { item ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            HomeSongMixRow(
+                                item = item,
+                                isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                isPlaying = isPlaying,
+                                isOffline = isOffline,
+                                hPad = 4.dp,
+                                onClick = { onTrackClick(item) },
+                                onMoreClick = { onMoreClick(item) }
+                            )
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        } else {
+            items.forEach { item ->
+                HomeSongMixRow(
+                    item = item,
+                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                    isPlaying = isPlaying,
+                    isOffline = isOffline,
+                    hPad = hPad,
+                    onClick = { onTrackClick(item) },
+                    onMoreClick = { onMoreClick(item) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeSongMixRow(
     item: MusicSearchItem,
     isCurrent: Boolean,
@@ -1277,7 +1538,9 @@ private fun HomeSongMixRow(
         if (dur != null && artist.isNotBlank()) "$artist · $dur" else artist.ifBlank { dur.orEmpty() }
     }
     val fallbackPosterUrl = remember(item.videoId) {
-        item.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+        item.videoId
+            ?.takeIf { it.isNotBlank() && !DeviceAudioScanner.isDeviceAudioId(it) }
+            ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     }
 
     Row(

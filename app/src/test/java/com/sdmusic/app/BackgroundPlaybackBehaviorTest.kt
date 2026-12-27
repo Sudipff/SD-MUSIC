@@ -1735,6 +1735,157 @@ class BackgroundPlaybackBehaviorTest {
         assertNull(controller.activePlayerFlow.value)
     }
 
+    @Test
+    fun isLocalOrFullyCachedPlayback_keepsWifiLockForUpcomingOnlineTracksInQueue() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val t1 = com.sdmusic.app.data.model.QueueTrack(
+                videoId = "dQw4w9WgXcQ",
+                title = "Track One",
+                artist = "Artist One",
+                durationSeconds = 180
+            )
+            val t2 = com.sdmusic.app.data.model.QueueTrack(
+                videoId = "9bZkp7q19f0",
+                title = "Track Two",
+                artist = "Artist Two",
+                durationSeconds = 200
+            )
+            val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+            val prequeuedTrackField = controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }
+            val prequeuedOfflineField = controller.javaClass.getDeclaredField("prequeuedNextIsOffline").apply { isAccessible = true }
+
+            // Cached online Track 1 with Track 2 unresolved in queue must keep Wi-Fi lock (return false)
+            stateFlow.value = stateFlow.value.copy(
+                queue = listOf(t1, t2),
+                currentTrackIndex = 0,
+                activeTrack = t1,
+                isPlayingOffline = false,
+                isActiveTrackCached = true,
+                streamLoading = false
+            )
+            prequeuedTrackField.set(controller, null)
+            assertFalse(controller.isLocalOrFullyCachedPlayback())
+
+            // Cached online Track 1 with Track 2 prequeued online must keep Wi-Fi lock (return false)
+            prequeuedTrackField.set(controller, t2)
+            prequeuedOfflineField.setBoolean(controller, false)
+            assertFalse(controller.isLocalOrFullyCachedPlayback())
+
+            // Cached Track 1 with Track 2 prequeued OFFLINE may release Wi-Fi lock (return true)
+            prequeuedOfflineField.setBoolean(controller, true)
+            assertTrue(controller.isLocalOrFullyCachedPlayback())
+
+            // Offline Track 1 followed by ONLINE Track 2 must keep Wi-Fi lock (return false)
+            stateFlow.value = stateFlow.value.copy(isPlayingOffline = true, isActiveTrackCached = false)
+            prequeuedOfflineField.setBoolean(controller, false)
+            assertFalse(controller.isLocalOrFullyCachedPlayback())
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun shouldRefreshStalePrequeueInPlace_refreshesStaleOnlineOnlyWithEnoughRemainingTime() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val t2 = com.sdmusic.app.data.model.QueueTrack(
+                videoId = "9bZkp7q19f0",
+                title = "Track Two",
+                artist = "Artist Two",
+                durationSeconds = 200
+            )
+            val prequeuedTrackField = controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }
+            val prequeuedOfflineField = controller.javaClass.getDeclaredField("prequeuedNextIsOffline").apply { isAccessible = true }
+            val prequeuedElapsedField = controller.javaClass.getDeclaredField("prequeuedNextResolvedElapsedMs").apply { isAccessible = true }
+
+            val staleMs = com.sdmusic.app.player.MusicPlayerController.PREQUEUED_URL_STALE_MS
+            val nowMs = staleMs + 60_000L
+
+            prequeuedTrackField.set(controller, t2)
+            prequeuedOfflineField.setBoolean(controller, false)
+            prequeuedElapsedField.setLong(controller, 10_000L)
+
+            // Plenty of time left (> 20s) and stale -> refresh in place
+            assertTrue(controller.shouldRefreshStalePrequeueInPlace(rawPosMs = 150_000L, durationMs = 240_000L, nowElapsedMs = nowMs))
+            // Too close to track end (<= 20s) -> skip so gapless transition isn't disturbed
+            assertFalse(controller.shouldRefreshStalePrequeueInPlace(rawPosMs = 225_000L, durationMs = 240_000L, nowElapsedMs = nowMs))
+            // Fresh URL -> no refresh needed
+            assertFalse(controller.shouldRefreshStalePrequeueInPlace(rawPosMs = 60_000L, durationMs = 240_000L, nowElapsedMs = 10_000L + staleMs - 5_000L))
+            // Offline prequeue never expires
+            prequeuedOfflineField.setBoolean(controller, true)
+            assertFalse(controller.shouldRefreshStalePrequeueInPlace(rawPosMs = 60_000L, durationMs = 240_000L, nowElapsedMs = nowMs))
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun onMediaItemTransition_autoTransitionWithoutPrequeueFields_recoversInsteadOfDroppingEvents() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val t1 = com.sdmusic.app.data.model.QueueTrack(
+                videoId = "dQw4w9WgXcQ",
+                title = "Track One",
+                artist = "Artist One",
+                durationSeconds = 180
+            )
+            val t2 = com.sdmusic.app.data.model.QueueTrack(
+                videoId = "9bZkp7q19f0",
+                title = "Track Two",
+                artist = "Artist Two",
+                durationSeconds = 200
+            )
+            val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+            stateFlow.value = stateFlow.value.copy(
+                queue = listOf(t1, t2),
+                currentTrackIndex = 0,
+                activeTrack = t1,
+                isPlaying = true,
+                streamLoading = false
+            )
+            // Simulate orphaned auto-transition where prequeuedNextTrack was cleared before ExoPlayer moved to index 1
+            val prequeuedTrackField = controller.javaClass.getDeclaredField("prequeuedNextTrack").apply { isAccessible = true }
+            prequeuedTrackField.set(controller, null)
+
+            var startedTrackId: String? = null
+            controller.onTrackStarted = { startedTrackId = it.videoId }
+
+            val listenerField = controller.javaClass.getDeclaredField("playerListener").apply { isAccessible = true }
+            val listener = listenerField.get(controller) as Player.Listener
+            listener.onMediaItemTransition(
+                MediaItem.Builder().setMediaId(t2.videoId).setUri("https://example.com/track2.m4a").build(),
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            )
+
+            assertEquals(t2.videoId, controller.state.value.activeTrack?.videoId)
+            assertEquals(1, controller.state.value.currentTrackIndex)
+            assertEquals(t2.videoId, startedTrackId)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun applicationSharedHttpClient_enablesKeepAlivePingAndConnectionResetEviction() {
+        val app = ApplicationProvider.getApplicationContext<com.sdmusic.app.SdMusicApplication>()
+        assertEquals(20_000, app.sharedHttpClient.pingIntervalMillis)
+        assertNotNull(app.networkMonitor.onConnectionReset)
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller

@@ -101,9 +101,31 @@ class YouTubeLibraryRepository(
     suspend fun fetchPlaylistTracks(accessToken: String, playlistId: String): List<QueueTrack> =
         withContext(Dispatchers.IO) {
             val encodedId = URLEncoder.encode(playlistId, "UTF-8")
-            val url =
-                "$YOUTUBE_API_BASE/playlistItems?part=snippet,contentDetails&playlistId=$encodedId&maxResults=50"
-            parsePlaylistItemsResponse(executeGetJson(url, accessToken))
+            val allTracks = mutableListOf<QueueTrack>()
+            val seenVideoIds = HashSet<String>()
+            val seenPageTokens = HashSet<String>()
+            var pageToken: String? = null
+            var pagesFetched = 0
+
+            while (pagesFetched < 50) {
+                val tokenParam = pageToken?.let { "&pageToken=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+                val url =
+                    "$YOUTUBE_API_BASE/playlistItems?part=snippet,contentDetails&playlistId=$encodedId&maxResults=50$tokenParam"
+                val root = executeGetJson(url, accessToken)
+                pagesFetched++
+                val pageTracks = parsePlaylistItemsResponse(root)
+                pageTracks.forEach { track ->
+                    if (seenVideoIds.add(track.videoId)) {
+                        allTracks.add(track)
+                    }
+                }
+                val nextToken = root.optString("nextPageToken", "").trim().takeIf { it.isNotEmpty() }
+                if (nextToken == null || !seenPageTokens.add(nextToken)) {
+                    break
+                }
+                pageToken = nextToken
+            }
+            allTracks
         }
 
     suspend fun fetchLikedTracks(accessToken: String): List<QueueTrack> =

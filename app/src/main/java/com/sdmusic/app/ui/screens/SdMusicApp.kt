@@ -75,6 +75,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
+import com.sdmusic.app.data.library.DeviceAudioScanner
 import com.sdmusic.app.data.model.ActiveSourceKeys
 import com.sdmusic.app.data.model.MusicItemType
 import com.sdmusic.app.data.model.MusicSearchItem
@@ -507,11 +508,35 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
 
     val context = LocalContext.current
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onAudioPermissionResult(granted)
+    }
     LaunchedEffect(Unit) {
         viewModel.checkForAppUpdateOnHome()
     }
+    LaunchedEffect(uiState.isOffline) {
+        if (uiState.isOffline) {
+            viewModel.refreshDeviceAudioTracks()
+        }
+    }
 
     val onRetryDiscovery = remember(viewModel) { { viewModel.loadInitialDiscovery(bypassCache = true) } }
+    val onRefreshDeviceAudio = remember(viewModel) { { viewModel.refreshDeviceAudioTracks(force = true) } }
+    val onRequestDeviceAudioPermission = remember(audioPermissionLauncher) {
+        { audioPermissionLauncher.launch(DeviceAudioScanner.requiredAudioPermission()) }
+    }
+    val onOfflineItemClick = remember(viewModel) {
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = ActiveSourceKeys.DOWNLOADS,
+                parentTitle = "Offline"
+            )
+        }
+    }
     val onItemClick = remember(viewModel, uiState.selectedMood) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             val parentId = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
@@ -561,7 +586,11 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         updateState = updateState,
         onInstallReadyUpdate = { viewModel.installReadyAppUpdate(context) },
         onOpenUpdateProgress = viewModel::openAppUpdateDownloadProgress,
-        onDismissUpdateBanner = viewModel::dismissHomeInstallBanner
+        onDismissUpdateBanner = viewModel::dismissHomeInstallBanner,
+        onRefreshDeviceAudio = onRefreshDeviceAudio,
+        onRequestDeviceAudioPermission = onRequestDeviceAudioPermission,
+        onOfflineItemClick = onOfflineItemClick,
+        resolveLocalArtworkUri = viewModel::localArtworkUri
     )
 }
 
@@ -666,6 +695,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         onDeletePlaylist = viewModel::deletePlaylist,
         onRemoveFromPlaylist = viewModel::removeTrackFromPlaylist,
         onDeleteDownload = viewModel::downloadOrDeleteTrack,
+        onDeleteDownloads = viewModel::deleteDownloads,
         onUndoDislike = viewModel::toggleDislikeTrack,
         onClearHistory = viewModel::clearHistory,
         onSyncNow = viewModel::syncLibraryWithCloud,

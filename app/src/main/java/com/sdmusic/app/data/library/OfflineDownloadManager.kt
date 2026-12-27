@@ -44,6 +44,9 @@ class OfflineDownloadManager(
     private val musicRepository: MusicRepository,
     private val libraryRepository: UserLibraryRepository
 ) {
+    internal val appContext: Context
+        get() = context.applicationContext
+
     private val offlineDir: File by lazy {
         File(context.filesDir, "offline_tracks").apply { mkdirs() }
     }

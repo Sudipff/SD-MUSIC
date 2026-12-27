@@ -28,6 +28,7 @@ import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.firestore.GlobalTrackHealthDoc
 import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
+import com.sdmusic.app.data.library.DeviceAudioScanner
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
@@ -207,6 +208,11 @@ data class MusicBrowserUiState(
     // Snackbar / Notice feedback
     val noticeMessage: String? = null,
     val noticeIsError: Boolean = false,
+    // Offline device storage audio files
+    val deviceAudioTracks: List<OfflineTrack> = emptyList(),
+    val deviceAudioLoading: Boolean = false,
+    val deviceAudioPermissionGranted: Boolean = false,
+    val deviceAudioPermissionDenied: Boolean = false,
     // Home feed scroll position preservation
     val homeScrollIndex: Int = 0,
     val homeScrollOffset: Int = 0
@@ -238,6 +244,68 @@ class MusicViewModel(
 
     fun updateHomeScroll(index: Int, offset: Int) {
         _uiState.update { it.copy(homeScrollIndex = index, homeScrollOffset = offset) }
+    }
+
+    fun onAudioPermissionResult(granted: Boolean) {
+        _uiState.update {
+            it.copy(
+                deviceAudioPermissionGranted = granted,
+                deviceAudioPermissionDenied = !granted
+            )
+        }
+        if (granted) {
+            refreshDeviceAudioTracks(force = true)
+        }
+    }
+
+    fun refreshDeviceAudioTracks(force: Boolean = false) {
+        val context = offlineDownloadManager.appContext
+        val hasPerm = DeviceAudioScanner.hasAudioPermission(context)
+        if (!hasPerm) {
+            deviceAudioUriById.clear()
+            _uiState.update {
+                it.copy(
+                    deviceAudioPermissionGranted = false,
+                    deviceAudioLoading = false,
+                    deviceAudioTracks = emptyList()
+                )
+            }
+            return
+        }
+        if (!force && deviceAudioScanJob?.isActive == true) return
+        deviceAudioScanJob?.cancel()
+        _uiState.update {
+            it.copy(
+                deviceAudioPermissionGranted = true,
+                deviceAudioPermissionDenied = false,
+                deviceAudioLoading = true
+            )
+        }
+        deviceAudioScanJob = viewModelScope.launch(vmErrorHandler) {
+            val offlineSnapshot = userLibraryRepository.state.value.offlineTracks
+            val scanned = withContext(Dispatchers.IO) {
+                DeviceAudioScanner.scanDeviceAudioTracks(
+                    context = context,
+                    existingOfflineTracks = offlineSnapshot
+                )
+            }
+            deviceAudioUriById.clear()
+            scanned.forEach { track ->
+                deviceAudioUriById[track.track.videoId] = track.localPath
+            }
+            _uiState.update {
+                it.copy(
+                    deviceAudioTracks = scanned,
+                    deviceAudioLoading = false
+                )
+            }
+        }
+    }
+
+    fun localArtworkUri(videoId: String): String? {
+        return offlineDownloadManager.getLocalArtworkFile(videoId)
+            ?.takeIf { it.exists() && it.length() > 1_024L }
+            ?.let { android.net.Uri.fromFile(it).toString() }
     }
 
     private val vmErrorHandler = CoroutineExceptionHandler { _, throwable ->
@@ -328,6 +396,7 @@ class MusicViewModel(
     private val sessionReportedGlobalIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val sessionPrecheckPlayabilityCache = ConcurrentHashMap<String, Boolean>()
     private val sessionInvalidPrecheckIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val deviceAudioUriById = ConcurrentHashMap<String, String>()
     private var spotlightHasUserLoadedMore = false
     private var pullRefreshPage = 1
     private var homeRefreshCycle = 0
@@ -335,6 +404,7 @@ class MusicViewModel(
     private var homeCatalogQueryIdx = 0
     private var discoveryJob: Job? = null
     private var homePrecheckJob: Job? = null
+    private var deviceAudioScanJob: Job? = null
     private var searchJob: Job? = null
     private var searchPrecheckJob: Job? = null
     private var searchMoreJob: Job? = null
@@ -386,6 +456,9 @@ class MusicViewModel(
         }
         playerController.isLyricsDeleted = { videoId ->
             videoId in userLibraryRepository.state.value.deletedLyricsVideoIds
+        }
+        playerController.resolveLocalAudioUri = { videoId ->
+            deviceAudioUriById[videoId]
         }
         playerController.markLifecycleCallbackOwner(this)
         listenTogetherSessionManager.onNotice = { msg -> showNotice(msg) }
@@ -442,12 +515,18 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             var wasOffline = !withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
-            _uiState.update { it.copy(isOffline = wasOffline) }
+            val hasPerm = DeviceAudioScanner.hasAudioPermission(offlineDownloadManager.appContext)
+            _uiState.update { it.copy(isOffline = wasOffline, deviceAudioPermissionGranted = hasPerm) }
+            if (wasOffline) {
+                refreshDeviceAudioTracks()
+            }
             networkMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isOffline = !online) }
-                if (wasOffline && online) {
+                if (!online) {
+                    refreshDeviceAudioTracks()
+                } else if (wasOffline) {
                     val st = _uiState.value
-                    if (st.recError != null && st.songMixes.isEmpty() && !st.recLoadingInitial) {
+                    if ((st.recError != null || st.songMixes.isEmpty()) && !st.recLoadingInitial) {
                         loadInitialDiscovery(bypassCache = true)
                     }
                     if (st.submittedQuery.isNotBlank() && st.searchError != null && st.searchResults.isEmpty()) {
@@ -4185,6 +4264,22 @@ class MusicViewModel(
         }
     }
 
+    fun deleteDownloads(tracks: List<QueueTrack>) {
+        val targets = tracks.distinctBy { it.videoId }
+            .filter { it.videoId in libraryState.value.offlineIds }
+        if (targets.isEmpty()) return
+        viewModelScope.launch(vmErrorHandler) {
+            targets.forEach { track ->
+                offlineDownloadManager.deleteDownload(track.videoId)
+            }
+            if (targets.size == 1) {
+                showNotice("Removed offline download for \"${targets.first().title}\"")
+            } else {
+                showNotice("Removed ${targets.size} offline downloads")
+            }
+        }
+    }
+
     fun createPlaylist(name: String, initialTrack: QueueTrack? = null) {
         viewModelScope.launch(vmErrorHandler) {
             val session = authClient.currentSession()
@@ -4364,9 +4459,10 @@ class MusicViewModel(
 
     fun setAppIconStyle(style: AppIconStyle) {
         val editMs = beginLocalPreferencesEdit()
+        com.sdmusic.app.core.platform.AppIconSwitcher.apply(offlineDownloadManager.appContext, style)
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAppIconStyle(style)
-            showNotice("App icon theme set to ${style.label}")
+            showNotice("App icon updated to ${style.label}. Launcher may take a moment to refresh.")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }

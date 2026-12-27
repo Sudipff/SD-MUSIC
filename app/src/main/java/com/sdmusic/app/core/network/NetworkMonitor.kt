@@ -31,12 +31,16 @@ class NetworkMonitor(context: Context) {
     private val _networkEpoch = MutableStateFlow(0L)
     val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
 
+    @Volatile
+    var onConnectionReset: (() -> Unit)? = null
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val switched = lastNetwork != null && lastNetwork != network
             lastNetwork = network
             if (switched) {
                 MediaCacheProvider.evictIdleStreamConnections()
+                onConnectionReset?.invoke()
                 _networkEpoch.update { it + 1L }
             }
             _isOnline.value = checkCurrentConnectivity()
@@ -45,6 +49,7 @@ class NetworkMonitor(context: Context) {
 
         override fun onLost(network: Network) {
             MediaCacheProvider.evictIdleStreamConnections()
+            onConnectionReset?.invoke()
             _isOnline.value = checkCurrentConnectivity()
             _isConstrainedNetwork.value = checkConstrainedNetwork()
         }

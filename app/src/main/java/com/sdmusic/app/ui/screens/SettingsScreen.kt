@@ -6,6 +6,7 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -62,6 +63,7 @@ import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.cache.StorageCacheSnapshot
+import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -210,6 +212,28 @@ fun SettingsScreen(
     var showClearAllCacheConfirm by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
+    var showLibrarySyncPage by rememberSaveable { mutableStateOf(false) }
+
+    val cloudUsageBytes = remember(
+        authState.isSignedIn,
+        authState.user?.id,
+        libraryState.likedTracks,
+        libraryState.dislikedTracks,
+        libraryState.playlists,
+        libraryState.history,
+        libraryState.deletedLyricsVideoIds,
+        libraryState.unplayableVideoIds
+    ) {
+        if (authState.isSignedIn) {
+            UserLibraryRepository.estimateUserCloudUsageBytes(authState.user?.id, libraryState)
+        } else {
+            0L
+        }
+    }
+
+    BackHandler(enabled = showLibrarySyncPage) {
+        showLibrarySyncPage = false
+    }
 
     // Visibility per row based on live search filter
     val showAccountRow = matches("account", "sign in", "profile", "sd music", "device", "login")
@@ -343,6 +367,68 @@ fun SettingsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
+                if (showLibrarySyncPage) {
+                    item(key = "library_sync_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(colors.cardBg)
+                                .border(1.dp, colors.cardBorder, RoundedCornerShape(18.dp))
+                                .clickable(onClick = onSyncLibraryNow)
+                                .padding(horizontal = if (responsive.isNarrow) 12.dp else 16.dp, vertical = 14.dp)
+                                .testTag("library_sync_card"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (authState.isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                tint = Color(0xFF8FD3FE),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = libraryState.syncStatusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = StorageCacheManager.formatSize(cloudUsageBytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    modifier = Modifier.testTag("library_cloud_usage_value")
+                                )
+                                if (libraryState.isSyncing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text(
+                                        text = if (authState.isSignedIn) "Sync" else "Sign in",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF8FD3FE),
+                                        modifier = Modifier.testTag("library_sync_action_text")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
                 // Rounded Search settings bar
                 item(key = "settings_search") {
                     Surface(
@@ -442,7 +528,7 @@ fun SettingsScreen(
                                             )
                                         }
                                     },
-                                    onClick = onSyncLibraryNow,
+                                    onClick = { showLibrarySyncPage = true },
                                     testTag = "settings_library_sync_row"
                                 )
                             }
@@ -494,15 +580,63 @@ fun SettingsScreen(
                                     subtitle = prefs.appIconStyle.label,
                                     colors = colors,
                                     trailing = {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.ic_launcher_art),
-                                            contentDescription = "SD Music app icon",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .testTag("settings_app_icon_preview")
-                                        )
+                                        when (prefs.appIconStyle) {
+                                            AppIconStyle.LIQUID_GLASS -> {
+                                                Image(
+                                                    painter = painterResource(id = R.drawable.ic_launcher_art),
+                                                    contentDescription = "Liquid Glass app icon",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .testTag("settings_app_icon_preview")
+                                                )
+                                            }
+                                            AppIconStyle.CLASSIC_DARK -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(Color(0xFF1F232B), Color(0xFF0A0B0F))
+                                                            )
+                                                        )
+                                                        .border(1.dp, Color(0x40E5E7EB), RoundedCornerShape(9.dp))
+                                                        .testTag("settings_app_icon_preview"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MusicNote,
+                                                        contentDescription = "Classic Dark app icon",
+                                                        tint = Color(0xFFF3F4F6),
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                            AppIconStyle.INDIGO_GLOW -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF6366F1))
+                                                            )
+                                                        )
+                                                        .border(1.dp, Color(0x8067E8F9), RoundedCornerShape(9.dp))
+                                                        .testTag("settings_app_icon_preview"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MusicNote,
+                                                        contentDescription = "Indigo Glow app icon",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     },
                                     onClick = { showAppIconDialog = true },
                                     testTag = "settings_app_icon_row"
@@ -1044,6 +1178,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+                } // end main settings list
             }
         }
 
@@ -1066,7 +1201,13 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 IconButton(
-                    onClick = onBack,
+                    onClick = {
+                        if (showLibrarySyncPage) {
+                            showLibrarySyncPage = false
+                        } else {
+                            onBack()
+                        }
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("settings_back_button")
@@ -1079,7 +1220,7 @@ fun SettingsScreen(
                     )
                 }
                 Text(
-                    text = "Settings",
+                    text = if (showLibrarySyncPage) stringResource(R.string.settings_library_sync_title) else "Settings",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary

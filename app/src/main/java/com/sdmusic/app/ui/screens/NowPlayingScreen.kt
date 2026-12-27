@@ -240,20 +240,54 @@ fun NowPlayingScreen(
         runCatching { context.startActivity(Intent.createChooser(intent, "Share lyrics")) }
     }
 
-    // Animated warm album-art backdrop + optional beat pulse (only active when enabled/playing)
-    val ambientScale = if (prefs.animatedLyricsBackground) {
+    // Animated warm album-art backdrop + drifting motion when enabled
+    val ambientScale: Float
+    val ambientDriftX: Float
+    val ambientDriftY: Float
+    val ambientRotation: Float
+    if (prefs.animatedLyricsBackground) {
         val ambientTransition = rememberInfiniteTransition(label = "np_ambient")
-        ambientTransition.animateFloat(
-            initialValue = 1.06f,
-            targetValue = 1.18f,
+        ambientScale = ambientTransition.animateFloat(
+            initialValue = 1.12f,
+            targetValue = 1.28f,
             animationSpec = infiniteRepeatable(
-                animation = tween(9_000, easing = FastOutSlowInEasing),
+                animation = tween(8_500, easing = FastOutSlowInEasing),
                 repeatMode = AnimRepeatMode.Reverse
             ),
             label = "ambient_scale"
         ).value
+        ambientDriftX = ambientTransition.animateFloat(
+            initialValue = -24f,
+            targetValue = 24f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(11_000, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "ambient_drift_x"
+        ).value
+        ambientDriftY = ambientTransition.animateFloat(
+            initialValue = -18f,
+            targetValue = 18f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(9_500, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "ambient_drift_y"
+        ).value
+        ambientRotation = ambientTransition.animateFloat(
+            initialValue = -3.5f,
+            targetValue = 3.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(13_000, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "ambient_rotation"
+        ).value
     } else {
-        1.06f
+        ambientScale = 1.06f
+        ambientDriftX = 0f
+        ambientDriftY = 0f
+        ambientRotation = 0f
     }
     val beatPulse = if (prefs.pulseToTheBeat && playerState.isPlaying) {
         val beatTransition = rememberInfiniteTransition(label = "np_beat")
@@ -404,6 +438,9 @@ fun NowPlayingScreen(
                     val s = ambientScale * beatPulse
                     scaleX = s
                     scaleY = s
+                    translationX = ambientDriftX
+                    translationY = ambientDriftY
+                    rotationZ = ambientRotation
                 }
         )
 
@@ -420,12 +457,24 @@ fun NowPlayingScreen(
                 )
         )
 
+        if (prefs.animatedLyricsBackground) {
+            AnimatedLyricsBackdrop(
+                trackId = track.videoId,
+                isLyricsMode = activeMode == NowPlayingMode.LYRICS,
+                isPlaying = playerState.isPlaying,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        val activeStyle = prefs.nowPlayingStyle
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .testTag("now_playing_style_${activeStyle.value}"),
             contentAlignment = Alignment.TopCenter
         ) {
             val responsive = remember(maxWidth, maxHeight) {
@@ -455,25 +504,49 @@ fun NowPlayingScreen(
                     ) { mode ->
                         when (mode) {
                             NowPlayingMode.PLAYER -> {
-                                ApplePlayerCoverStage(
-                                    trackId = track.videoId,
-                                    transitionDirection = playerState.trackTransitionDirection,
-                                    artworkUrl = heroArtworkUrl,
-                                    title = displayTitle,
-                                    artist = displayArtist,
-                                    isLiked = isLiked,
-                                    beatScale = beatPulse,
-                                    isMediaTypeVideo = playerState.isMediaTypeVideo,
-                                    videoPlaybackError = playerState.videoPlaybackError,
-                                    onNext = onNext,
-                                    onPrevious = onPrevious,
-                                    onAddToPlaylist = { onOpenAddToPlaylist(track) },
-                                    onToggleLike = { onToggleLike(track) },
-                                    onMoreClick = { onOpenTrackMenu(track) },
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(swipeDownModifier)
-                                )
+                                if (activeStyle == NowPlayingStyle.APPLE_MUSIC) {
+                                    ApplePlayerCoverStage(
+                                        trackId = track.videoId,
+                                        transitionDirection = playerState.trackTransitionDirection,
+                                        artworkUrl = heroArtworkUrl,
+                                        title = displayTitle,
+                                        artist = displayArtist,
+                                        isLiked = isLiked,
+                                        beatScale = beatPulse,
+                                        isMediaTypeVideo = playerState.isMediaTypeVideo,
+                                        videoPlaybackError = playerState.videoPlaybackError,
+                                        onNext = onNext,
+                                        onPrevious = onPrevious,
+                                        onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                        onToggleLike = { onToggleLike(track) },
+                                        onMoreClick = { onOpenTrackMenu(track) },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(swipeDownModifier)
+                                    )
+                                } else {
+                                    StyledPlayerCoverStage(
+                                        style = activeStyle,
+                                        trackId = track.videoId,
+                                        transitionDirection = playerState.trackTransitionDirection,
+                                        artworkUrl = heroArtworkUrl,
+                                        title = displayTitle,
+                                        artist = displayArtist,
+                                        isLiked = isLiked,
+                                        beatScale = beatPulse,
+                                        isMediaTypeVideo = playerState.isMediaTypeVideo,
+                                        videoPlaybackError = playerState.videoPlaybackError,
+                                        compactDeck = compactDeck,
+                                        onNext = onNext,
+                                        onPrevious = onPrevious,
+                                        onAddToPlaylist = { onOpenAddToPlaylist(track) },
+                                        onToggleLike = { onToggleLike(track) },
+                                        onMoreClick = { onOpenTrackMenu(track) },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(swipeDownModifier)
+                                    )
+                                }
                             }
 
                             NowPlayingMode.LYRICS -> {
@@ -568,83 +641,128 @@ fun NowPlayingScreen(
             }
 
             val playerDeckContent: @Composable () -> Unit = {
-                Column(
-                    modifier = Modifier
+                val deckContainerModifier = when (activeStyle) {
+                    NowPlayingStyle.CLASSIC -> Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Black.copy(alpha = 0.28f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                    NowPlayingStyle.MATERIAL_3 -> Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.30f))
+                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
+                    NowPlayingStyle.SOUNDCLOUD -> Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.Black.copy(alpha = 0.44f))
+                    NowPlayingStyle.APPLE_MUSIC, NowPlayingStyle.EXPRESSIVE -> Modifier.fillMaxWidth()
+                }
+                Column(
+                    modifier = deckContainerModifier
                         .then(swipeDownModifier)
                         .padding(horizontal = deckHPad)
-                        .padding(top = if (compactDeck) 2.dp else 6.dp, bottom = if (compactDeck) 4.dp else 8.dp),
+                        .padding(top = if (compactDeck) 6.dp else 10.dp, bottom = if (compactDeck) 6.dp else 10.dp),
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
-                    AppleProgressDeck(
-                        trackId = track.videoId,
-                        progressStateFlow = progressStateFlow,
-                        bitrateKbps = activeBitrateKbps,
-                        sampleKhz = sampleKhz,
-                        isOffline = playerState.isPlayingOffline,
-                        isCached = playerState.isActiveTrackCached,
-                        onSeek = onSeek,
-                        onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
-                    )
+                    if (activeStyle == NowPlayingStyle.APPLE_MUSIC) {
+                        AppleProgressDeck(
+                            trackId = track.videoId,
+                            progressStateFlow = progressStateFlow,
+                            bitrateKbps = activeBitrateKbps,
+                            sampleKhz = sampleKhz,
+                            isOffline = playerState.isPlayingOffline,
+                            isCached = playerState.isActiveTrackCached,
+                            onSeek = onSeek,
+                            onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
+                        )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = if (compactDeck) 0.dp else 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onPrevious,
+                        Row(
                             modifier = Modifier
-                                .size(transportSideBtn)
-                                .testTag("now_playing_prev_button")
+                                .fillMaxWidth()
+                                .padding(vertical = if (compactDeck) 0.dp else 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FastRewind,
-                                contentDescription = "Previous",
-                                tint = Color.White,
-                                modifier = Modifier.size(transportSideIcon)
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(playBtnSize)
-                                .clip(CircleShape)
-                                .clickable(onClick = onTogglePlayPause)
-                                .testTag("now_playing_play_pause_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (playerState.streamLoading || playerState.isBuffering) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            } else {
+                            IconButton(
+                                onClick = onPrevious,
+                                modifier = Modifier
+                                    .size(transportSideBtn)
+                                    .testTag("now_playing_prev_button")
+                            ) {
                                 Icon(
-                                    imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                    imageVector = Icons.Rounded.FastRewind,
+                                    contentDescription = "Previous",
                                     tint = Color.White,
-                                    modifier = Modifier.size(playIconSize)
+                                    modifier = Modifier.size(transportSideIcon)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(playBtnSize)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onTogglePlayPause)
+                                    .testTag("now_playing_play_pause_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (playerState.streamLoading || playerState.isBuffering) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(playIconSize)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onNext,
+                                modifier = Modifier
+                                    .size(transportSideBtn)
+                                    .testTag("now_playing_next_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FastForward,
+                                    contentDescription = "Next",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(transportSideIcon)
                                 )
                             }
                         }
+                    } else {
+                        StyledProgressDeck(
+                            style = activeStyle,
+                            trackId = track.videoId,
+                            isPlaying = playerState.isPlaying,
+                            progressStateFlow = progressStateFlow,
+                            bitrateKbps = activeBitrateKbps,
+                            sampleKhz = sampleKhz,
+                            isOffline = playerState.isPlayingOffline,
+                            isCached = playerState.isActiveTrackCached,
+                            onSeek = onSeek,
+                            onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
+                        )
 
-                        IconButton(
-                            onClick = onNext,
-                            modifier = Modifier
-                                .size(transportSideBtn)
-                                .testTag("now_playing_next_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FastForward,
-                                contentDescription = "Next",
-                                tint = Color.White,
-                                modifier = Modifier.size(transportSideIcon)
-                            )
-                        }
+                        StyledTransportControls(
+                            style = activeStyle,
+                            isPlaying = playerState.isPlaying,
+                            isLoading = playerState.streamLoading || playerState.isBuffering,
+                            compactDeck = compactDeck,
+                            isLandscapeSplit = isLandscapeSplit,
+                            onPrevious = onPrevious,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onNext = onNext
+                        )
                     }
 
                     AppleVolumeSliderRow(
@@ -694,11 +812,11 @@ fun NowPlayingScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SegmentIconButton(
-                                icon = Icons.Rounded.Headphones,
-                                contentDescription = "Player",
-                                selected = activeMode == NowPlayingMode.PLAYER,
-                                tag = "np_mode_player",
-                                onClick = { activeModeName = NowPlayingMode.PLAYER.name }
+                                icon = Icons.Rounded.Groups,
+                                contentDescription = "Listen Together",
+                                selected = false,
+                                tag = "np_mode_listen_together",
+                                onClick = onOpenListenTogether
                             )
                             Box(
                                 modifier = Modifier
@@ -707,11 +825,11 @@ fun NowPlayingScreen(
                                     .background(Color.White.copy(alpha = 0.18f))
                             )
                             SegmentIconButton(
-                                icon = Icons.Rounded.Groups,
-                                contentDescription = "Listen Together",
-                                selected = false,
-                                tag = "np_mode_listen_together",
-                                onClick = onOpenListenTogether
+                                icon = Icons.Rounded.Headphones,
+                                contentDescription = "Player",
+                                selected = activeMode == NowPlayingMode.PLAYER,
+                                tag = "np_mode_player",
+                                onClick = { activeModeName = NowPlayingMode.PLAYER.name }
                             )
                             Box(
                                 modifier = Modifier
@@ -1994,7 +2112,9 @@ private fun SegmentIconButton(
         modifier = Modifier
             .width(62.dp)
             .fillMaxHeight()
-            .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+            .padding(3.dp)
+            .clip(CircleShape)
+            .background(if (selected) ACTIVE_PASTEL_PILL else Color.Transparent)
             .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center
@@ -2002,7 +2122,7 @@ private fun SegmentIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (selected) Color.White else Color.White.copy(alpha = 0.74f),
+            tint = if (selected) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.78f),
             modifier = Modifier.size(21.dp)
         )
     }

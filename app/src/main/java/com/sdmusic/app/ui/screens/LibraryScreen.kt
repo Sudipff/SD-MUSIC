@@ -1,9 +1,11 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,13 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
-import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.ActiveSourceKeys
@@ -50,13 +55,10 @@ import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import java.util.Locale
 
 private enum class LibraryFilter(val label: String) {
-    ALL("All"),
     PLAYLISTS("Playlists"),
     LIKED("Liked"),
     DOWNLOADS("Downloads"),
-    HISTORY("History"),
-    DISLIKED("Disliked"),
-    YOUTUBE("YouTube")
+    HISTORY("History")
 }
 
 @Composable
@@ -85,21 +87,50 @@ fun LibraryScreen(
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, String) -> Unit,
     onDeleteDownload: (QueueTrack) -> Unit,
+    onDeleteDownloads: (List<QueueTrack>) -> Unit = { tracks -> tracks.forEach(onDeleteDownload) },
     onUndoDislike: (QueueTrack) -> Unit,
     onClearHistory: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val isDark = isSdDarkTheme()
+    val hapticFeedback = LocalHapticFeedback.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
 
-    var selectedFilterName by rememberSaveable { mutableStateOf(LibraryFilter.ALL.name) }
-    val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.ALL
+    var selectedFilterName by rememberSaveable { mutableStateOf(LibraryFilter.PLAYLISTS.name) }
+    val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var playlistPendingDelete by remember { mutableStateOf<UserPlaylist?>(null) }
+    var downloadPendingDelete by remember { mutableStateOf<QueueTrack?>(null) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteDownloadsConfirm by remember { mutableStateOf(false) }
+    var selectedDownloadIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+
+    val selectedDownloadIdSet = remember(selectedDownloadIds) { selectedDownloadIds.toSet() }
+    val isDownloadSelectionMode = selectedFilter == LibraryFilter.DOWNLOADS && selectedDownloadIdSet.isNotEmpty()
+
+    LaunchedEffect(libraryState.offlineIds) {
+        if (selectedDownloadIds.isNotEmpty()) {
+            selectedDownloadIds = selectedDownloadIds.filter { it in libraryState.offlineIds }
+        }
+    }
+    LaunchedEffect(selectedFilter) {
+        if (selectedFilter != LibraryFilter.DOWNLOADS && selectedDownloadIds.isNotEmpty()) {
+            selectedDownloadIds = emptyList()
+        }
+    }
+
+    val toggleDownloadSelection: (String) -> Unit = { videoId ->
+        selectedDownloadIds = if (videoId in selectedDownloadIdSet) {
+            selectedDownloadIds.filterNot { it == videoId }
+        } else {
+            selectedDownloadIds + videoId
+        }
+    }
 
     val hiddenIds = remember(failedVideoIds, libraryState.offlineIds) {
         failedVideoIds - libraryState.offlineIds
@@ -123,28 +154,12 @@ fun LibraryScreen(
     val openedPlaylist = remember(openPlaylistId, visiblePlaylists) {
         visiblePlaylists.firstOrNull { it.id == openPlaylistId }
     }
-    val cloudUsageBytes = remember(
-        authState.isSignedIn,
-        authState.user?.id,
-        libraryState.likedTracks,
-        libraryState.dislikedTracks,
-        libraryState.playlists,
-        libraryState.history,
-        libraryState.deletedLyricsVideoIds,
-        libraryState.unplayableVideoIds
-    ) {
-        if (authState.isSignedIn) {
-            UserLibraryRepository.estimateUserCloudUsageBytes(authState.user?.id, libraryState)
-        } else {
-            0L
-        }
-    }
 
-    BackHandler(enabled = openedPlaylist != null || youTubeState.selectedPlaylist != null) {
-        if (youTubeState.selectedPlaylist != null) {
-            onCloseYouTubePlaylist()
-        } else {
-            openPlaylistId = null
+    BackHandler(enabled = openedPlaylist != null || youTubeState.selectedPlaylist != null || isDownloadSelectionMode) {
+        when {
+            youTubeState.selectedPlaylist != null -> onCloseYouTubePlaylist()
+            openedPlaylist != null -> openPlaylistId = null
+            isDownloadSelectionMode -> selectedDownloadIds = emptyList()
         }
     }
 
@@ -204,8 +219,7 @@ fun LibraryScreen(
                 },
                 onRename = { renamingPlaylist = openedPlaylist },
                 onDelete = {
-                    openPlaylistId = null
-                    onDeletePlaylist(openedPlaylist.id)
+                    playlistPendingDelete = openedPlaylist
                 },
                 onRemoveTrack = { vid -> onRemoveFromPlaylist(openedPlaylist.id, vid) },
                 onOpenTrackMenu = onOpenTrackMenu
@@ -268,70 +282,8 @@ fun LibraryScreen(
                     }
                 }
 
-                // Cloud Sync status card with per-user total cloud usage beside the Sync action
-                item(key = "library_sync_card") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = hPad)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
-                            .clickable(onClick = onSyncNow)
-                            .padding(horizontal = if (responsive.isNarrow) 12.dp else 16.dp, vertical = 12.dp)
-                            .testTag("library_sync_card"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (authState.isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
-                            contentDescription = null,
-                            tint = Color(0xFF8FD3FE),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = libraryState.syncStatusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = StorageCacheManager.formatSize(cloudUsageBytes),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("library_cloud_usage_value")
-                            )
-                            if (libraryState.isSyncing) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(
-                                    text = if (authState.isSignedIn) "Sync" else "Sign in",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF8FD3FE),
-                                    modifier = Modifier.testTag("library_sync_action_text")
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Custom Playlists Section
-                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.PLAYLISTS) {
+                if (selectedFilter == LibraryFilter.PLAYLISTS) {
                     item(key = "sec_playlists_header") {
                         Row(
                             modifier = Modifier
@@ -377,7 +329,7 @@ fun LibraryScreen(
                                         hPad = 4.dp,
                                         onOpen = { openPlaylistId = pl.id },
                                         onRename = { renamingPlaylist = pl },
-                                        onDelete = { onDeletePlaylist(pl.id) },
+                                        onDelete = { playlistPendingDelete = pl },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -393,7 +345,7 @@ fun LibraryScreen(
                                 hPad = hPad,
                                 onOpen = { openPlaylistId = pl.id },
                                 onRename = { renamingPlaylist = pl },
-                                onDelete = { onDeletePlaylist(pl.id) },
+                                onDelete = { playlistPendingDelete = pl },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -401,7 +353,7 @@ fun LibraryScreen(
                 }
 
                 // Liked Songs Section
-                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.LIKED) {
+                if (selectedFilter == LibraryFilter.LIKED) {
                     item(key = "sec_liked_header") {
                         Row(
                             modifier = Modifier
@@ -430,9 +382,7 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        val visibleLikedSlice = if (selectedFilter == LibraryFilter.ALL) {
-                            visibleLikedTracks.take(6)
-                        } else visibleLikedTracks
+                        val visibleLikedSlice = visibleLikedTracks
                         if (responsive.trackColumns >= 2) {
                             val pairedLiked = visibleLikedSlice.chunked(2)
                             itemsIndexed(pairedLiked, key = { idx, pair -> "liked_pair_${pair.first().videoId}_$idx" }) { _, pair ->
@@ -477,32 +427,95 @@ fun LibraryScreen(
                 }
 
                 // Offline Downloads Section
-                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.DOWNLOADS) {
+                if (selectedFilter == LibraryFilter.DOWNLOADS) {
                     item(key = "sec_downloads_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Offline Downloads (${libraryState.offlineTracks.size})",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (libraryState.offlineTracks.isNotEmpty()) {
-                                TextButton(
-                                    onClick = {
-                                        onPlayCollectionTracks(
-                                            libraryState.offlineTracks.map { it.track },
-                                            0,
-                                            ActiveSourceKeys.DOWNLOADS,
-                                            "Offline Downloads"
+                        if (isDownloadSelectionMode) {
+                            val allSelected = libraryState.offlineTracks.isNotEmpty() &&
+                                selectedDownloadIdSet.size == libraryState.offlineTracks.size
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("downloads_selection_bar"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { selectedDownloadIds = emptyList() },
+                                        modifier = Modifier.testTag("downloads_selection_cancel_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.cd_exit_selection)
                                         )
                                     }
-                                ) {
-                                    Text("Play offline")
+                                    Text(
+                                        text = stringResource(R.string.downloads_selected_count, selectedDownloadIdSet.size),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(
+                                        onClick = {
+                                            selectedDownloadIds = if (allSelected) {
+                                                emptyList()
+                                            } else {
+                                                libraryState.offlineTracks.map { it.track.videoId }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("downloads_selection_select_all_button")
+                                    ) {
+                                        Text(
+                                            text = if (allSelected) {
+                                                stringResource(R.string.downloads_deselect_all)
+                                            } else {
+                                                stringResource(R.string.downloads_select_all)
+                                            }
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showBatchDeleteDownloadsConfirm = true },
+                                        modifier = Modifier.testTag("downloads_selection_delete_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = stringResource(R.string.cd_delete_selected_downloads),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Offline Downloads (${libraryState.offlineTracks.size})",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (libraryState.offlineTracks.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            onPlayCollectionTracks(
+                                                libraryState.offlineTracks.map { it.track },
+                                                0,
+                                                ActiveSourceKeys.DOWNLOADS,
+                                                "Offline Downloads"
+                                            )
+                                        }
+                                    ) {
+                                        Text("Play offline")
+                                    }
                                 }
                             }
                         }
@@ -556,6 +569,7 @@ fun LibraryScreen(
                                     pair.forEach { item ->
                                         val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
                                         val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                        val isSelected = item.track.videoId in selectedDownloadIdSet
                                         Box(modifier = Modifier.weight(1f)) {
                                             LibraryTrackRow(
                                                 track = item.track,
@@ -563,15 +577,33 @@ fun LibraryScreen(
                                                 isPlaying = isPlaying,
                                                 badge = "Offline · $mb",
                                                 hPad = 4.dp,
-                                                onClick = { onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads") },
+                                                selectionMode = isDownloadSelectionMode,
+                                                isSelected = isSelected,
+                                                testTagOverride = "download_track_row_${item.track.videoId}",
+                                                onClick = {
+                                                    if (isDownloadSelectionMode) {
+                                                        toggleDownloadSelection(item.track.videoId)
+                                                    } else {
+                                                        onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads")
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    toggleDownloadSelection(item.track.videoId)
+                                                },
                                                 onMenu = { onOpenTrackMenu(item.track) },
-                                                trailingAction = {
-                                                    IconButton(onClick = { onDeleteDownload(item.track) }) {
-                                                        Icon(
-                                                            Icons.Rounded.DeleteOutline,
-                                                            contentDescription = "Remove download",
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
+                                                trailingAction = if (isDownloadSelectionMode) null else {
+                                                    {
+                                                        IconButton(
+                                                            onClick = { downloadPendingDelete = item.track },
+                                                            modifier = Modifier.testTag("delete_download_button_${item.track.videoId}")
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.DeleteOutline,
+                                                                contentDescription = "Remove download",
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             )
@@ -584,21 +616,40 @@ fun LibraryScreen(
                             items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
                                 val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
                                 val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                val isSelected = item.track.videoId in selectedDownloadIdSet
                                 LibraryTrackRow(
                                     track = item.track,
                                     isActive = item.track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
                                     badge = "Offline · $mb",
                                     hPad = hPad,
-                                    onClick = { onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads") },
+                                    selectionMode = isDownloadSelectionMode,
+                                    isSelected = isSelected,
+                                    testTagOverride = "download_track_row_${item.track.videoId}",
+                                    onClick = {
+                                        if (isDownloadSelectionMode) {
+                                            toggleDownloadSelection(item.track.videoId)
+                                        } else {
+                                            onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads")
+                                        }
+                                    },
+                                    onLongClick = {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        toggleDownloadSelection(item.track.videoId)
+                                    },
                                     onMenu = { onOpenTrackMenu(item.track) },
-                                    trailingAction = {
-                                        IconButton(onClick = { onDeleteDownload(item.track) }) {
-                                            Icon(
-                                                Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Remove download",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                    trailingAction = if (isDownloadSelectionMode) null else {
+                                        {
+                                            IconButton(
+                                                onClick = { downloadPendingDelete = item.track },
+                                                modifier = Modifier.testTag("delete_download_button_${item.track.videoId}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Remove download",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 )
@@ -608,7 +659,7 @@ fun LibraryScreen(
                 }
 
                 // Listening History Section
-                if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.HISTORY) {
+                if (selectedFilter == LibraryFilter.HISTORY) {
                     item(key = "sec_history_header") {
                         Row(
                             modifier = Modifier
@@ -623,7 +674,10 @@ fun LibraryScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             if (visibleHistory.isNotEmpty()) {
-                                TextButton(onClick = onClearHistory) { Text("Clear") }
+                                TextButton(
+                                    onClick = { showClearHistoryConfirm = true },
+                                    modifier = Modifier.testTag("history_clear_button")
+                                ) { Text("Clear") }
                             }
                         }
                     }
@@ -680,272 +734,6 @@ fun LibraryScreen(
                     }
                 }
 
-                // Disliked Songs Section
-                if (selectedFilter == LibraryFilter.DISLIKED) {
-                    item(key = "sec_disliked_header") {
-                        Text(
-                            text = "Disliked Songs (${libraryState.dislikedTracks.size})",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = hPad)
-                        )
-                    }
-                    if (libraryState.dislikedTracks.isEmpty()) {
-                        item(key = "sec_disliked_empty") {
-                            EmptyLibraryHint(
-                                text = "No disliked songs.",
-                                modifier = Modifier.padding(horizontal = hPad)
-                            )
-                        }
-                    } else if (responsive.trackColumns >= 2) {
-                        val pairedDis = libraryState.dislikedTracks.chunked(2)
-                        itemsIndexed(pairedDis, key = { idx, pair -> "dis_pair_${pair.first().videoId}_$idx" }) { _, pair ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = hPad),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                pair.forEach { track ->
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        LibraryTrackRow(
-                                            track = track,
-                                            isActive = false,
-                                            badge = "Hidden from mixes",
-                                            hPad = 4.dp,
-                                            onClick = { onUndoDislike(track) },
-                                            onMenu = { onOpenTrackMenu(track) },
-                                            trailingAction = {
-                                                TextButton(onClick = { onUndoDislike(track) }) { Text("Undo") }
-                                            }
-                                        )
-                                    }
-                                }
-                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    } else {
-                        itemsIndexed(libraryState.dislikedTracks, key = { idx, tr -> "dis_${tr.videoId}_$idx" }) { _, track ->
-                            LibraryTrackRow(
-                                track = track,
-                                isActive = false,
-                                badge = "Hidden from mixes",
-                                hPad = hPad,
-                                onClick = { onUndoDislike(track) },
-                                onMenu = { onOpenTrackMenu(track) },
-                                trailingAction = {
-                                    TextButton(onClick = { onUndoDislike(track) }) { Text("Undo") }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // YouTube / YouTube Music OAuth Library Section
-                if (selectedFilter == LibraryFilter.YOUTUBE) {
-                    if (!youTubeState.isConnected) {
-                        item(key = "yt_connect_card") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = hPad)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                                    .padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "YouTube Music Library",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Connect with Google (youtube.readonly) to load your YouTube Music playlists and liked songs here and play them in this app.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (!youTubeState.errorMessage.isNullOrBlank()) {
-                                    Text(
-                                        text = youTubeState.errorMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                                Button(
-                                    onClick = onConnectYouTube,
-                                    enabled = !youTubeState.isLoading,
-                                    modifier = Modifier.testTag("youtube_connect_button")
-                                ) {
-                                    if (youTubeState.isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                                    Text("Connect YouTube")
-                                }
-                            }
-                        }
-                    } else {
-                        item(key = "yt_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = hPad),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "YouTube Library",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = onRefreshYouTube,
-                                        modifier = Modifier.testTag("youtube_refresh_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh YouTube library")
-                                    }
-                                    IconButton(
-                                        onClick = onDisconnectYouTube,
-                                        modifier = Modifier.testTag("youtube_disconnect_button")
-                                    ) {
-                                        Icon(Icons.Rounded.LinkOff, contentDescription = "Disconnect YouTube library")
-                                    }
-                                }
-                            }
-                        }
-                        if (youTubeState.isLoading) {
-                            item(key = "yt_loading") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator()
-                                }
-                            }
-                        }
-                        if (!youTubeState.errorMessage.isNullOrBlank()) {
-                            item(key = "yt_error") {
-                                EmptyLibraryHint(
-                                    text = youTubeState.errorMessage,
-                                    modifier = Modifier.padding(horizontal = hPad)
-                                )
-                            }
-                        }
-                        item(key = "yt_playlists_title") {
-                            Text(
-                                text = "Playlists (${youTubeState.playlists.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = hPad)
-                            )
-                        }
-                        if (youTubeState.playlists.isEmpty() && !youTubeState.isLoading) {
-                            item(key = "yt_playlists_empty") {
-                                EmptyLibraryHint(
-                                    text = "No playlists found on this Google account.",
-                                    modifier = Modifier.padding(horizontal = hPad)
-                                )
-                            }
-                        } else {
-                            items(youTubeState.playlists, key = { "yt_pl_${it.id}" }) { pl ->
-                                val ytKey = ActiveSourceKeys.youtubePlaylist(pl.id)
-                                val isYtActive = activeParentId == ytKey
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = hPad)
-                                        .activePlaylistHighlight(isYtActive, RoundedCornerShape(14.dp))
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (isYtActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                                            else MaterialTheme.colorScheme.surface
-                                        )
-                                        .clickable { onOpenYouTubePlaylist(pl) }
-                                        .padding(10.dp)
-                                        .testTag(if (isYtActive) "active_parent_card_$ytKey" else "youtube_playlist_${pl.id}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    ArtworkImage(
-                                        url = pl.thumbnail,
-                                        contentDescription = pl.title,
-                                        modifier = Modifier.size(52.dp),
-                                        shape = ArtworkShape.ROUNDED,
-                                        decodeSizePx = 180
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = pl.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isYtActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${pl.itemCount} songs",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isYtActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = "Open playlist",
-                                        tint = if (isYtActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        val visibleYtLiked = youTubeState.likedTracks.filter { it.videoId !in hiddenIds }
-                        item(key = "yt_liked_title") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = hPad),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Liked Songs (${visibleYtLiked.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (visibleYtLiked.isNotEmpty()) {
-                                    TextButton(onClick = { onPlayCollectionTracks(visibleYtLiked, 0, ActiveSourceKeys.YOUTUBE_LIKED, "YouTube Liked Songs") }) {
-                                        Text("Play all")
-                                    }
-                                }
-                            }
-                        }
-                        if (visibleYtLiked.isEmpty() && !youTubeState.isLoading) {
-                            item(key = "yt_liked_empty") {
-                                EmptyLibraryHint(
-                                    text = "No liked songs returned from YouTube for this account.",
-                                    modifier = Modifier.padding(horizontal = hPad)
-                                )
-                            }
-                        } else {
-                            itemsIndexed(visibleYtLiked, key = { idx, tr -> "yt_liked_${tr.videoId}_$idx" }) { idx, track ->
-                                LibraryTrackRow(
-                                    track = track,
-                                    isActive = track.videoId == activeVideoId,
-                                    isPlaying = isPlaying,
-                                    badge = track.duration,
-                                    hPad = hPad,
-                                    onClick = { onPlayCollectionTracks(visibleYtLiked, idx, ActiveSourceKeys.YOUTUBE_LIKED, "YouTube Liked Songs") },
-                                    onMenu = { onOpenTrackMenu(track) }
-                                )
-                            }
-                        }
-                    }
-                }
             }
             }
 
@@ -1016,6 +804,134 @@ fun LibraryScreen(
                 renamingPlaylist = null
             },
             onDismiss = { renamingPlaylist = null }
+        )
+    }
+
+    playlistPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { playlistPendingDelete = null },
+            modifier = Modifier.testTag("confirm_delete_playlist_dialog"),
+            title = { Text(stringResource(R.string.confirm_delete_playlist_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_delete_playlist_body, target.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (openPlaylistId == target.id) {
+                            openPlaylistId = null
+                        }
+                        onDeletePlaylist(target.id)
+                        playlistPendingDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_playlist_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_delete_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistPendingDelete = null }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    downloadPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { downloadPendingDelete = null },
+            modifier = Modifier.testTag("confirm_delete_download_dialog"),
+            title = { Text(stringResource(R.string.confirm_delete_download_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_delete_download_body, target.title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDownload(target)
+                        downloadPendingDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_download_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_delete_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadPendingDelete = null }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    if (showBatchDeleteDownloadsConfirm) {
+        val selectedTracks = libraryState.offlineTracks
+            .filter { it.track.videoId in selectedDownloadIdSet }
+            .map { it.track }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteDownloadsConfirm = false },
+            modifier = Modifier.testTag("confirm_delete_downloads_batch_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.confirm_delete_downloads_title, selectedTracks.size),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = { Text(stringResource(R.string.confirm_delete_downloads_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDownloads(selectedTracks)
+                        selectedDownloadIds = emptyList()
+                        showBatchDeleteDownloadsConfirm = false
+                    },
+                    modifier = Modifier.testTag("confirm_delete_downloads_batch_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_delete_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteDownloadsConfirm = false }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    if (showClearHistoryConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirm = false },
+            modifier = Modifier.testTag("confirm_clear_history_dialog"),
+            title = { Text(stringResource(R.string.confirm_clear_history_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_clear_history_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearHistory()
+                        showClearHistoryConfirm = false
+                    },
+                    modifier = Modifier.testTag("confirm_clear_history_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_clear_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
         )
     }
 }
@@ -1241,6 +1157,7 @@ private fun LibraryPlaylistRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryTrackRow(
     track: QueueTrack,
@@ -1248,24 +1165,50 @@ private fun LibraryTrackRow(
     isPlaying: Boolean = false,
     badge: String?,
     hPad: androidx.compose.ui.unit.Dp = 16.dp,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    testTagOverride: String? = null,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onMenu: () -> Unit,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
+    val rowBg = when {
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> Color.Transparent
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (isActive) (hPad - 6.dp).coerceAtLeast(0.dp) else 0.dp)
-            .activeTrackHighlight(isActive, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(
-                horizontal = if (isActive) 8.dp else hPad,
-                vertical = if (isActive) 8.dp else 6.dp
+            .padding(horizontal = if (isActive || isSelected) (hPad - 6.dp).coerceAtLeast(0.dp) else 0.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
+            .activeTrackHighlight(isActive && !selectionMode, RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
             )
-            .then(if (isActive) Modifier.testTag("active_track_row_${track.videoId}") else Modifier),
+            .padding(
+                horizontal = if (isActive || isSelected) 8.dp else hPad,
+                vertical = if (isActive || isSelected) 8.dp else 6.dp
+            )
+            .then(
+                when {
+                    testTagOverride != null -> Modifier.testTag(testTagOverride)
+                    isActive -> Modifier.testTag("active_track_row_${track.videoId}")
+                    else -> Modifier
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (selectionMode) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onClick() },
+                modifier = Modifier.testTag("select_download_checkbox_${track.videoId}")
+            )
+        }
         ArtworkImage(
             url = track.thumbnail,
             contentDescription = track.title,
@@ -1278,7 +1221,7 @@ private fun LibraryTrackRow(
                 text = track.title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (isActive && !selectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1290,13 +1233,15 @@ private fun LibraryTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        trailingAction?.invoke()
-        IconButton(onClick = onMenu) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "Track options",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        if (!selectionMode) {
+            trailingAction?.invoke()
+            IconButton(onClick = onMenu) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

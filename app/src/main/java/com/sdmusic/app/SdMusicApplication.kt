@@ -123,12 +123,16 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         }
         sharedHttpClient = OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
+            .pingInterval(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .build()
+        networkMonitor.onConnectionReset = {
+            runCatching { sharedHttpClient.connectionPool.evictAll() }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.ActiveSourceKeys
@@ -190,8 +191,9 @@ class ActivePlaybackHighlightTest {
         }
 
         composeRule.onNodeWithTag("active_parent_card_upl:upl_1").assertIsDisplayed()
-        composeRule.onNodeWithTag("active_track_row_trk11122233").assertIsDisplayed()
         composeRule.onNodeWithText("Evening Drive").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_filter_liked").performClick()
+        composeRule.onNodeWithTag("active_track_row_trk11122233").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("ACTIVE").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PLAYING").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PAUSED").fetchSemanticsNodes().isEmpty())

@@ -96,9 +96,11 @@ class NowPlayingBottomBarUiTest {
 
         // Queue icon moved inside center pill, right of Listen Together and left of playback mode button
         val listenBounds = composeTestRule.onNodeWithTag("np_mode_listen_together").assertIsDisplayed().getBoundsInRoot()
+        val playerBounds = composeTestRule.onNodeWithTag("np_mode_player").assertIsDisplayed().getBoundsInRoot()
         val queueBounds = composeTestRule.onNodeWithTag("np_mode_queue").assertIsDisplayed().getBoundsInRoot()
         val modeBounds = composeTestRule.onNodeWithTag("np_mode_playback_order").assertIsDisplayed().getBoundsInRoot()
-        assertTrue("Queue button should be right of Listen Together", queueBounds.left > listenBounds.left)
+        assertTrue("Player button should be right of Listen Together", playerBounds.left > listenBounds.left)
+        assertTrue("Queue button should be right of Player", queueBounds.left > playerBounds.left)
         assertTrue("Playback mode button should be right of Queue", modeBounds.left > queueBounds.left)
 
         // Two-people icon directly opens Listen Together

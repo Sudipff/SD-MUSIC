@@ -166,6 +166,7 @@ class MusicPlayerController(
     var isLyricsDeleted: ((String) -> Boolean)? = null
     var isTrackHidden: ((String) -> Boolean)? = null
     var checkDatabaseTrackPlayable: (suspend (String) -> Boolean)? = null
+    var resolveLocalAudioUri: ((String) -> String?)? = null
     private var callbackOwnerToken: Any? = null
 
     fun markLifecycleCallbackOwner(owner: Any) {
@@ -181,6 +182,7 @@ class MusicPlayerController(
         isLyricsDeleted = null
         isTrackHidden = null
         checkDatabaseTrackPlayable = null
+        resolveLocalAudioUri = null
     }
 
     private var sleepTimerJob: Job? = null
@@ -320,6 +322,8 @@ class MusicPlayerController(
     @Volatile
     private var prequeuedNextResolvedElapsedMs: Long = 0L
     @Volatile
+    private var lastAutoPrequeueMaintenanceElapsedMs: Long = 0L
+    @Volatile
     private var isAppInForeground: Boolean = true
     @Volatile
     private var lastSlowNetworkObservedElapsedMs: Long = 0L
@@ -449,6 +453,30 @@ class MusicPlayerController(
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
                 if (handleAutoTransitionToPrequeuedTrack(mediaItem)) {
                     return
+                }
+                val activeId = _state.value.activeTrack?.videoId
+                if (!userPausedPlayback &&
+                    !_state.value.streamLoading &&
+                    mediaItem.mediaId.isNotEmpty() &&
+                    activeId != null &&
+                    mediaItem.mediaId != activeId
+                ) {
+                    val queue = _state.value.queue
+                    val matchedIdx = queue.indexOfFirst { it.videoId == mediaItem.mediaId }
+                    if (matchedIdx in queue.indices) {
+                        loadAndPlayTrack(
+                            track = queue[matchedIdx],
+                            nextQueue = queue,
+                            indexInQueue = matchedIdx,
+                            transitionDirection = 1,
+                            preserveParentSource = true
+                        )
+                        return
+                    }
+                    if (canAutoSkipToNextTrack()) {
+                        playNextTrack(fromAutoEnd = true)
+                        return
+                    }
                 }
             }
             if (!isEventForCurrentTrack()) return
@@ -996,7 +1024,9 @@ class MusicPlayerController(
     }
 
     private suspend fun hasLocallySavedNextTrack(): Boolean {
-        val downloader = offlineDownloadManager ?: return false
+        val downloader = offlineDownloadManager
+        val deviceResolver = resolveLocalAudioUri
+        if (downloader == null && deviceResolver == null) return false
         val st = _state.value
         val q = st.queue
         if (q.size <= 1) return false
@@ -1006,7 +1036,8 @@ class MusicPlayerController(
             else -> return false
         }
         return withContext(Dispatchers.IO) {
-            downloader.getLocalAudioFile(candidate.videoId) != null
+            downloader?.getLocalAudioFile(candidate.videoId) != null ||
+                !deviceResolver?.invoke(candidate.videoId).isNullOrBlank()
         }
     }
 
@@ -1585,7 +1616,13 @@ class MusicPlayerController(
     override fun isLocalOrFullyCachedPlayback(): Boolean {
         val st = _state.value
         if (st.activeTrack == null || st.streamLoading) return false
+        val hasPrequeuedOnlineNext = prequeuedNextTrack != null && !prequeuedNextIsOffline
+        if (hasPrequeuedOnlineNext) return false
         if (st.isPlayingOffline) return true
+        val hasUnresolvedUpcomingOnlineTrack = canPrequeueNextTrack() &&
+            prequeuedNextTrack == null &&
+            (st.queue.size > 1 || (st.endlessQueue && !isListenTogetherGuest && st.queue.isNotEmpty()))
+        if (hasUnresolvedUpcomingOnlineTrack) return false
         return st.isActiveTrackCached &&
             fullTrackCacheJob?.isActive != true &&
             prefetchJob?.isActive != true
@@ -1822,6 +1859,7 @@ class MusicPlayerController(
             if (nowElapsed - lastSessionPersistElapsedMs >= SESSION_PERSIST_INTERVAL_MS) {
                 persistPlaybackSession(commitImmediately = false)
             }
+            maybeMaintainBackgroundPrequeue(rawPosMs = rawPosMs, durationMs = player.duration, nowElapsedMs = nowElapsed)
         } else {
             lastListenTickElapsedMs = 0L
         }
@@ -2179,7 +2217,13 @@ class MusicPlayerController(
             val localOfflineFile = withContext(Dispatchers.IO) {
                 offlineDownloadManager?.getLocalAudioFile(track.videoId)
             }
-            if (localOfflineFile == null && isTrackHidden?.invoke(track.videoId) == true) {
+            val localDeviceUri = if (localOfflineFile == null) {
+                resolveLocalAudioUri?.invoke(track.videoId)?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val hasLocalAudio = localOfflineFile != null || localDeviceUri != null
+            if (!hasLocalAudio && isTrackHidden?.invoke(track.videoId) == true) {
                 pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                 val err = PlaybackError(
                     code = PlaybackErrorCode.UNAVAILABLE,
@@ -2201,7 +2245,7 @@ class MusicPlayerController(
                 return@launch
             }
 
-            // 1. Resolve audio stream immediately (offline local file takes instant priority!)
+            // 1. Resolve audio stream immediately (offline local file or device audio takes instant priority!)
             val streamDeferred = async {
                 if (localOfflineFile != null) {
                     val localUri = Uri.fromFile(localOfflineFile).toString()
@@ -2225,6 +2269,31 @@ class MusicPlayerController(
                             )
                         )
                     )
+                } else if (localDeviceUri != null) {
+                    val mimeType = runCatching {
+                        context.contentResolver.getType(Uri.parse(localDeviceUri))
+                    }.getOrNull()?.takeIf { it.startsWith("audio/") }
+                        ?: inferAudioMimeTypeFromPath(localDeviceUri)
+                    MusicStreamResponse(
+                        videoId = track.videoId,
+                        title = track.title,
+                        artist = track.artist,
+                        durationSeconds = track.durationSeconds,
+                        thumbnail = track.thumbnail,
+                        bestAudioUrl = localDeviceUri,
+                        source = StreamSourceType.YOUTUBE,
+                        isFullTrack = true,
+                        streams = listOf(
+                            MusicAudioStreamOption(
+                                url = localDeviceUri,
+                                mimeType = mimeType,
+                                bitrate = 160_000,
+                                audioQuality = "Device audio",
+                                source = StreamSourceType.YOUTUBE,
+                                isFullTrack = true
+                            )
+                        )
+                    )
                 } else {
                     withTimeoutOrNull(32_000L) {
                         resolveStreamWithRetry(
@@ -2237,7 +2306,7 @@ class MusicPlayerController(
                     } ?: throw AppException.TimeoutException("Audio stream lookup timed out. Tap Retry.")
                 }
             }
-            val skipRemoteMetadata = localOfflineFile != null && !isOnline
+            val skipRemoteMetadata = localDeviceUri != null || (localOfflineFile != null && !isOnline)
 
             // 2. Defer non-critical details/metadata/lyrics until audio stream resolution finishes
             // so rapid track skips and startup requests never contend on the shared HTTP pool.
@@ -2296,7 +2365,7 @@ class MusicPlayerController(
                     }
                 }
             }
-            val dbPlayableDeferred = if (localOfflineFile == null && checkDatabaseTrackPlayable != null) {
+            val dbPlayableDeferred = if (!hasLocalAudio && checkDatabaseTrackPlayable != null) {
                 async {
                     try {
                         checkDatabaseTrackPlayable?.invoke(track.videoId) ?: true
@@ -2353,7 +2422,7 @@ class MusicPlayerController(
             if (dbPlayableDeferred?.isCompleted == true && !dbPlayableDeferred.await()) {
                 return@launch
             }
-            val isOfflineSource = localOfflineFile != null
+            val isOfflineSource = hasLocalAudio
 
             streamResult.onSuccess { streamRes ->
                 val streams = streamRes.streams
@@ -3745,19 +3814,59 @@ class MusicPlayerController(
         prequeuedNextResolvedElapsedMs = 0L
     }
 
+    internal fun isPrequeuedNextUrlStale(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        return prequeuedNextTrack != null &&
+            !prequeuedNextIsOffline &&
+            prequeuedNextResolvedElapsedMs > 0L &&
+            nowElapsedMs - prequeuedNextResolvedElapsedMs > PREQUEUED_URL_STALE_MS
+    }
+
+    internal fun shouldRefreshStalePrequeueInPlace(
+        rawPosMs: Long,
+        durationMs: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        if (!isPrequeuedNextUrlStale(nowElapsedMs)) return false
+        if (durationMs > 0L && durationMs != C.TIME_UNSET && (durationMs - rawPosMs) <= PREQUEUE_IN_PLACE_REFRESH_MIN_REMAINING_MS) {
+            return false
+        }
+        return true
+    }
+
+    private fun maybeMaintainBackgroundPrequeue(
+        rawPosMs: Long,
+        durationMs: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        val st = _state.value
+        if (st.activeTrack == null || st.streamLoading || isPreparingResolvedStream || !canPrequeueNextTrack()) return
+        if (prefetchJob?.isActive == true) return
+        if (nowElapsedMs - lastAutoPrequeueMaintenanceElapsedMs < PREQUEUE_MAINTENANCE_COOLDOWN_MS) return
+        val hasUpcoming = st.queue.size > 1 || (st.endlessQueue && !isListenTogetherGuest && st.queue.isNotEmpty())
+        if (!hasUpcoming) return
+        val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+        if (!onlineNow) return
+        when {
+            prequeuedNextTrack == null -> {
+                lastAutoPrequeueMaintenanceElapsedMs = nowElapsedMs
+                preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
+            }
+            shouldRefreshStalePrequeueInPlace(rawPosMs, durationMs, nowElapsedMs) -> {
+                lastAutoPrequeueMaintenanceElapsedMs = nowElapsedMs
+                preResolveQueueNeighbors(st.queue, st.currentTrackIndex, forceBypassCache = true)
+            }
+        }
+    }
+
     internal fun ensureNextTrackPrequeuedIfMissing(forceRefreshIfStale: Boolean = false) {
         val st = _state.value
         if (st.activeTrack == null || st.streamLoading || isPreparingResolvedStream || !canPrequeueNextTrack()) return
-        if (forceRefreshIfStale &&
-            prequeuedNextTrack != null &&
-            !prequeuedNextIsOffline &&
-            prequeuedNextResolvedElapsedMs > 0L &&
-            SystemClock.elapsedRealtime() - prequeuedNextResolvedElapsedMs > PREQUEUED_URL_STALE_MS
-        ) {
+        val staleOnline = forceRefreshIfStale && isPrequeuedNextUrlStale()
+        if (staleOnline) {
             clearPrequeuedNextTrack(removeFromPlayer = true)
         }
         if (prequeuedNextTrack == null && prefetchJob?.isActive != true) {
-            preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
+            preResolveQueueNeighbors(st.queue, st.currentTrackIndex, forceBypassCache = staleOnline)
         }
     }
 
@@ -3818,7 +3927,10 @@ class MusicPlayerController(
             runCatching {
                 when {
                     player.mediaItemCount == 1 -> player.addMediaItem(1, builtMedia.mediaItem)
-                    player.mediaItemCount > 1 && player.getMediaItemAt(1).mediaId != nextTrack.videoId -> {
+                    player.mediaItemCount > 1 && (
+                        player.getMediaItemAt(1).mediaId != nextTrack.videoId ||
+                            player.getMediaItemAt(1).localConfiguration?.uri?.toString() != option.url
+                        ) -> {
                         player.replaceMediaItem(1, builtMedia.mediaItem)
                         if (player.mediaItemCount > 2) {
                             player.removeMediaItems(2, player.mediaItemCount)
@@ -4063,7 +4175,11 @@ class MusicPlayerController(
         }
     }
 
-    private fun preResolveQueueNeighbors(targetQueue: List<QueueTrack>, targetIndex: Int) {
+    private fun preResolveQueueNeighbors(
+        targetQueue: List<QueueTrack>,
+        targetIndex: Int,
+        forceBypassCache: Boolean = false
+    ) {
         prefetchJob?.cancel()
         val activeTrackSnapshot = _state.value.activeTrack
         if (targetQueue.isEmpty() || targetIndex !in targetQueue.indices) return
@@ -4171,9 +4287,26 @@ class MusicPlayerController(
                 val localOfflineFile = runCatching {
                     offlineDownloadManager?.getLocalAudioFile(candidate.videoId)
                 }.getOrNull()
-                if (localOfflineFile != null) {
+                val localDeviceUri = if (localOfflineFile == null) {
+                    resolveLocalAudioUri?.invoke(candidate.videoId)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                if (localOfflineFile != null || localDeviceUri != null) {
                     if (shouldPrequeueInPlayer && canPrequeueNextTrack()) {
-                        val localUri = Uri.fromFile(localOfflineFile).toString()
+                        val localUri = if (localOfflineFile != null) {
+                            Uri.fromFile(localOfflineFile).toString()
+                        } else {
+                            localDeviceUri!!
+                        }
+                        val localMime = if (localOfflineFile != null) {
+                            inferAudioMimeTypeFromPath(localOfflineFile.name)
+                        } else {
+                            runCatching {
+                                context.contentResolver.getType(Uri.parse(localUri))
+                            }.getOrNull()?.takeIf { it.startsWith("audio/") }
+                                ?: inferAudioMimeTypeFromPath(localUri)
+                        }
                         val localStreamRes = MusicStreamResponse(
                             videoId = candidate.videoId,
                             title = candidate.title,
@@ -4186,9 +4319,9 @@ class MusicPlayerController(
                             streams = listOf(
                                 MusicAudioStreamOption(
                                     url = localUri,
-                                    mimeType = inferAudioMimeTypeFromPath(localOfflineFile.name),
+                                    mimeType = localMime,
                                     bitrate = 160_000,
-                                    audioQuality = "Offline",
+                                    audioQuality = if (localOfflineFile != null) "Offline" else "Device audio",
                                     source = StreamSourceType.YOUTUBE,
                                     isFullTrack = true
                                 )
@@ -4220,7 +4353,7 @@ class MusicPlayerController(
                                 hintTitle = candidate.title,
                                 hintArtist = candidate.artist,
                                 hintDurationSec = candidate.durationSeconds,
-                                bypassCache = attempt > 0
+                                bypassCache = forceBypassCache || attempt > 0
                             )
                         } catch (e: CancellationException) {
                             throw e
@@ -5294,6 +5427,8 @@ class MusicPlayerController(
         internal const val MAX_SEEK_BUFFER_PROGRESS_EXTENSIONS = 6
         internal const val EXPIRED_URL_REFRESH_COOLDOWN_MS = 15_000L
         internal const val PREQUEUED_URL_STALE_MS = 3L * 60L * 1000L
+        internal const val PREQUEUE_IN_PLACE_REFRESH_MIN_REMAINING_MS = 20_000L
+        internal const val PREQUEUE_MAINTENANCE_COOLDOWN_MS = 15_000L
         internal const val MAX_EXPIRED_URL_REFRESHES_PER_TRACK = 3
         internal const val MAX_SMART_AUTO_RETRIES = 1
         internal const val FULL_TRACK_CACHE_START_DELAY_MS = 500L

@@ -476,6 +476,8 @@ class AudioStatusAndGlassUiTest {
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_filter_history").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_lazy_column")
             .performScrollToNode(hasText("Listening History (25)"))
         composeRule.onNodeWithText("Listening History (25)").assertIsDisplayed()
@@ -660,27 +662,35 @@ class AudioStatusAndGlassUiTest {
 
         composeRule.setContent {
             SdMusicTheme {
-                LibraryScreen(
-                    libraryState = libraryState,
-                    downloadProgress = emptyMap(),
+                com.sdmusic.app.ui.screens.SettingsScreen(
+                    prefs = com.sdmusic.app.data.prefs.MusicUserPreferences(),
                     authState = authState,
-                    activeVideoId = null,
-                    hasActiveTrack = false,
-                    onPlayTracks = { _, _ -> },
-                    onOpenTrackMenu = {},
-                    onCreatePlaylist = {},
-                    onRenamePlaylist = { _, _ -> },
-                    onDeletePlaylist = {},
-                    onRemoveFromPlaylist = { _, _ -> },
-                    onDeleteDownload = {},
-                    onUndoDislike = {},
-                    onClearHistory = {},
-                    onSyncNow = {},
-                    onOpenSettings = {}
+                    libraryState = libraryState,
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = {},
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onRefreshFeed = {}
                 )
             }
         }
 
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_library_sync_row").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_cloud_usage_row").assertDoesNotExist()
         composeRule.onNodeWithText("Cloud storage used").assertDoesNotExist()

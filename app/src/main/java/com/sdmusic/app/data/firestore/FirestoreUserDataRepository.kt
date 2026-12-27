@@ -251,23 +251,27 @@ class FirestoreUserDataRepository(
                 val tracksDef = async { playlistTracksCollection(uid, playlist.id).get().await() }
                 plDef.await() to tracksDef.await()
             }
-            val batch = db.batch()
+            val writeOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
             if (existingPl.exists()) {
-                batch.update(
-                    plRef,
-                    UserPlaylistDoc.toUpdateMap(name = playlist.name, updatedAtMs = playlist.updatedAtMs)
-                )
-            } else {
-                batch.set(
-                    plRef,
-                    UserPlaylistDoc.toCreateMap(
-                        userId = uid,
-                        playlistId = playlist.id,
-                        name = playlist.name,
-                        createdAtMs = playlist.createdAtMs,
-                        updatedAtMs = playlist.updatedAtMs
+                writeOps.add { batch ->
+                    batch.update(
+                        plRef,
+                        UserPlaylistDoc.toUpdateMap(name = playlist.name, updatedAtMs = playlist.updatedAtMs)
                     )
-                )
+                }
+            } else {
+                writeOps.add { batch ->
+                    batch.set(
+                        plRef,
+                        UserPlaylistDoc.toCreateMap(
+                            userId = uid,
+                            playlistId = playlist.id,
+                            name = playlist.name,
+                            createdAtMs = playlist.createdAtMs,
+                            updatedAtMs = playlist.updatedAtMs
+                        )
+                    )
+                }
             }
 
             val existingTrackIds = existingTracksSnap.documents.map { it.id }.toSet()
@@ -276,22 +280,30 @@ class FirestoreUserDataRepository(
                 if (FirestoreTrackMapHelper.isValidDocId(track.videoId)) {
                     val trRef = playlistTracksCollection(uid, playlist.id).document(track.videoId)
                     if (track.videoId in existingTrackIds) {
-                        batch.update(trRef, PlaylistTrackDoc.toUpdateMap(track, idx, playlist.updatedAtMs))
+                        writeOps.add { batch ->
+                            batch.update(trRef, PlaylistTrackDoc.toUpdateMap(track, idx, playlist.updatedAtMs))
+                        }
                     } else {
-                        batch.set(
-                            trRef,
-                            PlaylistTrackDoc.toCreateMap(
-                                userId = uid,
-                                playlistId = playlist.id,
-                                track = track,
-                                position = idx,
-                                addedAtMs = playlist.updatedAtMs
+                        writeOps.add { batch ->
+                            batch.set(
+                                trRef,
+                                PlaylistTrackDoc.toCreateMap(
+                                    userId = uid,
+                                    playlistId = playlist.id,
+                                    track = track,
+                                    position = idx,
+                                    addedAtMs = playlist.updatedAtMs
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
-            batch.commit().await()
+            writeOps.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { op -> op(batch) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -336,10 +348,13 @@ class FirestoreUserDataRepository(
                 "Playlist ID is invalid."
             }
             val tracksSnap = playlistTracksCollection(uid, playlistId).get().await()
-            val batch = db.batch()
-            tracksSnap.documents.forEach { batch.delete(it.reference) }
-            batch.delete(playlistsCollection(uid).document(playlistId))
-            batch.commit().await()
+            val refsToDelete = tracksSnap.documents.map { it.reference } +
+                playlistsCollection(uid).document(playlistId)
+            refsToDelete.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

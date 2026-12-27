@@ -24,8 +24,11 @@ enum class AppThemeMode(val value: String, val label: String) {
 }
 
 enum class NowPlayingStyle(val value: String, val label: String) {
-    APPLE_MUSIC("apple_music", "Apple Music (Android 12+)"),
-    CLASSIC("classic", "Classic Glass");
+    APPLE_MUSIC("apple_music", "Apple Music"),
+    CLASSIC("classic", "Classic"),
+    MATERIAL_3("material_3", "Material 3"),
+    EXPRESSIVE("expressive", "Expressive"),
+    SOUNDCLOUD("soundcloud", "Soundcloud");
 
     companion object {
         fun fromValue(raw: String?): NowPlayingStyle =
