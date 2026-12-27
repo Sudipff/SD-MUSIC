@@ -201,6 +201,15 @@ class MusicRepository(
         api.evictStreamCache(videoId)
     }
 
+    fun evictDiskAudioCache(videoId: String?, cacheKey: String? = null): Int {
+        val ctx = cacheContext ?: return 0
+        return MediaCacheProvider.evictCacheForVideo(
+            context = ctx,
+            videoId = videoId,
+            cacheKey = cacheKey
+        )
+    }
+
     fun cacheResolvedStream(videoId: String, response: MusicStreamResponse) {
         api.cacheResolvedStream(videoId, response)
     }
@@ -356,7 +365,11 @@ class MusicRepository(
                             return@withPermit
                         }
 
-                        prebufferStreamResponse(streamRes, preloadBytesPerTrack)
+                        prebufferStreamResponse(
+                            streamRes = streamRes,
+                            preloadBytesPerTrack = preloadBytesPerTrack,
+                            useStableCacheKey = true
+                        )
                     }
                 }
             }.awaitAll()

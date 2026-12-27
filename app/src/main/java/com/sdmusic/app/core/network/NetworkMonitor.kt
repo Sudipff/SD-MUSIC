@@ -105,6 +105,13 @@ class NetworkMonitor(context: Context) {
         }.getOrDefault(false)
     }
 
+    fun refreshCurrentConnectivity(): Boolean {
+        val online = checkCurrentConnectivity()
+        _isOnline.value = online
+        _isConstrainedNetwork.value = checkConstrainedNetwork()
+        return online
+    }
+
     fun checkCurrentConnectivity(): Boolean {
         val cm = connectivityManager ?: return true
         return runCatching {

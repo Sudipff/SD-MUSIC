@@ -37,6 +37,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -100,8 +102,10 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.viewmodel.ConnectivityPromptMode
 import com.sdmusic.app.ui.viewmodel.MusicScreen
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -477,6 +481,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             )
 
             ListenTogetherGuestLockDialogHost(viewModel = viewModel)
+
+            ConnectivityPromptDialogHost(viewModel = viewModel)
         }
     }
 }
@@ -1060,6 +1066,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSetAnimatedLyricsBackground = viewModel::setAnimatedLyricsBackground,
         onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
         onSetEndlessQueue = viewModel::setEndlessQueue,
+        onSetSkipSilenceEnabled = viewModel::setSkipSilenceEnabled,
         onSetStrictPlaylistMatch = viewModel::setStrictPlaylistMatch,
         onSetKeepPlaybackWhenAppClosed = viewModel::setKeepPlaybackWhenAppClosed,
         onSetAutoSaveSongsEnabled = viewModel::setAutoSaveSongsEnabled,
@@ -1741,6 +1748,85 @@ private fun ListenTogetherGuestLockDialogHost(viewModel: MusicViewModel) {
                 modifier = Modifier.testTag("listen_together_guest_lock_cancel")
             ) {
                 Text(text = stringResource(R.string.listen_together_guest_lock_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun ConnectivityPromptDialogHost(viewModel: MusicViewModel) {
+    val pendingPrompt by viewModel.uiState.collectSliceWithLifecycle { it.pendingConnectivityPrompt }
+    val activeMode = pendingPrompt ?: return
+
+    ConnectivitySwitchDialog(
+        mode = activeMode,
+        onConfirm = viewModel::confirmConnectivityPrompt,
+        onDismiss = viewModel::dismissConnectivityPrompt
+    )
+}
+
+@Composable
+internal fun ConnectivitySwitchDialog(
+    mode: ConnectivityPromptMode,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isGoingOffline = mode == ConnectivityPromptMode.CONTINUE_OFFLINE
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        modifier = Modifier.testTag("connectivity_switch_dialog"),
+        icon = {
+            Icon(
+                imageVector = if (isGoingOffline) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
+                contentDescription = null,
+                tint = if (isGoingOffline) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(
+                    if (isGoingOffline) {
+                        R.string.connectivity_continue_offline_title
+                    } else {
+                        R.string.connectivity_continue_online_title
+                    }
+                ),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(
+                    if (isGoingOffline) {
+                        R.string.connectivity_continue_offline_body
+                    } else {
+                        R.string.connectivity_continue_online_body
+                    }
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("connectivity_switch_confirm")
+            ) {
+                Text(text = stringResource(R.string.connectivity_continue_action))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("connectivity_switch_cancel")
+            ) {
+                Text(text = stringResource(R.string.connectivity_cancel_action))
             }
         }
     )

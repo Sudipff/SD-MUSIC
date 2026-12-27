@@ -80,4 +80,10 @@
     <string name="cd_exit_selection">Cancel selection</string>
     <string name="cd_delete_selected_downloads">Delete selected downloads</string>
     <string name="settings_library_sync_title">Library sync</string>
+    <string name="connectivity_continue_offline_title">Continue Offline</string>
+    <string name="connectivity_continue_offline_body">Your internet connection was lost. Continue to switch to Offline mode and listen to your saved downloads and device audio, or Cancel to stay in your current mode.</string>
+    <string name="connectivity_continue_online_title">Continue Online</string>
+    <string name="connectivity_continue_online_body">Your internet connection is back. Continue to switch back to Online mode, or Cancel to stay in Offline mode.</string>
+    <string name="connectivity_continue_action">Continue</string>
+    <string name="connectivity_cancel_action">Cancel</string>
 </resources>

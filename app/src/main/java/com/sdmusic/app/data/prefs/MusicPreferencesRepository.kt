@@ -58,7 +58,8 @@ data class MusicUserPreferences(
     val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
     val liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
     val autoSaveSongsEnabled: Boolean = false,
-    val autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED
+    val autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED,
+    val skipSilenceEnabled: Boolean = false
 ) {
     fun sameSettingsAs(other: MusicUserPreferences): Boolean =
         searchSource == other.searchSource &&
@@ -74,7 +75,8 @@ data class MusicUserPreferences(
             endlessQueue == other.endlessQueue &&
             strictPlaylistMatch == other.strictPlaylistMatch &&
             keepPlaybackWhenAppClosed == other.keepPlaybackWhenAppClosed &&
-            mainLyricsProvider == other.mainLyricsProvider
+            mainLyricsProvider == other.mainLyricsProvider &&
+            skipSilenceEnabled == other.skipSilenceEnabled
 }
 
 class MusicPreferencesRepository(private val context: Context) {
@@ -99,6 +101,7 @@ class MusicPreferencesRepository(private val context: Context) {
         val LIQUID_GLASS_OPACITY = floatPreferencesKey("liquid_glass_opacity_v1")
         val AUTO_SAVE_SONGS_ENABLED = booleanPreferencesKey("auto_save_songs_enabled_v1")
         val AUTO_SAVE_SONGS_MODE = stringPreferencesKey("auto_save_songs_mode_v1")
+        val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled_v1")
     }
 
     @Volatile
@@ -145,7 +148,8 @@ class MusicPreferencesRepository(private val context: Context) {
                     prefs[Keys.LIQUID_GLASS_OPACITY] ?: DEFAULT_LIQUID_GLASS_OPACITY
                 ),
                 autoSaveSongsEnabled = prefs[Keys.AUTO_SAVE_SONGS_ENABLED] ?: false,
-                autoSaveSongsMode = AutoSaveSongsMode.fromValue(prefs[Keys.AUTO_SAVE_SONGS_MODE])
+                autoSaveSongsMode = AutoSaveSongsMode.fromValue(prefs[Keys.AUTO_SAVE_SONGS_MODE]),
+                skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false
             )
         }
         .distinctUntilChanged()
@@ -292,6 +296,12 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSkipSilenceEnabled(enabled: Boolean) {
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.SKIP_SILENCE_ENABLED] = enabled
+        }
+    }
+
     suspend fun toggleFavoriteTrack(videoId: String): Boolean {
         var added = false
         context.musicPrefsDataStore.edit { prefs ->
@@ -334,6 +344,7 @@ class MusicPreferencesRepository(private val context: Context) {
             prefs[Keys.STRICT_PLAYLIST_MATCH] = cloud.strictPlaylistMatch
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = cloud.keepPlaybackWhenAppClosed
             prefs[Keys.MAIN_LYRICS_PROVIDER] = cloud.mainLyricsProvider.value
+            prefs[Keys.SKIP_SILENCE_ENABLED] = cloud.skipSilenceEnabled
         }
     }
 

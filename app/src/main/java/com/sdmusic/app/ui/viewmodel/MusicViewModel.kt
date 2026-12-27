@@ -146,10 +146,25 @@ data class ListenTogetherUiState(
         get() = roomDoc?.parsedParticipants().orEmpty()
 }
 
+enum class ConnectivityPromptMode {
+    CONTINUE_OFFLINE,
+    CONTINUE_ONLINE
+}
+
+internal fun resolveConnectivityPrompt(
+    isOfflineMode: Boolean,
+    isNetworkOnline: Boolean
+): ConnectivityPromptMode? = when {
+    !isOfflineMode && !isNetworkOnline -> ConnectivityPromptMode.CONTINUE_OFFLINE
+    isOfflineMode && isNetworkOnline -> ConnectivityPromptMode.CONTINUE_ONLINE
+    else -> null
+}
+
 @Immutable
 data class MusicBrowserUiState(
     val navStack: List<MusicScreen> = listOf(MusicScreen.Home),
     val isOffline: Boolean = false,
+    val pendingConnectivityPrompt: ConnectivityPromptMode? = null,
     val selectedMood: String = "all",
     val isHeaderSearchOpen: Boolean = false,
     val searchQuery: String = "",
@@ -430,6 +445,8 @@ class MusicViewModel(
     private var activeCloudSyncUid: String? = null
     private var authStateUnsubscribe: (() -> Unit)? = null
     private val initialLibraryLoadJob: Job
+    @Volatile
+    private var initialConnectivitySynced: Boolean = false
 
     init {
         playerController.onTrackStarted = { startedTrack ->
@@ -492,12 +509,22 @@ class MusicViewModel(
 
         viewModelScope.launch(vmErrorHandler) {
             preferences
-                .map { Triple(it.endlessQueue, it.mainLyricsProvider, it.autoSaveSongsEnabled to it.autoSaveSongsMode) }
+                .map {
+                    listOf(
+                        it.endlessQueue,
+                        it.mainLyricsProvider,
+                        it.autoSaveSongsEnabled,
+                        it.autoSaveSongsMode,
+                        it.skipSilenceEnabled
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { (endless, provider, autoSave) ->
-                    playerController.setEndlessQueue(endless)
-                    playerController.setLyricsProvider(provider, reloadNow = false)
-                    playerController.setAutoSaveSongsConfig(autoSave.first, autoSave.second)
+                .collect {
+                    val prefs = preferences.value
+                    playerController.setEndlessQueue(prefs.endlessQueue)
+                    playerController.setLyricsProvider(prefs.mainLyricsProvider, reloadNow = false)
+                    playerController.setAutoSaveSongsConfig(prefs.autoSaveSongsEnabled, prefs.autoSaveSongsMode)
+                    playerController.setSkipSilenceEnabled(prefs.skipSilenceEnabled)
                 }
         }
 
@@ -514,27 +541,30 @@ class MusicViewModel(
         }
 
         viewModelScope.launch(vmErrorHandler) {
-            var wasOffline = !withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
+            val initialOnline = withContext(Dispatchers.IO) { networkMonitor.refreshCurrentConnectivity() }
             val hasPerm = DeviceAudioScanner.hasAudioPermission(offlineDownloadManager.appContext)
-            _uiState.update { it.copy(isOffline = wasOffline, deviceAudioPermissionGranted = hasPerm) }
-            if (wasOffline) {
+            _uiState.update {
+                it.copy(
+                    isOffline = !initialOnline,
+                    pendingConnectivityPrompt = null,
+                    deviceAudioPermissionGranted = hasPerm
+                )
+            }
+            if (!initialOnline) {
                 refreshDeviceAudioTracks()
             }
-            networkMonitor.isOnline.collect { online ->
-                _uiState.update { it.copy(isOffline = !online) }
-                if (!online) {
-                    refreshDeviceAudioTracks()
-                } else if (wasOffline) {
-                    val st = _uiState.value
-                    if ((st.recError != null || st.songMixes.isEmpty()) && !st.recLoadingInitial) {
-                        loadInitialDiscovery(bypassCache = true)
+            initialConnectivitySynced = true
+            var isFirstEmission = true
+            networkMonitor.isOnline
+                .collect { online ->
+                    if (isFirstEmission) {
+                        isFirstEmission = false
+                        if (online == initialOnline) {
+                            return@collect
+                        }
                     }
-                    if (st.submittedQuery.isNotBlank() && st.searchError != null && st.searchResults.isEmpty()) {
-                        executeSearch(st.submittedQuery, bypassCache = true)
-                    }
+                    onConnectivityChanged(online)
                 }
-                wasOffline = !online
-            }
         }
 
         viewModelScope.launch(vmErrorHandler) {
@@ -1761,6 +1791,60 @@ class MusicViewModel(
         listenTogetherSessionManager.dismissPendingGuestControl()
     }
 
+    internal fun onConnectivityChanged(online: Boolean) {
+        _uiState.update { state ->
+            val nextPrompt = resolveConnectivityPrompt(
+                isOfflineMode = state.isOffline,
+                isNetworkOnline = online
+            )
+            if (nextPrompt == state.pendingConnectivityPrompt) {
+                state
+            } else {
+                state.copy(pendingConnectivityPrompt = nextPrompt)
+            }
+        }
+    }
+
+    fun dismissConnectivityPrompt() {
+        _uiState.update { state ->
+            if (state.pendingConnectivityPrompt == null) {
+                state
+            } else {
+                state.copy(pendingConnectivityPrompt = null)
+            }
+        }
+    }
+
+    fun confirmConnectivityPrompt() {
+        val mode = _uiState.value.pendingConnectivityPrompt ?: return
+        when (mode) {
+            ConnectivityPromptMode.CONTINUE_OFFLINE -> {
+                _uiState.update {
+                    it.copy(
+                        isOffline = true,
+                        pendingConnectivityPrompt = null
+                    )
+                }
+                refreshDeviceAudioTracks()
+            }
+            ConnectivityPromptMode.CONTINUE_ONLINE -> {
+                _uiState.update {
+                    it.copy(
+                        isOffline = false,
+                        pendingConnectivityPrompt = null
+                    )
+                }
+                val st = _uiState.value
+                if ((st.recError != null || st.songMixes.isEmpty()) && !st.recLoadingInitial) {
+                    loadInitialDiscovery(bypassCache = true)
+                }
+                if (st.submittedQuery.isNotBlank() && st.searchError != null && st.searchResults.isEmpty()) {
+                    executeSearch(st.submittedQuery, bypassCache = true)
+                }
+            }
+        }
+    }
+
     fun onAppEnteredBackground() {
         playerController.setAppForegroundState(false)
         appUpdateManager.setAppForegroundState(false)
@@ -1771,6 +1855,11 @@ class MusicViewModel(
         playerController.setAppForegroundState(true)
         appUpdateManager.setAppForegroundState(true)
         listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
+        if (initialConnectivitySynced) {
+            viewModelScope.launch(Dispatchers.IO + vmErrorHandler) {
+                networkMonitor.refreshCurrentConnectivity()
+            }
+        }
     }
 
     private fun effectiveHiddenIds(): Set<String> {
@@ -4496,6 +4585,15 @@ class MusicViewModel(
         playerController.setEndlessQueue(enabled)
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setEndlessQueue(enabled)
+            persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
+        }
+    }
+
+    fun setSkipSilenceEnabled(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
+        playerController.setSkipSilenceEnabled(enabled)
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.setSkipSilenceEnabled(enabled)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }

@@ -160,6 +160,9 @@ object MediaCacheProvider {
                 val req = chain.request()
                 val host = req.url.host.lowercase()
                 val reqBuilder = req.newBuilder()
+                    // Prevent OkHttp transparent gzip decompression from skewing byte-range offsets
+                    // and Content-Length metadata stored by SimpleCache.
+                    .header("Accept-Encoding", "identity")
                 for ((k, v) in resolveGooglevideoHeaders(req.url)) {
                     reqBuilder.header(k, v)
                 }
@@ -578,6 +581,40 @@ object MediaCacheProvider {
             if (!protectedCacheKey.isNullOrBlank() && key == protectedCacheKey) continue
             if (runCatching { cache.removeResource(key) }.isSuccess) {
                 removed += 1
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Aborts active cache writers and removes corrupted or stale SimpleCache entries matching
+     * [cacheKey] and/or [videoId] (all `sdmusic:<videoId>:*` variants).
+     */
+    fun evictCacheForVideo(
+        context: Context,
+        videoId: String?,
+        cacheKey: String? = null
+    ): Int {
+        val cleanId = videoId?.trim().orEmpty()
+        val cleanKey = cacheKey?.trim().orEmpty()
+        if (cleanId.isEmpty() && cleanKey.isEmpty()) return 0
+
+        abortActiveCacheWritersForKey(
+            cacheKey = cleanKey.ifEmpty { null },
+            videoId = cleanId.ifEmpty { null }
+        )
+
+        val cache = getCache(context)
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        val videoPrefix = cleanId.takeIf { it.isNotEmpty() }?.let { "sdmusic:$it:" }
+        var removed = 0
+        for (key in keys) {
+            val matchesKey = cleanKey.isNotEmpty() && key == cleanKey
+            val matchesVideo = videoPrefix != null && key.startsWith(videoPrefix)
+            if (matchesKey || matchesVideo) {
+                if (runCatching { cache.removeResource(key) }.isSuccess) {
+                    removed += 1
+                }
             }
         }
         return removed

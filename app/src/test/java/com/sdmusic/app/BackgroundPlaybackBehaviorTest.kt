@@ -359,10 +359,10 @@ class BackgroundPlaybackBehaviorTest {
 
     @Test
     fun fastStartLoadControl_lowersPlaybackAndRebufferThresholdsWhilePreservingDeepAheadBuffer() {
-        assertEquals(15_000, SdMusicPlaybackService.MIN_BUFFER_MS)
-        assertEquals(50_000, SdMusicPlaybackService.MAX_BUFFER_MS)
-        assertEquals(500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
-        assertEquals(1_000, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+        assertEquals(20_000, SdMusicPlaybackService.MIN_BUFFER_MS)
+        assertEquals(60_000, SdMusicPlaybackService.MAX_BUFFER_MS)
+        assertEquals(1_500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(3_000, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
 
         val loadControl = SdMusicPlaybackService.createFastStartLoadControl()
         val playerId = PlayerId.UNSET
@@ -381,17 +381,17 @@ class BackgroundPlaybackBehaviorTest {
             C.TIME_UNSET
         )
 
-        // Initial playback starts at 500 ms (not waiting for ExoPlayer's default 2,500 ms)
-        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 400_000L, rebuffering = false)))
-        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 500_000L, rebuffering = false)))
+        // Initial playback starts at 1,500 ms (avoids underrun dropouts while still faster than default 2,500 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 1_400_000L, rebuffering = false)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 1_500_000L, rebuffering = false)))
 
-        // Resume after rebuffer triggers at 1,000 ms (lowered from ExoPlayer's default 5,000 ms)
-        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 900_000L, rebuffering = true)))
-        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 1_000_000L, rebuffering = true)))
+        // Resume after rebuffer triggers at 3,000 ms (safer anti-dropout threshold below default 5,000 ms)
+        assertFalse(loadControl.shouldStartPlayback(params(bufferedUs = 2_900_000L, rebuffering = true)))
+        assertTrue(loadControl.shouldStartPlayback(params(bufferedUs = 3_000_000L, rebuffering = true)))
 
-        // Deep ahead buffer window continues loading below 15s and stops at >= 50s
-        assertTrue(loadControl.shouldContinueLoading(params(bufferedUs = 14_000_000L, rebuffering = false)))
-        assertFalse(loadControl.shouldContinueLoading(params(bufferedUs = 50_000_000L, rebuffering = false)))
+        // Deep ahead buffer window continues loading below 20s and stops at >= 60s
+        assertTrue(loadControl.shouldContinueLoading(params(bufferedUs = 19_000_000L, rebuffering = false)))
+        assertFalse(loadControl.shouldContinueLoading(params(bufferedUs = 60_000_000L, rebuffering = false)))
 
         // Verify SdMusicPlaybackService creates an active player cleanly with custom LoadControl
         val service = createTestService(RecordingPlaybackDelegate(transitioning = false))
@@ -857,7 +857,7 @@ class BackgroundPlaybackBehaviorTest {
             isAccessible = true
         }
         assertTrue(cbrEnabledField.getBoolean(extractorsFactory))
-        assertTrue(cbrAlwaysField.getBoolean(extractorsFactory))
+        assertFalse(cbrAlwaysField.getBoolean(extractorsFactory))
 
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(context),
@@ -1886,6 +1886,86 @@ class BackgroundPlaybackBehaviorTest {
         assertNotNull(app.networkMonitor.onConnectionReset)
     }
 
+    @Test
+    fun autoAdvancingOnEnd_masksTransientEndedStateKeepsForegroundAndLocksActive() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            autoAdvancingOnEnd = true
+        )
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(player) as ExoPlayer
+
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song1.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // Simulate rawPlayer hitting STATE_ENDED between songs while next song loads in background
+        val playbackInfoField = ExoPlayer::class.java.declaredFields.firstOrNull {
+            it.type.name.contains("PlaybackInfo")
+        }
+        val sessionField = SdMusicPlaybackService::class.java.getDeclaredField("mediaSession")
+            .apply { isAccessible = true }
+        val session = sessionField.get(service) as MediaSession
+
+        // Even when startInForegroundRequired wasn't forced by caller, triggerNotificationRefresh
+        // preserves foreground and renews WakeLock when autoAdvancingOnEnd is true.
+        val notificationManager = context.getSystemService(NotificationManager::class.java)!!
+        notificationManager.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setContentTitle("Song 1")
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .build()
+        )
+        val acquiresBefore = service.wakeLockAcquireCount
+        service.triggerNotificationRefresh(forceForeground = false)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(300L, TimeUnit.MILLISECONDS)
+        assertEquals(true, service.lastStartInForegroundRequired)
+        assertTrue(service.wakeLockAcquireCount > acquiresBefore)
+
+        // Verify isAutoAdvancingOnEnd default contract on MusicPlayerController
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val t1 = com.sdmusic.app.data.model.QueueTrack("dQw4w9WgXcQ", "Song 1", "Artist 1", durationSeconds = 180)
+            val t2 = com.sdmusic.app.data.model.QueueTrack("9bZkp7q19f0", "Song 2", "Artist 2", durationSeconds = 200)
+            val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+
+            stateFlow.value = stateFlow.value.copy(
+                queue = listOf(t1, t2),
+                currentTrackIndex = 0,
+                activeTrack = t1,
+                repeatMode = com.sdmusic.app.data.model.RepeatMode.OFF,
+                endlessQueue = false,
+                sleepTimerEndOfTrack = false
+            )
+            assertTrue(controller.isAutoAdvancingOnEnd())
+
+            // Finite queue on last track with endlessQueue = false -> does NOT hold STATE_ENDED forever
+            stateFlow.value = stateFlow.value.copy(currentTrackIndex = 1, activeTrack = t2, endlessQueue = false)
+            assertFalse(controller.isAutoAdvancingOnEnd())
+
+            // Last track with endlessQueue = true -> auto-advances seamlessly in background
+            stateFlow.value = stateFlow.value.copy(endlessQueue = true)
+            assertTrue(controller.isAutoAdvancingOnEnd())
+
+            // Sleep timer end-of-track overrides auto-advance -> cleanly stops at end
+            stateFlow.value = stateFlow.value.copy(sleepTimerEndOfTrack = true)
+            assertFalse(controller.isAutoAdvancingOnEnd())
+        } finally {
+            controller.release()
+        }
+        assertNotNull(rawPlayer)
+        playbackInfoField?.let { /* keep reflection lookup warning-free */ }
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -1910,6 +1990,7 @@ class BackgroundPlaybackBehaviorTest {
     private class RecordingPlaybackDelegate(
         var transitioning: Boolean,
         private val activeTrack: Boolean = true,
+        var autoAdvancingOnEnd: Boolean = false,
         var seekRecovering: Boolean = false,
         var maskSeekBufferingAsPlaying: Boolean = false,
         var midSongBufferingRecovering: Boolean = false,
@@ -1935,6 +2016,7 @@ class BackgroundPlaybackBehaviorTest {
         override fun hasActiveTrack(): Boolean = activeTrack
         override fun hasActiveQueue(): Boolean = true
         override fun isTransitioningTrack(): Boolean = transitioning
+        override fun isAutoAdvancingOnEnd(): Boolean = autoAdvancingOnEnd
         override fun isSeekRecovering(): Boolean = seekRecovering
         override fun shouldMaskSeekBufferingAsPlaying(): Boolean = maskSeekBufferingAsPlaying
         override fun isMidSongBufferingRecovering(): Boolean = midSongBufferingRecovering

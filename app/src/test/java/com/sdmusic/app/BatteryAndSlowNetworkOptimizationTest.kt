@@ -105,10 +105,10 @@ class BatteryAndSlowNetworkOptimizationTest {
                 bufferedPercent = 0.05f
             )
         )
-        // Preload budget shrinks to 256 KB on constrained networks while keeping full fast-start ExoPlayer thresholds
+        // Preload budget shrinks to 256 KB on constrained networks while keeping underrun-safe ExoPlayer thresholds
         assertEquals(256L * 1024L, MusicRepository.SLOW_NETWORK_PRELOAD_BYTES_PER_TRACK)
-        assertEquals(500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
-        assertEquals(15_000, SdMusicPlaybackService.MIN_BUFFER_MS)
+        assertEquals(1_500, SdMusicPlaybackService.BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(20_000, SdMusicPlaybackService.MIN_BUFFER_MS)
     }
 
     @Test

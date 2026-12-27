@@ -154,6 +154,7 @@ fun SettingsScreen(
     onSetAnimatedLyricsBackground: (Boolean) -> Unit,
     onSetPulseToTheBeat: (Boolean) -> Unit,
     onSetEndlessQueue: (Boolean) -> Unit,
+    onSetSkipSilenceEnabled: (Boolean) -> Unit = {},
     onSetStrictPlaylistMatch: (Boolean) -> Unit = {},
     onSetKeepPlaybackWhenAppClosed: (Boolean) -> Unit = {},
     onSetAutoSaveSongsEnabled: (Boolean) -> Unit = {},
@@ -256,6 +257,7 @@ fun SettingsScreen(
     val showEqualizerRow = matches("equalizer", "eq", "audio effects", "bass", "sound", "audio", "system equalizer")
     val showLyricsProviderRow = matches("main lyrics provider", "lrclib", "lyrics", "provider")
     val showEndlessRow = matches("endless queue", "autoplay", "radio", "similar")
+    val showSkipSilenceRow = matches("skip silence", "silent", "silence", "dead air", "gap", "audio", "playback")
     val showStrictPlaylistRow = matches("strict playlist", "playlist match", "playlist filter", "mood", "language", "sad", "devotional")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
     val showBatteryRow = matches("battery", "unrestricted", "optimization", "background data", "doze", "kill", "power", "restriction")
@@ -263,7 +265,7 @@ fun SettingsScreen(
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
-        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showStrictPlaylistRow || showBackgroundPlayRow ||
+        showEqualizerRow || showLyricsProviderRow || showEndlessRow || showSkipSilenceRow || showStrictPlaylistRow || showBackgroundPlayRow ||
         showBatteryRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
@@ -770,6 +772,18 @@ fun SettingsScreen(
                                     colors = colors,
                                     onCheckedChange = onSetEndlessQueue,
                                     testTag = "settings_endless_queue_toggle"
+                                )
+                                added = true
+                            }
+                            if (showSkipSilenceRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsToggleRow(
+                                    title = "Skip silence",
+                                    subtitle = "Automatically detect and skip silent parts during playback",
+                                    checked = prefs.skipSilenceEnabled,
+                                    colors = colors,
+                                    onCheckedChange = onSetSkipSilenceEnabled,
+                                    testTag = "settings_skip_silence_toggle"
                                 )
                                 added = true
                             }

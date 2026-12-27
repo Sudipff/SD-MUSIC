@@ -369,6 +369,7 @@ data class UserPreferencesDoc(
     val strictPlaylistMatch: Boolean = false,
     val keepPlaybackWhenAppClosed: Boolean = false,
     val mainLyricsProvider: String = LyricsProviderPreference.AUTO.value,
+    val skipSilenceEnabled: Boolean = false,
     val displayName: String? = null,
     val preferencesUpdatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -389,7 +390,8 @@ data class UserPreferencesDoc(
         endlessQueue = endlessQueue,
         strictPlaylistMatch = strictPlaylistMatch,
         keepPlaybackWhenAppClosed = keepPlaybackWhenAppClosed,
-        mainLyricsProvider = LyricsProviderPreference.fromValue(mainLyricsProvider)
+        mainLyricsProvider = LyricsProviderPreference.fromValue(mainLyricsProvider),
+        skipSilenceEnabled = skipSilenceEnabled
     )
 
     companion object {
@@ -436,6 +438,7 @@ data class UserPreferencesDoc(
                 "strictPlaylistMatch" to prefs.strictPlaylistMatch,
                 "keepPlaybackWhenAppClosed" to prefs.keepPlaybackWhenAppClosed,
                 "mainLyricsProvider" to prefs.mainLyricsProvider.value,
+                "skipSilenceEnabled" to prefs.skipSilenceEnabled,
                 "displayName" to cleanName,
                 "preferencesUpdatedAtMs" to updatedAtMs.coerceAtLeast(0L)
             )

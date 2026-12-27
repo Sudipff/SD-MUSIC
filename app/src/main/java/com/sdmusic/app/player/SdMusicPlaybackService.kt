@@ -23,6 +23,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -34,6 +35,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -58,6 +61,7 @@ interface PlaybackActionDelegate {
     fun hasActiveTrack(): Boolean
     fun hasActiveQueue(): Boolean
     fun isTransitioningTrack(): Boolean
+    fun isAutoAdvancingOnEnd(): Boolean = false
     fun isSeekRecovering(): Boolean = false
     fun shouldMaskSeekBufferingAsPlaying(): Boolean = false
     fun isMidSongBufferingRecovering(): Boolean = false
@@ -156,20 +160,23 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }
             val session = mediaSession ?: return
             val player = session.player
+            val rawPlayer = unwrapPlayer(player) ?: player
             val delegate = playbackDelegate()
             val isTransitioning = delegate?.isTransitioningTrack() == true
             val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
                 delegate?.isMidSongBufferingRecovering() == true ||
                 delegate?.isRecoveryPending() == true
-            val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
-            val awaitingNextOnEnd = player.playbackState == Player.STATE_ENDED &&
+            val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && rawPlayer.mediaItemCount > 0
+            val awaitingNextOnEnd = rawPlayer.playbackState == Player.STATE_ENDED &&
                 delegate?.hasActiveTrack() == true &&
-                delegate.hasActiveQueue() &&
-                (player.playWhenReady || delegate.isUserPaused() != true)
+                (delegate.isAutoAdvancingOnEnd() || (
+                    delegate.hasActiveQueue() &&
+                        (rawPlayer.playWhenReady || delegate.isUserPaused() != true)
+                    ))
             val shouldStayActive = isTransitioning || isBufferingRecovering || awaitingNextOnEnd || (
                 hasLoadedActiveTrack &&
-                    player.playWhenReady &&
-                    player.playbackState != Player.STATE_ENDED
+                    rawPlayer.playWhenReady &&
+                    rawPlayer.playbackState != Player.STATE_ENDED
                 )
             if (!shouldStayActive) {
                 releaseBackgroundLocksSafe()
@@ -465,8 +472,21 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val extractorsFactory = createExtractorsFactory()
 
-        val renderersFactory = DefaultRenderersFactory(this)
-            .setEnableDecoderFallback(true)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                // Disable float PCM output and OEM AudioTrack playbackParams engines to prevent
+                // silent-output bugs on affected DACs and ensure Media3's software
+                // SilenceSkippingAudioProcessor handles automatic silence skipping consistently.
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .build()
+            }
+        }.setEnableDecoderFallback(true)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -487,6 +507,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                    .build()
+            )
+            .build()
+        exoPlayer.skipSilenceEnabled = pendingSkipSilenceEnabled
 
         val initialSessionId = exoPlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
         _audioSessionIdFlow.value = initialSessionId
@@ -537,8 +566,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 val delegate = playbackDelegate()
                 val awaitingNextOnEnd = exoPlayer.playbackState == Player.STATE_ENDED &&
                     delegate?.hasActiveTrack() == true &&
-                    delegate.hasActiveQueue() &&
-                    delegate.isUserPaused() != true
+                    (delegate.isAutoAdvancingOnEnd() || (delegate.hasActiveQueue() && delegate.isUserPaused() != true))
                 if (delegate?.isTransitioningTrack() != true &&
                     delegate?.isSeekRecovering() != true &&
                     delegate?.isMidSongBufferingRecovering() != true &&
@@ -620,18 +648,21 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     private fun hasActiveOrPendingPlayback(): Boolean {
         val player = mediaSession?.player
+        val rawPlayer = unwrapPlayer(player) ?: player
         val delegate = playbackDelegate()
         val isTransitioning = delegate?.isTransitioningTrack() == true
         val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
             delegate?.isMidSongBufferingRecovering() == true ||
             delegate?.isRecoveryPending() == true
-        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && (player?.mediaItemCount ?: 0) > 0
-        val awaitingNextOnEnd = player?.playbackState == Player.STATE_ENDED &&
+        val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && (rawPlayer?.mediaItemCount ?: 0) > 0
+        val awaitingNextOnEnd = rawPlayer?.playbackState == Player.STATE_ENDED &&
             delegate?.hasActiveTrack() == true &&
-            delegate.hasActiveQueue() &&
-            (player.playWhenReady || delegate.isUserPaused() != true)
+            (delegate.isAutoAdvancingOnEnd() || (
+                delegate.hasActiveQueue() &&
+                    (rawPlayer.playWhenReady || delegate.isUserPaused() != true)
+                ))
         return isTransitioning || isBufferingRecovering || hasLoadedActiveTrack || awaitingNextOnEnd ||
-            (player?.playWhenReady == true && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED)
+            (rawPlayer?.playWhenReady == true && rawPlayer.mediaItemCount > 0 && rawPlayer.playbackState != Player.STATE_ENDED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -657,6 +688,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
             intent.getStringExtra(EXTRA_LOADING_TITLE)?.takeIf { it.isNotBlank() }?.let { lastLoadingTitle = it }
             intent.getStringExtra(EXTRA_LOADING_ARTIST)?.let { lastLoadingArtist = it }
+            if (hasPlayback) {
+                acquireBackgroundLocksSafe()
+                scheduleKeepAliveTick()
+            }
             ensureForegroundNotificationNow()
         } else if (intent == null && shouldStick && hasPlayback) {
             acquireBackgroundLocksSafe()
@@ -732,8 +767,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val hasLoadedActiveTrack = hasActiveTrack && rawPlayer.mediaItemCount > 0
         val awaitingNextOnEnd = rawPlayer.playbackState == Player.STATE_ENDED &&
             hasActiveTrack &&
-            delegate?.hasActiveQueue() == true &&
-            rawPlayer.playWhenReady
+            (delegate?.isAutoAdvancingOnEnd() == true || (delegate?.hasActiveQueue() == true && rawPlayer.playWhenReady))
         val keepForeground = startInForegroundRequired ||
             isTransitioning ||
             isBufferingRecovering ||
@@ -741,7 +775,12 @@ open class SdMusicPlaybackService : MediaSessionService() {
             awaitingNextOnEnd ||
             (hasActiveTrack && rawPlayer.playbackState != Player.STATE_ENDED) ||
             (rawPlayer.playWhenReady && rawPlayer.mediaItemCount > 0 && rawPlayer.playbackState != Player.STATE_ENDED)
-        if (keepForeground && (rawPlayer.playWhenReady || isTransitioning || isBufferingRecovering || awaitingNextOnEnd)) {
+        val keepLocksActive = rawPlayer.playWhenReady ||
+            isTransitioning ||
+            isBufferingRecovering ||
+            awaitingNextOnEnd ||
+            (hasLoadedActiveTrack && delegate?.isUserPaused() != true && rawPlayer.playbackState != Player.STATE_ENDED)
+        if (keepForeground && keepLocksActive) {
             acquireBackgroundLocksSafe()
             scheduleKeepAliveTick()
         } else if (!rawPlayer.isPlaying && !isTransitioning && !isBufferingRecovering && !awaitingNextOnEnd) {
@@ -844,7 +883,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val session = mediaSession ?: return
         val player = session.player
         val delegate = playbackDelegate()
-        val isTransitioning = delegate?.isTransitioningTrack() == true
+        val isTransitioning = delegate?.isTransitioningTrack() == true || delegate?.isAutoAdvancingOnEnd() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
         if (!isTransitioning && !hasLoadedActiveTrack && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
             return
@@ -1020,7 +1059,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         private fun isSmoothTransitionMaskActive(): Boolean {
             val delegate = delegateProvider() ?: return false
-            return delegate.isTransitioningTrack() &&
+            val advancing = delegate.isTransitioningTrack() ||
+                (super.getPlaybackState() == STATE_ENDED && delegate.isAutoAdvancingOnEnd())
+            return advancing &&
                 delegate.hasActiveTrack() &&
                 !delegate.isUserPaused() &&
                 super.getPlayerError() == null
@@ -1116,6 +1157,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
             if (isSmoothTransitionMaskActive() || (isSmoothBufferingMaskActive() && super.getPlaybackState() == STATE_BUFFERING)) {
                 return STATE_READY
             }
+            if (super.getPlaybackState() == STATE_ENDED &&
+                delegate?.isAutoAdvancingOnEnd() == true &&
+                delegate.hasActiveTrack() &&
+                !delegate.isUserPaused()
+            ) {
+                return STATE_READY
+            }
             if (delegate?.isTransitioningTrack() == true && super.getMediaItemCount() > 0) {
                 return STATE_BUFFERING
             }
@@ -1197,10 +1245,10 @@ open class SdMusicPlaybackService : MediaSessionService() {
         private const val EXTRA_LOADING_TITLE = "com.sdmusic.app.EXTRA_LOADING_TITLE"
         private const val EXTRA_LOADING_ARTIST = "com.sdmusic.app.EXTRA_LOADING_ARTIST"
 
-        internal const val MIN_BUFFER_MS = 15_000
-        internal const val MAX_BUFFER_MS = 50_000
-        internal const val BUFFER_FOR_PLAYBACK_MS = 500
-        internal const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_000
+        internal const val MIN_BUFFER_MS = 20_000
+        internal const val MAX_BUFFER_MS = 60_000
+        internal const val BUFFER_FOR_PLAYBACK_MS = 1_500
+        internal const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
         internal const val MAX_LOAD_ERROR_RETRIES = 5
         internal const val MAX_LOAD_ERROR_RETRY_DELAY_MS = 2_000L
 
@@ -1232,7 +1280,6 @@ open class SdMusicPlaybackService : MediaSessionService() {
         internal fun createExtractorsFactory(): DefaultExtractorsFactory =
             DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
 
         @OptIn(UnstableApi::class)
         internal fun createFastStartLoadControl(): DefaultLoadControl =
@@ -1251,6 +1298,25 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         @Volatile
         private var pendingForegroundRecovery: Boolean = false
+
+        @Volatile
+        private var pendingSkipSilenceEnabled: Boolean = false
+
+        @OptIn(UnstableApi::class)
+        internal fun applySkipSilence(enabled: Boolean) {
+            pendingSkipSilenceEnabled = enabled
+            val applyAction = Runnable {
+                val exo = unwrapPlayer(_activePlayerFlow.value) as? ExoPlayer ?: return@Runnable
+                if (exo.skipSilenceEnabled != enabled) {
+                    exo.skipSilenceEnabled = enabled
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applyAction.run()
+            } else {
+                Handler(Looper.getMainLooper()).post(applyAction)
+            }
+        }
 
         private val _activePlayerFlow = MutableStateFlow<Player?>(null)
         val activePlayerFlow: StateFlow<Player?> = _activePlayerFlow.asStateFlow()
@@ -1277,6 +1343,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
         internal fun setPendingForegroundRecoveryForTest(value: Boolean) {
             pendingForegroundRecovery = value
         }
+
+        internal fun isServiceExplicitlyStarted(): Boolean =
+            activeService?.let { !it.stoppedForTaskRemoval && it.isServiceExplicitlyStarted } == true
 
         fun promoteServiceStartedIfNeeded(
             context: Context,

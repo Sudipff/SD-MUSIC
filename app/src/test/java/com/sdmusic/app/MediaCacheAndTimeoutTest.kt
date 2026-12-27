@@ -155,7 +155,12 @@ class MediaCacheAndTimeoutTest {
             preloadBytesPerTrack = payload.size.toLong()
         )
         assertEquals(1, streamHits.get())
-        assertTrue(MediaCacheProvider.getCachedBytes(context, streamUrl, payload.size.toLong()) >= payload.size)
+        val expectedCacheKey = MediaCacheProvider.buildStableCacheKey(
+            videoId = "dQw4w9WgXcQ",
+            itag = 140,
+            mimeType = "audio/mp4"
+        )!!
+        assertTrue(MediaCacheProvider.getCachedBytes(context, expectedCacheKey, payload.size.toLong()) >= payload.size)
 
         // Reading back through CacheDataSource hits the local SimpleCache without hitting the network again
         val streamClient = MediaCacheProvider.buildStreamOkHttpClient(baseClient)
@@ -167,6 +172,7 @@ class MediaCacheAndTimeoutTest {
 
         val spec = DataSpec.Builder()
             .setUri(Uri.parse(streamUrl))
+            .setKey(expectedCacheKey)
             .setPosition(0L)
             .setLength(payload.size.toLong())
             .build()
