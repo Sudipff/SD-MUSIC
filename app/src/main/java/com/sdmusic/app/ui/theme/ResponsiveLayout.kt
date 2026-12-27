@@ -16,6 +16,13 @@ enum class SdWidthClass {
     EXPANDED  // >= 840.dp (tablets, ChromeOS, desktop windows)
 }
 
+object SdBreakpoints {
+    val COMPACT_MIN: Dp = 360.dp
+    val MEDIUM_MIN: Dp = 600.dp
+    val EXPANDED_MIN: Dp = 840.dp
+    val REFERENCE_PHONE_WIDTH: Dp = 412.dp
+}
+
 val LocalUseNavigationRail = compositionLocalOf { false }
 
 @Immutable
@@ -25,6 +32,7 @@ data class SdResponsiveSpec(
     val maxHeight: Dp,
     val isLandscape: Boolean,
     val isShortScreen: Boolean,
+    val scaleFactor: Float,
     val horizontalMargin: Dp,
     val screenPadding: Dp,
     val headerHorizontalMargin: Dp,
@@ -32,6 +40,9 @@ data class SdResponsiveSpec(
     val itemSpacing: Dp,
     val cardPadding: Dp,
     val contentMaxWidth: Dp,
+    val detailMaxWidth: Dp,
+    val formMaxWidth: Dp,
+    val overlayMaxWidth: Dp,
     val trackColumns: Int,
     val shelfCardSize: Dp,
     val artistCircleSize: Dp,
@@ -44,60 +55,63 @@ data class SdResponsiveSpec(
     val isExpanded: Boolean get() = widthClass == SdWidthClass.EXPANDED
     val isLandscapeCompactPhone: Boolean get() = isLandscape && maxWidth >= 520.dp && maxHeight < 520.dp
     val useNavigationRail: Boolean get() = (isLandscape && maxWidth >= 520.dp) || isMediumOrExpanded
+
+    fun proportionalDp(base: Dp, min: Dp, max: Dp): Dp = (base * scaleFactor).coerceIn(min, max)
 }
 
 fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
     val widthClass = when {
-        maxWidth < 360.dp -> SdWidthClass.NARROW
-        maxWidth < 600.dp -> SdWidthClass.COMPACT
-        maxWidth < 840.dp -> SdWidthClass.MEDIUM
+        maxWidth < SdBreakpoints.COMPACT_MIN -> SdWidthClass.NARROW
+        maxWidth < SdBreakpoints.MEDIUM_MIN -> SdWidthClass.COMPACT
+        maxWidth < SdBreakpoints.EXPANDED_MIN -> SdWidthClass.MEDIUM
         else -> SdWidthClass.EXPANDED
     }
     val isLandscape = maxWidth > maxHeight
     val isShortScreen = maxHeight < 680.dp
 
-    val horizontalMargin = when (widthClass) {
-        SdWidthClass.NARROW -> 6.dp
-        SdWidthClass.COMPACT -> 8.dp
-        SdWidthClass.MEDIUM -> 14.dp
-        SdWidthClass.EXPANDED -> 20.dp
+    // Smooth proportional scaling ratio clamped to prevent distortion on tiny or ultra-wide screens.
+    val rawScale = if (SdBreakpoints.REFERENCE_PHONE_WIDTH.value > 0f) {
+        maxWidth.value / SdBreakpoints.REFERENCE_PHONE_WIDTH.value
+    } else {
+        1f
     }
-    val screenPadding = when (widthClass) {
-        SdWidthClass.NARROW -> 10.dp
-        SdWidthClass.COMPACT -> 14.dp
-        SdWidthClass.MEDIUM -> 18.dp
-        SdWidthClass.EXPANDED -> 24.dp
-    }
+    val scaleFactor = rawScale.coerceIn(0.88f, 1.18f)
+
+    val horizontalMargin = (8.dp * scaleFactor).coerceIn(6.dp, 20.dp)
+    val screenPadding = (14.dp * scaleFactor).coerceIn(10.dp, 24.dp)
     val headerHorizontalMargin = when (widthClass) {
         SdWidthClass.NARROW -> 6.dp
-        SdWidthClass.COMPACT -> 8.dp
-        SdWidthClass.MEDIUM -> 14.dp
-        SdWidthClass.EXPANDED -> 20.dp
-    }
-    val baseSectionSpacing = when (widthClass) {
-        SdWidthClass.NARROW -> 12.dp
-        SdWidthClass.COMPACT -> 14.dp
-        SdWidthClass.MEDIUM -> 16.dp
-        SdWidthClass.EXPANDED -> 20.dp
-    }
-    val sectionSpacing = if (isLandscape && isShortScreen) 12.dp else baseSectionSpacing
-    val itemSpacing = when (widthClass) {
-        SdWidthClass.NARROW -> 8.dp
         SdWidthClass.COMPACT -> 10.dp
-        SdWidthClass.MEDIUM -> 12.dp
-        SdWidthClass.EXPANDED -> 16.dp
+        SdWidthClass.MEDIUM -> 16.dp
+        SdWidthClass.EXPANDED -> 22.dp
     }
-    val cardPadding = when (widthClass) {
-        SdWidthClass.NARROW -> 10.dp
-        SdWidthClass.COMPACT -> 12.dp
-        SdWidthClass.MEDIUM -> 14.dp
-        SdWidthClass.EXPANDED -> 18.dp
-    }
+    val baseSectionSpacing = (14.dp * scaleFactor).coerceIn(12.dp, 20.dp)
+    val sectionSpacing = if (isLandscape && isShortScreen) 12.dp else baseSectionSpacing
+    val itemSpacing = (10.dp * scaleFactor).coerceIn(8.dp, 16.dp)
+    val cardPadding = (12.dp * scaleFactor).coerceIn(10.dp, 18.dp)
+
+    // Defined maximum content widths per breakpoint to prevent horizontal over-stretching.
     val contentMaxWidth = when (widthClass) {
         SdWidthClass.NARROW, SdWidthClass.COMPACT -> maxWidth
-        SdWidthClass.MEDIUM -> 960.dp
-        SdWidthClass.EXPANDED -> 1320.dp
+        SdWidthClass.MEDIUM -> 780.dp.coerceAtMost(maxWidth)
+        SdWidthClass.EXPANDED -> 1080.dp.coerceAtMost(maxWidth)
     }
+    val detailMaxWidth = when (widthClass) {
+        SdWidthClass.NARROW, SdWidthClass.COMPACT -> maxWidth
+        SdWidthClass.MEDIUM -> 720.dp.coerceAtMost(maxWidth)
+        SdWidthClass.EXPANDED -> 880.dp.coerceAtMost(maxWidth)
+    }
+    val formMaxWidth = when (widthClass) {
+        SdWidthClass.NARROW, SdWidthClass.COMPACT -> maxWidth
+        SdWidthClass.MEDIUM -> 560.dp.coerceAtMost(maxWidth)
+        SdWidthClass.EXPANDED -> 640.dp.coerceAtMost(maxWidth)
+    }
+    val overlayMaxWidth = when (widthClass) {
+        SdWidthClass.NARROW, SdWidthClass.COMPACT -> maxWidth
+        SdWidthClass.MEDIUM -> 600.dp.coerceAtMost(maxWidth)
+        SdWidthClass.EXPANDED -> 640.dp.coerceAtMost(maxWidth)
+    }
+
     val trackColumns = when {
         widthClass == SdWidthClass.NARROW || widthClass == SdWidthClass.COMPACT -> {
             if (isLandscape && maxWidth >= 520.dp) 2 else 1
@@ -105,36 +119,22 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         widthClass == SdWidthClass.MEDIUM -> 2
         else -> 3
     }
+
     val shelfCardSize = if (isLandscape && isShortScreen) {
-        (maxHeight * 0.34f).coerceIn(112.dp, 134.dp)
+        (maxHeight * 0.34f).coerceIn(112.dp, 136.dp)
     } else {
-        when (widthClass) {
-            SdWidthClass.NARROW -> (maxWidth * 0.36f).coerceIn(108.dp, 126.dp)
-            SdWidthClass.COMPACT -> (maxWidth * 0.36f).coerceIn(126.dp, 152.dp)
-            SdWidthClass.MEDIUM -> 156.dp
-            SdWidthClass.EXPANDED -> 172.dp
-        }
+        (142.dp * scaleFactor).coerceIn(116.dp, 176.dp)
     }
     val artistCircleSize = if (isLandscape && isShortScreen) {
         74.dp
     } else {
-        when (widthClass) {
-            SdWidthClass.NARROW -> 68.dp
-            SdWidthClass.COMPACT -> 80.dp
-            SdWidthClass.MEDIUM -> 92.dp
-            SdWidthClass.EXPANDED -> 104.dp
-        }
+        (80.dp * scaleFactor).coerceIn(68.dp, 104.dp)
     }
     val artistColumnWidth = artistCircleSize + 12.dp
     val heroArtSize = if (isLandscape && isShortScreen) {
         84.dp
     } else {
-        when (widthClass) {
-            SdWidthClass.NARROW -> 76.dp
-            SdWidthClass.COMPACT -> 94.dp
-            SdWidthClass.MEDIUM -> 116.dp
-            SdWidthClass.EXPANDED -> 136.dp
-        }
+        (96.dp * scaleFactor).coerceIn(76.dp, 136.dp)
     }
 
     return SdResponsiveSpec(
@@ -143,6 +143,7 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         maxHeight = maxHeight,
         isLandscape = isLandscape,
         isShortScreen = isShortScreen,
+        scaleFactor = scaleFactor,
         horizontalMargin = horizontalMargin,
         screenPadding = screenPadding,
         headerHorizontalMargin = headerHorizontalMargin,
@@ -150,6 +151,9 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
         itemSpacing = itemSpacing,
         cardPadding = cardPadding,
         contentMaxWidth = contentMaxWidth,
+        detailMaxWidth = detailMaxWidth,
+        formMaxWidth = formMaxWidth,
+        overlayMaxWidth = overlayMaxWidth,
         trackColumns = trackColumns,
         shelfCardSize = shelfCardSize,
         artistCircleSize = artistCircleSize,

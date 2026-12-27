@@ -45,7 +45,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.annotation.OptIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -192,7 +191,9 @@ fun NowPlayingScreen(
     onPlayMetadataTrack: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onQueueMetadataTrack: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
-    onOpenAlbum: (String, String?) -> Unit
+    onOpenAlbum: (String, String?) -> Unit,
+    onOpenListenTogether: () -> Unit = {},
+    onCyclePlaybackOrderMode: () -> Unit = {}
 ) {
     val track = playerState.activeTrack ?: return
     val context = LocalContext.current
@@ -707,12 +708,10 @@ fun NowPlayingScreen(
                             )
                             SegmentIconButton(
                                 icon = Icons.Rounded.Groups,
-                                contentDescription = "Artists",
-                                selected = activeMode == NowPlayingMode.ARTISTS,
-                                tag = "np_mode_artists",
-                                onClick = {
-                                    activeModeName = if (activeMode == NowPlayingMode.ARTISTS) NowPlayingMode.PLAYER.name else NowPlayingMode.ARTISTS.name
-                                }
+                                contentDescription = "Listen Together",
+                                selected = false,
+                                tag = "np_mode_listen_together",
+                                onClick = onOpenListenTogether
                             )
                             Box(
                                 modifier = Modifier
@@ -720,37 +719,45 @@ fun NowPlayingScreen(
                                     .height(22.dp)
                                     .background(Color.White.copy(alpha = 0.18f))
                             )
+                            val queueSelected = activeMode == NowPlayingMode.QUEUE
                             SegmentIconButton(
-                                icon = Icons.AutoMirrored.Rounded.Chat,
-                                contentDescription = "Track info",
-                                selected = activeMode == NowPlayingMode.INFO,
-                                tag = "np_mode_info",
+                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = "Up Next",
+                                selected = queueSelected,
+                                tag = "np_mode_queue",
                                 onClick = {
-                                    activeModeName = if (activeMode == NowPlayingMode.INFO) NowPlayingMode.PLAYER.name else NowPlayingMode.INFO.name
+                                    activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
                                 }
                             )
                         }
 
-                        val queueSelected = activeMode == NowPlayingMode.QUEUE
+                        val playbackOrderMode = remember(playerState.repeatMode, playerState.shuffleEnabled) {
+                            PlaybackOrderMode.resolve(playerState.repeatMode, playerState.shuffleEnabled)
+                        }
+                        val orderActive = playbackOrderMode != PlaybackOrderMode.NONE
+                        val orderIcon = when (playbackOrderMode) {
+                            PlaybackOrderMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
+                            PlaybackOrderMode.REPEAT_ALL -> Icons.Rounded.Repeat
+                            PlaybackOrderMode.SHUFFLE -> Icons.Rounded.Shuffle
+                            PlaybackOrderMode.NONE -> Icons.Rounded.Repeat
+                        }
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (queueSelected) ACTIVE_PASTEL_PILL
+                                    if (orderActive) ACTIVE_PASTEL_PILL
                                     else Color.Transparent
                                 )
-                                .clickable {
-                                    activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
-                                }
-                                .testTag("np_mode_queue"),
+                                .clickable(onClick = onCyclePlaybackOrderMode)
+                                .testTag("np_mode_playback_order"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = "Up Next",
-                                tint = if (queueSelected) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(24.dp)
+                                imageVector = orderIcon,
+                                contentDescription = playbackOrderMode.label(),
+                                tint = if (orderActive) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.55f),
+                                modifier = Modifier.size(23.dp)
                             )
                         }
                     }
@@ -772,6 +779,7 @@ fun NowPlayingScreen(
             if (isLandscapeSplit && !(isFullscreenLyrics && activeMode == NowPlayingMode.LYRICS)) {
                 Row(
                     modifier = Modifier
+                        .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize()
                         .padding(top = 18.dp, bottom = 4.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),

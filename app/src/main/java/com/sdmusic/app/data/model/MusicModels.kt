@@ -494,6 +494,67 @@ data class QueueTrack(
 
 enum class RepeatMode { OFF, ALL, ONE }
 
+enum class PlaybackOrderMode {
+    NONE,
+    REPEAT_ONE,
+    REPEAT_ALL,
+    SHUFFLE;
+
+    fun toRepeatAndShuffle(): Pair<RepeatMode, Boolean> = when (this) {
+        REPEAT_ONE -> RepeatMode.ONE to false
+        REPEAT_ALL -> RepeatMode.ALL to false
+        SHUFFLE -> RepeatMode.OFF to true
+        NONE -> RepeatMode.OFF to false
+    }
+
+    fun next(): PlaybackOrderMode = when (this) {
+        NONE -> REPEAT_ONE
+        REPEAT_ONE -> REPEAT_ALL
+        REPEAT_ALL -> SHUFFLE
+        SHUFFLE -> NONE
+    }
+
+    fun label(): String = when (this) {
+        REPEAT_ONE -> "Repeat: One"
+        REPEAT_ALL -> "Repeat: All"
+        SHUFFLE -> "Shuffle"
+        NONE -> "Repeat & Shuffle: Off"
+    }
+
+    companion object {
+        fun resolve(repeatMode: RepeatMode, shuffleEnabled: Boolean): PlaybackOrderMode = when {
+            repeatMode == RepeatMode.ONE -> REPEAT_ONE
+            repeatMode == RepeatMode.ALL -> REPEAT_ALL
+            shuffleEnabled -> SHUFFLE
+            else -> NONE
+        }
+    }
+}
+
+object ActiveSourceKeys {
+    const val LIKED = "lib:liked"
+    const val DOWNLOADS = "lib:downloads"
+    const val HISTORY = "lib:history"
+    const val YOUTUBE_LIKED = "yt:liked"
+    const val SONG_MIXES = "home:song_mixes"
+
+    fun playlist(id: String): String = "pl:${id.trim().removePrefix("VL")}"
+    fun youtubePlaylist(id: String): String = "yt:${id.trim().removePrefix("VL")}"
+    fun userPlaylist(id: String): String = "upl:${id.trim()}"
+    fun album(browseId: String): String = "alb:${browseId.trim()}"
+    fun artist(browseId: String): String = "art:${browseId.trim()}"
+    fun mix(moodId: String): String = "mix:${moodId.trim().lowercase()}"
+
+    fun forSearchItem(item: MusicSearchItem): String? = when (item.type) {
+        MusicItemType.PLAYLIST -> (item.playlistId ?: item.browseId?.removePrefix("VL"))
+            ?.takeIf(String::isNotBlank)
+            ?.let(::playlist)
+        MusicItemType.ALBUM -> item.browseId?.takeIf(String::isNotBlank)?.let(::album)
+        MusicItemType.ARTIST -> item.browseId?.takeIf(String::isNotBlank)?.let(::artist)
+        MusicItemType.SONG, MusicItemType.VIDEO -> null
+    }
+}
+
 enum class PlaybackErrorCode {
     NETWORK,
     MEDIA_DECODE,

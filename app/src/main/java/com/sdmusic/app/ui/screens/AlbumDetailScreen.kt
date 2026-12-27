@@ -33,6 +33,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -48,6 +49,7 @@ fun AlbumDetailScreen(
     isLoading: Boolean,
     error: UiError?,
     activeVideoId: String?,
+    activeParentId: String? = null,
     isPlaying: Boolean,
     excludedVideoIds: Set<String> = emptySet(),
     onBack: () -> Unit,
@@ -107,7 +109,7 @@ fun AlbumDetailScreen(
                     hPad = hPad,
                     headerTopPad = effectiveHeaderTopPad,
                     bottomPad = bottomPad,
-                    maxContentWidth = responsive.contentMaxWidth
+                    maxContentWidth = responsive.detailMaxWidth
                 )
             }
 
@@ -145,7 +147,7 @@ fun AlbumDetailScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
-                            .widthIn(max = responsive.contentMaxWidth)
+                            .widthIn(max = responsive.detailMaxWidth)
                             .fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = hPad,
@@ -362,6 +364,8 @@ fun AlbumDetailScreen(
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -422,12 +426,12 @@ private fun AlbumTrackRow(
     }
 
     val rowColor = if (isCurrent) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surface
     }
     val rowBorder = if (isCurrent) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
     } else {
         MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
     }
@@ -435,7 +439,10 @@ private fun AlbumTrackRow(
         onClick = { onPlayTracks(queueTracks, index) },
         shape = RoundedCornerShape(16.dp),
         color = rowColor,
-        border = BorderStroke(1.dp, rowBorder)
+        border = BorderStroke(if (isCurrent) 1.5.dp else 1.dp, rowBorder),
+        modifier = Modifier
+            .activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
+            .then(if (isCurrent) Modifier.testTag("active_track_row_${track.videoId}") else Modifier)
     ) {
         Row(
             modifier = Modifier

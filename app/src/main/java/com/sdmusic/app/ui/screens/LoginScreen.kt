@@ -79,9 +79,10 @@ fun LoginScreen(
             navBottomPad + if (hasMiniPlayer) 116.dp else 32.dp
         }
 
+        val formMaxW = responsive.formMaxWidth
         LazyColumn(
             modifier = Modifier
-                .widthIn(max = if (responsive.isMediumOrExpanded) 720.dp else 560.dp)
+                .widthIn(max = formMaxW)
                 .fillMaxSize()
                 .backdropBlurSource(headerBlurState, bgColor)
                 .imePadding(),
@@ -347,6 +348,8 @@ fun LoginScreen(
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = formMaxW)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,

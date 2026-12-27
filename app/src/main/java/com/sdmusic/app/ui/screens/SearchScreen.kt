@@ -44,6 +44,8 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
 import com.sdmusic.app.ui.components.ShimmerSearchListSkeleton
 import com.sdmusic.app.ui.components.ShimmerTrackRow
+import com.sdmusic.app.ui.components.activePlaylistHighlight
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -59,6 +61,8 @@ fun SearchScreen(
     uiState: MusicBrowserUiState,
     prefs: MusicUserPreferences,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     hasActiveTrack: Boolean,
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -179,11 +183,12 @@ fun SearchScreen(
                 }
             } else if (visibleSearchResults.isNotEmpty()) {
                 if (responsive.trackColumns >= 2) {
-                    val rows = visibleSearchResults.chunked(2)
+                    val colCount = responsive.trackColumns
+                    val rows = visibleSearchResults.chunked(colCount)
                     itemsIndexed(
                         items = rows,
-                        key = { rIdx, pair -> "sr_row_${rIdx}_${MusicViewModel.searchItemKey(pair.first())}" }
-                    ) { _, pair ->
+                        key = { rIdx, rowItems -> "sr_row_${rIdx}_${MusicViewModel.searchItemKey(rowItems.first())}" }
+                    ) { _, rowItems ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -191,11 +196,15 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            pair.forEach { item ->
+                            rowItems.forEach { item ->
                                 Box(modifier = Modifier.weight(1f)) {
+                                    val isParentActive = activeParentId != null &&
+                                        ActiveSourceKeys.forSearchItem(item) == activeParentId
                                     SearchResultRow(
                                         item = item,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isParentActive = isParentActive,
+                                        isPlaying = isPlaying,
                                         horizontalPadding = 8.dp,
                                         onClick = {
                                             keyboard?.hide()
@@ -205,7 +214,7 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            if (pair.size == 1) {
+                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
@@ -215,9 +224,13 @@ fun SearchScreen(
                         items = visibleSearchResults,
                         key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
                     ) { _, item ->
+                        val isParentActive = activeParentId != null &&
+                            ActiveSourceKeys.forSearchItem(item) == activeParentId
                         SearchResultRow(
                             item = item,
                             isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                            isParentActive = isParentActive,
+                            isPlaying = isPlaying,
                             horizontalPadding = 16.dp,
                             onClick = {
                                 keyboard?.hide()
@@ -431,16 +444,38 @@ fun SearchScreen(
 private fun SearchResultRow(
     item: MusicSearchItem,
     isCurrent: Boolean,
+    isParentActive: Boolean = false,
+    isPlaying: Boolean = false,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
     val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
+    val isHighlighted = isCurrent || isParentActive
+    val parentKey = if (isParentActive) ActiveSourceKeys.forSearchItem(item) else null
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = if (isHighlighted) (horizontalPadding - 6.dp).coerceAtLeast(4.dp) else 0.dp)
+            .then(
+                if (isParentActive) {
+                    Modifier.activePlaylistHighlight(true, RoundedCornerShape(14.dp))
+                } else {
+                    Modifier.activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+            .padding(
+                horizontal = if (isHighlighted) 10.dp else horizontalPadding,
+                vertical = 8.dp
+            )
+            .then(
+                when {
+                    isCurrent && item.videoId != null -> Modifier.testTag("active_track_row_${item.videoId}")
+                    isParentActive && parentKey != null -> Modifier.testTag("active_parent_card_$parentKey")
+                    else -> Modifier
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -456,14 +491,14 @@ private fun SearchResultRow(
                 text = item.title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "${item.type.label} · ${item.subtitle}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -473,7 +508,7 @@ private fun SearchResultRow(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Track options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

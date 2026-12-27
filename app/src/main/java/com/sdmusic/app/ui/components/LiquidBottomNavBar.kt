@@ -109,7 +109,7 @@ fun LiquidBottomNavBar(
 
     BoxWithConstraints(
         modifier = modifier
-            .widthIn(max = 720.dp)
+            .widthIn(max = 640.dp)
             .fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {

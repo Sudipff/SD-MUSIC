@@ -35,6 +35,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -51,6 +52,8 @@ fun PlaylistDetailScreen(
     isPullRefreshing: Boolean,
     error: UiError?,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     excludedVideoIds: Set<String> = emptySet(),
     strictPlaylistMatch: Boolean = false,
     onBack: () -> Unit,
@@ -111,7 +114,7 @@ fun PlaylistDetailScreen(
                     hPad = hPad,
                     headerTopPad = effectiveHeaderTopPad,
                     bottomPad = bottomPad,
-                    maxContentWidth = responsive.contentMaxWidth
+                    maxContentWidth = responsive.detailMaxWidth
                 )
             }
 
@@ -155,7 +158,7 @@ fun PlaylistDetailScreen(
                             )
                         },
                         modifier = Modifier
-                            .widthIn(max = responsive.contentMaxWidth)
+                            .widthIn(max = responsive.detailMaxWidth)
                             .fillMaxSize()
                     ) {
                         val listState = rememberLazyListState()
@@ -307,6 +310,7 @@ fun PlaylistDetailScreen(
                                                 fallbackThumbnail = playlistDetails.thumbnail,
                                                 queueTracks = queueTracks,
                                                 activeVideoId = activeVideoId,
+                                                isPlaying = isPlaying,
                                                 onPlayTracks = onPlayTracks,
                                                 onPlayNext = onPlayNext,
                                                 onAddToQueue = onAddToQueue,
@@ -331,6 +335,7 @@ fun PlaylistDetailScreen(
                                     fallbackThumbnail = playlistDetails.thumbnail,
                                     queueTracks = queueTracks,
                                     activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
                                     onPlayTracks = onPlayTracks,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
@@ -355,6 +360,8 @@ fun PlaylistDetailScreen(
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -399,6 +406,7 @@ private fun PlaylistTrackRow(
     fallbackThumbnail: String,
     queueTracks: List<QueueTrack>,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
@@ -420,7 +428,7 @@ private fun PlaylistTrackRow(
     }
 
     val rowBg = if (isCurrent) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surface
     }
@@ -429,10 +437,13 @@ private fun PlaylistTrackRow(
         shape = RoundedCornerShape(16.dp),
         color = rowBg,
         border = BorderStroke(
-            1.dp,
-            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            if (isCurrent) 1.5.dp else 1.dp,
+            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
             else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-        )
+        ),
+        modifier = Modifier
+            .activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
+            .then(if (isCurrent) Modifier.testTag("active_track_row_${track.videoId}") else Modifier)
     ) {
         Row(
             modifier = Modifier

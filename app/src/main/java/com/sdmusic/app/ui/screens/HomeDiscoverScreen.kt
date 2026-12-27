@@ -62,6 +62,8 @@ import com.sdmusic.app.ui.components.ArtistMetadataCard
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
+import com.sdmusic.app.ui.components.activePlaylistHighlight
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.HomeUpdateNotificationBanner
 import com.sdmusic.app.ui.components.ShimmerArtistsRail
 import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
@@ -92,6 +94,7 @@ fun HomeDiscoverScreen(
     libraryState: UserLibraryState,
     authUser: AuthUser?,
     activeVideoId: String?,
+    activeParentId: String? = null,
     isPlaying: Boolean,
     activeTrackMetadata: MusicTrackMetadataResponse?,
     activeTrackMetadataLoading: Boolean,
@@ -351,6 +354,7 @@ fun HomeDiscoverScreen(
                                                 HomeSongMixRow(
                                                     item = item,
                                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
                                                     onClick = { onItemClick(item, filteredSongMixes) },
@@ -368,6 +372,7 @@ fun HomeDiscoverScreen(
                                     HomeSongMixRow(
                                         item = item,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
                                         onClick = { onItemClick(item, filteredSongMixes) },
@@ -398,19 +403,28 @@ fun HomeDiscoverScreen(
                                     items = uiState.featuredArtists,
                                     key = { idx, artist -> "art_${artist.browseId ?: artist.title}_$idx" }
                                 ) { _, artist ->
+                                    val artistKey = artist.browseId?.takeIf(String::isNotBlank)?.let(ActiveSourceKeys::artist)
+                                    val isArtistActive = activeParentId != null && artistKey == activeParentId
                                     Column(
                                         modifier = Modifier
                                             .width(artistColWidth)
+                                            .activePlaylistHighlight(isArtistActive, RoundedCornerShape(16.dp))
                                             .clickable {
                                                 artist.browseId?.let { onOpenArtist(it, artist.title) }
-                                            },
+                                            }
+                                            .padding(if (isArtistActive) 6.dp else 0.dp)
+                                            .then(
+                                                if (isArtistActive && artistKey != null) {
+                                                    Modifier.testTag("active_parent_card_$artistKey")
+                                                } else Modifier
+                                            ),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         ArtworkImage(
                                             url = artist.thumbnail,
                                             contentDescription = artist.title,
-                                            modifier = Modifier.size(artistCircleSize),
+                                            modifier = Modifier.size(if (isArtistActive) artistCircleSize - 12.dp else artistCircleSize),
                                             shape = ArtworkShape.CIRCLE,
                                             decodeSizePx = 240,
                                             isOffline = uiState.isOffline
@@ -419,7 +433,7 @@ fun HomeDiscoverScreen(
                                             text = artist.title,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onBackground,
+                                            color = if (isArtistActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -428,7 +442,7 @@ fun HomeDiscoverScreen(
                                         Text(
                                             text = artist.subtitle.takeIf { it.isNotBlank() } ?: "Artist",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (isArtistActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -474,10 +488,14 @@ fun HomeDiscoverScreen(
                                         "sh_${shelf.id.id}_r${rowIdx}_${item.videoId ?: item.browseId ?: item.title}_$idx"
                                     }
                                 ) { _, item ->
+                                    val isParentActive = activeParentId != null &&
+                                        ActiveSourceKeys.forSearchItem(item) == activeParentId
                                     SquareHomeCard(
                                         item = item,
                                         cardSize = shelfCardSize,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isParentActive = isParentActive,
+                                        isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         onClick = { onItemClick(item, shelf.items) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -544,10 +562,14 @@ fun HomeDiscoverScreen(
                                     items = batchItems,
                                     key = { idx, item -> "b_${batch.page}_${item.videoId ?: item.title}_$idx" }
                                 ) { _, item ->
+                                    val isParentActive = activeParentId != null &&
+                                        ActiveSourceKeys.forSearchItem(item) == activeParentId
                                     SquareHomeCard(
                                         item = item,
                                         cardSize = shelfCardSize,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isParentActive = isParentActive,
+                                        isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         onClick = { onItemClick(item, batchItems) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
@@ -629,6 +651,7 @@ fun HomeDiscoverScreen(
                                                 HomeSongMixRow(
                                                     item = item,
                                                     isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                                    isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
                                                     onClick = { onItemClick(item, spotlightTrackList) },
@@ -646,6 +669,7 @@ fun HomeDiscoverScreen(
                                     HomeSongMixRow(
                                         item = item,
                                         isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                        isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
                                         onClick = { onItemClick(item, spotlightTrackList) },
@@ -878,6 +902,7 @@ fun HomeDiscoverScreen(
                 authUser = authUser,
                 selectedMood = uiState.selectedMood,
                 moodRailExpanded = moodRailExpanded,
+                activeParentId = activeParentId,
                 isDark = isDark,
                 isCompactLandscape = isCompactLandscapeHeader,
                 onToggleMoodRail = {
@@ -917,6 +942,7 @@ private fun HomeFloatingLiquidHeader(
     authUser: AuthUser?,
     selectedMood: String,
     moodRailExpanded: Boolean,
+    activeParentId: String? = null,
     isDark: Boolean,
     isCompactLandscape: Boolean = false,
     onToggleMoodRail: () -> Unit,
@@ -1168,22 +1194,28 @@ private fun HomeFloatingLiquidHeader(
                         }
                         items(moodOptions, key = { it.id }) { mood ->
                             val active = selectedMood == mood.id
+                            val isPlayingMood = activeParentId == ActiveSourceKeys.mix(mood.id)
                             val chipBg by animateColorAsState(
-                                targetValue = if (active) {
-                                    HOME_SKY_PILL.copy(alpha = if (isDark) 0.28f else 0.42f)
-                                } else Color.Transparent,
+                                targetValue = when {
+                                    isPlayingMood -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.24f)
+                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.28f else 0.42f)
+                                    else -> Color.Transparent
+                                },
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                                 label = "mood_chip_bg"
                             )
                             val chipBorder by animateColorAsState(
-                                targetValue = if (active) {
-                                    HOME_SKY_PILL.copy(alpha = if (isDark) 0.65f else 0.85f)
-                                } else Color.Transparent,
+                                targetValue = when {
+                                    isPlayingMood -> MaterialTheme.colorScheme.primary
+                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.65f else 0.85f)
+                                    else -> Color.Transparent
+                                },
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                                 label = "mood_chip_border"
                             )
                             val chipText by animateColorAsState(
                                 targetValue = when {
+                                    isPlayingMood -> MaterialTheme.colorScheme.primary
                                     active && isDark -> HOME_SKY_PILL
                                     active -> HOME_SKY_TEXT
                                     isDark -> Color.White
@@ -1193,7 +1225,7 @@ private fun HomeFloatingLiquidHeader(
                                 label = "mood_chip_text"
                             )
                             val chipScale by animateFloatAsState(
-                                targetValue = if (active) 1.04f else 1.0f,
+                                targetValue = if (active || isPlayingMood) 1.04f else 1.0f,
                                 animationSpec = spring(dampingRatio = 0.74f, stiffness = 460f),
                                 label = "mood_chip_scale"
                             )
@@ -1207,16 +1239,16 @@ private fun HomeFloatingLiquidHeader(
                                     }
                                     .clip(CircleShape)
                                     .background(chipBg)
-                                    .border(0.9.dp, chipBorder, CircleShape)
+                                    .border(if (isPlayingMood) 1.6.dp else 0.9.dp, chipBorder, CircleShape)
                                     .clickable { onSelectMood(mood.id) }
                                     .padding(horizontal = 11.dp)
                                     .testTag("home_mood_chip_${mood.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = mood.label,
+                                    text = if (isPlayingMood) "● ${mood.label}" else mood.label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontWeight = if (active || isPlayingMood) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = chipText,
                                     maxLines = 1
                                 )
@@ -1233,6 +1265,7 @@ private fun HomeFloatingLiquidHeader(
 private fun HomeSongMixRow(
     item: MusicSearchItem,
     isCurrent: Boolean,
+    isPlaying: Boolean = false,
     isOffline: Boolean = false,
     hPad: Dp,
     onClick: () -> Unit,
@@ -1250,20 +1283,30 @@ private fun HomeSongMixRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = if (isCurrent) (hPad - 4.dp).coerceAtLeast(4.dp) else 0.dp)
+            .activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(start = hPad, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(
+                start = if (isCurrent) 8.dp else hPad,
+                end = 4.dp,
+                top = 6.dp,
+                bottom = 6.dp
+            )
+            .testTag(if (isCurrent) "active_track_row_${item.videoId}" else "home_track_row_${item.videoId ?: item.title}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        ArtworkImage(
-            url = item.thumbnail,
-            contentDescription = item.title,
-            modifier = Modifier.size(52.dp),
-            shape = ArtworkShape.ROUNDED,
-            decodeSizePx = 180,
-            fallbackUrl = fallbackPosterUrl,
-            isOffline = isOffline
-        )
+        Box {
+            ArtworkImage(
+                url = item.thumbnail,
+                contentDescription = item.title,
+                modifier = Modifier.size(52.dp),
+                shape = ArtworkShape.ROUNDED,
+                decodeSizePx = 180,
+                fallbackUrl = fallbackPosterUrl,
+                isOffline = isOffline
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1280,7 +1323,7 @@ private fun HomeSongMixRow(
                 Text(
                     text = artistText,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1292,7 +1335,7 @@ private fun HomeSongMixRow(
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "Track options",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1305,6 +1348,8 @@ private fun SquareHomeCard(
     item: MusicSearchItem,
     cardSize: Dp,
     isCurrent: Boolean,
+    isParentActive: Boolean = false,
+    isPlaying: Boolean = false,
     isOffline: Boolean = false,
     onClick: () -> Unit,
     onLongPress: () -> Unit
@@ -1315,19 +1360,35 @@ private fun SquareHomeCard(
     val fallbackPosterUrl = remember(item.videoId) {
         item.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     }
+    val isHighlighted = isCurrent || isParentActive
     Column(
         modifier = Modifier
             .width(cardSize)
+            .then(
+                if (isParentActive) {
+                    Modifier.activePlaylistHighlight(true, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
+                }
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongPress
+            )
+            .padding(if (isHighlighted) 6.dp else 0.dp)
+            .testTag(
+                when {
+                    isCurrent -> "active_track_card_${item.videoId ?: item.title}"
+                    isParentActive -> "active_parent_card_${item.playlistId ?: item.browseId ?: item.title}"
+                    else -> "home_card_${item.videoId ?: item.browseId ?: item.title}"
+                }
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ArtworkImage(
             url = item.thumbnail,
             contentDescription = item.title,
-            modifier = Modifier.size(cardSize),
+            modifier = Modifier.size(if (isHighlighted) cardSize - 12.dp else cardSize),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 360,
             fallbackUrl = fallbackPosterUrl,
@@ -1337,14 +1398,14 @@ private fun SquareHomeCard(
             text = item.title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+            color = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = subLabel,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (isHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

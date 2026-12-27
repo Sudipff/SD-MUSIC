@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.ActiveSourceKeys
 import com.sdmusic.app.data.model.HOME_MOOD_CHIPS
 import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.QueueTrack
@@ -37,6 +38,7 @@ import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ShimmerSquareShelf
 import com.sdmusic.app.ui.components.ShimmerTrackRow
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
@@ -52,6 +54,8 @@ fun MixScreen(
     uiState: MusicBrowserUiState,
     libraryState: UserLibraryState,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     hasActiveTrack: Boolean,
     onSelectMoodMix: (String) -> Unit,
     onPlayAllMixes: () -> Unit,
@@ -140,7 +144,11 @@ fun MixScreen(
                         .padding(horizontal = hPad)
                         .clip(RoundedCornerShape(22.dp))
                         .background(heroGradient)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(22.dp)
+                        )
                         .padding(if (responsive.isNarrow) 14.dp else 18.dp)
                 ) {
                     if (responsive.isLandscape || responsive.isMediumOrExpanded) {
@@ -251,21 +259,35 @@ fun MixScreen(
                     ) {
                         items(moodMixes, key = { it.id }) { mood ->
                             val selected = uiState.selectedMood == mood.id
+                            val isMoodActive = activeParentId == ActiveSourceKeys.mix(mood.id)
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
-                                        if (selected) Color(0xFF8FD3FE)
-                                        else MaterialTheme.colorScheme.surfaceVariant
+                                        when {
+                                            isMoodActive -> MaterialTheme.colorScheme.primary
+                                            selected -> Color(0xFF8FD3FE)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isMoodActive) 2.dp else 0.dp,
+                                        color = if (isMoodActive) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f) else Color.Transparent,
+                                        shape = RoundedCornerShape(16.dp)
                                     )
                                     .clickable { onSelectMoodMix(mood.id) }
                                     .padding(horizontal = 18.dp, vertical = 12.dp)
+                                    .testTag(if (isMoodActive) "active_mood_pill_${mood.id}" else "mood_pill_${mood.id}")
                             ) {
                                 Text(
-                                    text = mood.label,
+                                    text = if (isMoodActive) "● ${mood.label}" else mood.label,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
+                                    color = when {
+                                        isMoodActive -> MaterialTheme.colorScheme.onPrimary
+                                        selected -> Color(0xFF0A1622)
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
                             }
                         }
@@ -288,17 +310,24 @@ fun MixScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
+                                val isSeedActive = track.videoId == activeVideoId
                                 Column(
                                     modifier = Modifier
                                         .width(seedCardSize)
-                                        .clickable { onStartRadio(track) },
+                                        .activeTrackHighlight(isSeedActive, RoundedCornerShape(16.dp))
+                                        .clickable { onStartRadio(track) }
+                                        .padding(if (isSeedActive) 6.dp else 0.dp)
+                                        .then(
+                                            if (isSeedActive) Modifier.testTag("active_seed_card_${track.videoId}")
+                                            else Modifier
+                                        ),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Box {
                                         ArtworkImage(
                                             url = track.thumbnail,
                                             contentDescription = track.title,
-                                            modifier = Modifier.size(seedCardSize),
+                                            modifier = Modifier.size(if (isSeedActive) seedCardSize - 12.dp else seedCardSize),
                                             shape = ArtworkShape.ROUNDED,
                                             decodeSizePx = 360
                                         )
@@ -323,13 +352,14 @@ fun MixScreen(
                                         text = "${track.title} Radio",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = if (isSeedActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = track.artist,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (isSeedActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -379,29 +409,31 @@ fun MixScreen(
                 }
                 val mixQueueItems = visibleMixes.take(20)
                 if (responsive.trackColumns >= 2) {
-                    val pairedMixes = mixQueueItems.chunked(2)
+                    val colCount = responsive.trackColumns
+                    val gridRows = mixQueueItems.chunked(colCount)
                     itemsIndexed(
-                        items = pairedMixes,
-                        key = { idx, pair -> "mix_pair_${pair.firstOrNull()?.videoId ?: idx}_$idx" }
-                    ) { _, pair ->
+                        items = gridRows,
+                        key = { idx, rowItems -> "mix_row_grid_${rowItems.firstOrNull()?.videoId ?: idx}_$idx" }
+                    ) { _, rowItems ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = hPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            pair.forEach { item ->
+                            rowItems.forEach { item ->
                                 val isCurrent = item.videoId != null && item.videoId == activeVideoId
                                 MixQueueTrackRow(
                                     item = item,
                                     isCurrent = isCurrent,
+                                    isPlaying = isPlaying,
                                     hPad = 4.dp,
                                     onClick = { onItemClick(item, visibleMixes) },
                                     onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            if (pair.size == 1) {
+                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
@@ -415,6 +447,7 @@ fun MixScreen(
                         MixQueueTrackRow(
                             item = item,
                             isCurrent = isCurrent,
+                            isPlaying = isPlaying,
                             hPad = hPad,
                             onClick = { onItemClick(item, visibleMixes) },
                             onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
@@ -477,6 +510,7 @@ fun MixScreen(
 private fun MixQueueTrackRow(
     item: MusicSearchItem,
     isCurrent: Boolean,
+    isPlaying: Boolean = false,
     hPad: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     onMenu: () -> Unit,
@@ -484,8 +518,15 @@ private fun MixQueueTrackRow(
 ) {
     Row(
         modifier = modifier
+            .padding(horizontal = if (isCurrent) (hPad - 4.dp).coerceAtLeast(4.dp) else 0.dp)
+            .activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = hPad, vertical = 6.dp),
+            .padding(
+                start = if (isCurrent) 8.dp else hPad,
+                end = if (isCurrent) 4.dp else hPad,
+                top = 6.dp,
+                bottom = 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -508,7 +549,7 @@ private fun MixQueueTrackRow(
             Text(
                 text = item.subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -517,7 +558,7 @@ private fun MixQueueTrackRow(
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "More options",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

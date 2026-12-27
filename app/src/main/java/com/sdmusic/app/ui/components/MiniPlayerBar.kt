@@ -80,7 +80,7 @@ fun MiniPlayerBar(
 
     BoxWithConstraints(
         modifier = modifier
-            .widthIn(max = 720.dp)
+            .widthIn(max = 640.dp)
             .fillMaxWidth()
     ) {
         val isNarrow = maxWidth < 360.dp

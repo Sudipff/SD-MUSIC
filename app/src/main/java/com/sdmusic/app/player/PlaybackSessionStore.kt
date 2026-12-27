@@ -18,7 +18,9 @@ data class PersistedPlaybackSession(
     val durationMs: Long,
     val shuffleEnabled: Boolean,
     val repeatMode: RepeatMode,
-    val savedAtMs: Long = System.currentTimeMillis()
+    val savedAtMs: Long = System.currentTimeMillis(),
+    val activeParentId: String? = null,
+    val activeParentTitle: String? = null
 )
 
 /**
@@ -75,6 +77,8 @@ class PlaybackSessionStore(private val context: Context) {
                     put("durationMs", session.durationMs)
                     put("shuffleEnabled", session.shuffleEnabled)
                     put("repeatMode", session.repeatMode.name)
+                    session.activeParentId?.takeIf(String::isNotBlank)?.let { put("activeParentId", it) }
+                    session.activeParentTitle?.takeIf(String::isNotBlank)?.let { put("activeParentTitle", it) }
                     put("activeTrack", encodeTrack(session.activeTrack))
                     put("queue", JSONArray().apply {
                         session.queue.forEach { put(encodeTrack(it)) }
@@ -125,7 +129,9 @@ class PlaybackSessionStore(private val context: Context) {
                 durationMs = root.optLong("durationMs", 0L).coerceAtLeast(0L),
                 shuffleEnabled = root.optBoolean("shuffleEnabled", false),
                 repeatMode = repeatMode,
-                savedAtMs = root.optLong("savedAtMs", System.currentTimeMillis())
+                savedAtMs = root.optLong("savedAtMs", System.currentTimeMillis()),
+                activeParentId = root.optString("activeParentId", "").takeIf(String::isNotBlank),
+                activeParentTitle = root.optString("activeParentTitle", "").takeIf(String::isNotBlank)
             )
         }.onFailure { err ->
             Log.w(TAG, "Failed to restore playback session", err)

@@ -30,6 +30,7 @@ import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.cache.StorageCacheManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.model.ActiveSourceKeys
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
@@ -37,6 +38,8 @@ import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
+import com.sdmusic.app.ui.components.activePlaylistHighlight
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -63,6 +66,8 @@ fun LibraryScreen(
     authState: AuthUiState,
     activeVideoId: String?,
     hasActiveTrack: Boolean,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     failedVideoIds: Set<String> = emptySet(),
     youTubeState: YouTubeLibraryUiState = YouTubeLibraryUiState(),
     onConnectYouTube: () -> Unit = {},
@@ -71,6 +76,9 @@ fun LibraryScreen(
     onOpenYouTubePlaylist: (YouTubePlaylistSummary) -> Unit = {},
     onCloseYouTubePlaylist: () -> Unit = {},
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onPlayCollectionTracks: (List<QueueTrack>, Int, String?, String?) -> Unit = { tracks, idx, _, _ ->
+        onPlayTracks(tracks, idx)
+    },
     onOpenTrackMenu: (QueueTrack) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
@@ -164,18 +172,36 @@ fun LibraryScreen(
                 isLoading = youTubeState.isLoadingTracks,
                 errorMessage = youTubeState.errorMessage,
                 activeVideoId = activeVideoId,
+                activeParentId = activeParentId,
+                isPlaying = isPlaying,
                 bottomClearance = bottomClearance,
                 onBack = onCloseYouTubePlaylist,
-                onPlayTracks = onPlayTracks,
+                onPlayTracks = { tr, idx ->
+                    onPlayCollectionTracks(
+                        tr,
+                        idx,
+                        ActiveSourceKeys.youtubePlaylist(youTubeState.selectedPlaylist.id),
+                        youTubeState.selectedPlaylist.title
+                    )
+                },
                 onOpenTrackMenu = onOpenTrackMenu
             )
         } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
                 playlist = openedPlaylist,
                 activeVideoId = activeVideoId,
+                activeParentId = activeParentId,
+                isPlaying = isPlaying,
                 bottomClearance = bottomClearance,
                 onBack = { openPlaylistId = null },
-                onPlayTracks = onPlayTracks,
+                onPlayTracks = { tr, idx ->
+                    onPlayCollectionTracks(
+                        tr,
+                        idx,
+                        ActiveSourceKeys.userPlaylist(openedPlaylist.id),
+                        openedPlaylist.name
+                    )
+                },
                 onRename = { renamingPlaylist = openedPlaylist },
                 onDelete = {
                     openPlaylistId = null
@@ -346,6 +372,8 @@ fun LibraryScreen(
                                 pair.forEach { pl ->
                                     LibraryPlaylistRow(
                                         playlist = pl,
+                                        isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
+                                        isPlaying = isPlaying,
                                         hPad = 4.dp,
                                         onOpen = { openPlaylistId = pl.id },
                                         onRename = { renamingPlaylist = pl },
@@ -360,6 +388,8 @@ fun LibraryScreen(
                         items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
                             LibraryPlaylistRow(
                                 playlist = pl,
+                                isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
+                                isPlaying = isPlaying,
                                 hPad = hPad,
                                 onOpen = { openPlaylistId = pl.id },
                                 onRename = { renamingPlaylist = pl },
@@ -386,7 +416,7 @@ fun LibraryScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             if (visibleLikedTracks.isNotEmpty()) {
-                                TextButton(onClick = { onPlayTracks(visibleLikedTracks, 0) }) {
+                                TextButton(onClick = { onPlayCollectionTracks(visibleLikedTracks, 0, ActiveSourceKeys.LIKED, "Liked Songs") }) {
                                     Text("Play all")
                                 }
                             }
@@ -418,9 +448,10 @@ fun LibraryScreen(
                                             LibraryTrackRow(
                                                 track = track,
                                                 isActive = track.videoId == activeVideoId,
+                                                isPlaying = isPlaying,
                                                 badge = null,
                                                 hPad = 4.dp,
-                                                onClick = { onPlayTracks(visibleLikedTracks, idx) },
+                                                onClick = { onPlayCollectionTracks(visibleLikedTracks, idx, ActiveSourceKeys.LIKED, "Liked Songs") },
                                                 onMenu = { onOpenTrackMenu(track) }
                                             )
                                         }
@@ -434,9 +465,10 @@ fun LibraryScreen(
                                 LibraryTrackRow(
                                     track = track,
                                     isActive = track.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     badge = null,
                                     hPad = hPad,
-                                    onClick = { onPlayTracks(visibleLikedTracks, idx) },
+                                    onClick = { onPlayCollectionTracks(visibleLikedTracks, idx, ActiveSourceKeys.LIKED, "Liked Songs") },
                                     onMenu = { onOpenTrackMenu(track) }
                                 )
                             }
@@ -462,7 +494,12 @@ fun LibraryScreen(
                             if (libraryState.offlineTracks.isNotEmpty()) {
                                 TextButton(
                                     onClick = {
-                                        onPlayTracks(libraryState.offlineTracks.map { it.track }, 0)
+                                        onPlayCollectionTracks(
+                                            libraryState.offlineTracks.map { it.track },
+                                            0,
+                                            ActiveSourceKeys.DOWNLOADS,
+                                            "Offline Downloads"
+                                        )
                                     }
                                 ) {
                                     Text("Play offline")
@@ -523,9 +560,10 @@ fun LibraryScreen(
                                             LibraryTrackRow(
                                                 track = item.track,
                                                 isActive = item.track.videoId == activeVideoId,
+                                                isPlaying = isPlaying,
                                                 badge = "Offline · $mb",
                                                 hPad = 4.dp,
-                                                onClick = { onPlayTracks(offlineQueue, idx) },
+                                                onClick = { onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads") },
                                                 onMenu = { onOpenTrackMenu(item.track) },
                                                 trailingAction = {
                                                     IconButton(onClick = { onDeleteDownload(item.track) }) {
@@ -549,9 +587,10 @@ fun LibraryScreen(
                                 LibraryTrackRow(
                                     track = item.track,
                                     isActive = item.track.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     badge = "Offline · $mb",
                                     hPad = hPad,
-                                    onClick = { onPlayTracks(offlineQueue, idx) },
+                                    onClick = { onPlayCollectionTracks(offlineQueue, idx, ActiveSourceKeys.DOWNLOADS, "Offline Downloads") },
                                     onMenu = { onOpenTrackMenu(item.track) },
                                     trailingAction = {
                                         IconButton(onClick = { onDeleteDownload(item.track) }) {
@@ -613,9 +652,10 @@ fun LibraryScreen(
                                             LibraryTrackRow(
                                                 track = entry.track,
                                                 isActive = entry.track.videoId == activeVideoId,
+                                                isPlaying = isPlaying,
                                                 badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
                                                 hPad = 4.dp,
-                                                onClick = { onPlayTracks(historyQueue, idx) },
+                                                onClick = { onPlayCollectionTracks(historyQueue, idx, ActiveSourceKeys.HISTORY, "Listening History") },
                                                 onMenu = { onOpenTrackMenu(entry.track) }
                                             )
                                         }
@@ -629,9 +669,10 @@ fun LibraryScreen(
                                 LibraryTrackRow(
                                     track = entry.track,
                                     isActive = entry.track.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
                                     hPad = hPad,
-                                    onClick = { onPlayTracks(historyQueue, idx) },
+                                    onClick = { onPlayCollectionTracks(historyQueue, idx, ActiveSourceKeys.HISTORY, "Listening History") },
                                     onMenu = { onOpenTrackMenu(entry.track) }
                                 )
                             }
@@ -814,15 +855,21 @@ fun LibraryScreen(
                             }
                         } else {
                             items(youTubeState.playlists, key = { "yt_pl_${it.id}" }) { pl ->
+                                val ytKey = ActiveSourceKeys.youtubePlaylist(pl.id)
+                                val isYtActive = activeParentId == ytKey
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = hPad)
+                                        .activePlaylistHighlight(isYtActive, RoundedCornerShape(14.dp))
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surface)
+                                        .background(
+                                            if (isYtActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                            else MaterialTheme.colorScheme.surface
+                                        )
                                         .clickable { onOpenYouTubePlaylist(pl) }
                                         .padding(10.dp)
-                                        .testTag("youtube_playlist_${pl.id}"),
+                                        .testTag(if (isYtActive) "active_parent_card_$ytKey" else "youtube_playlist_${pl.id}"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
@@ -838,19 +885,20 @@ fun LibraryScreen(
                                             text = pl.title,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
+                                            color = if (isYtActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${pl.itemCount} songs",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (isYtActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = "Open playlist",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = if (isYtActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -870,7 +918,7 @@ fun LibraryScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (visibleYtLiked.isNotEmpty()) {
-                                    TextButton(onClick = { onPlayTracks(visibleYtLiked, 0) }) {
+                                    TextButton(onClick = { onPlayCollectionTracks(visibleYtLiked, 0, ActiveSourceKeys.YOUTUBE_LIKED, "YouTube Liked Songs") }) {
                                         Text("Play all")
                                     }
                                 }
@@ -888,9 +936,10 @@ fun LibraryScreen(
                                 LibraryTrackRow(
                                     track = track,
                                     isActive = track.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     badge = track.duration,
                                     hPad = hPad,
-                                    onClick = { onPlayTracks(visibleYtLiked, idx) },
+                                    onClick = { onPlayCollectionTracks(visibleYtLiked, idx, ActiveSourceKeys.YOUTUBE_LIKED, "YouTube Liked Songs") },
                                     onMenu = { onOpenTrackMenu(track) }
                                 )
                             }
@@ -975,6 +1024,8 @@ fun LibraryScreen(
 private fun UserPlaylistDetailView(
     playlist: UserPlaylist,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     bottomClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
@@ -1004,7 +1055,7 @@ private fun UserPlaylistDetailView(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .widthIn(max = responsive.contentMaxWidth)
+                .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(detailBlurState, detailBg),
             contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
@@ -1028,7 +1079,8 @@ private fun UserPlaylistDetailView(
                 Text(
                     text = playlist.name,
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "${playlist.tracks.size} songs",
@@ -1069,6 +1121,7 @@ private fun UserPlaylistDetailView(
                 LibraryTrackRow(
                     track = track,
                     isActive = track.videoId == activeVideoId,
+                    isPlaying = isPlaying,
                     badge = null,
                     onClick = { onPlayTracks(playlist.tracks, idx) },
                     onMenu = { onOpenTrackMenu(track) },
@@ -1097,7 +1150,7 @@ private fun UserPlaylistDetailView(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .widthIn(max = responsive.contentMaxWidth)
+                    .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = responsive.screenPadding, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1135,16 +1188,25 @@ private fun UserPlaylistDetailView(
 @Composable
 private fun LibraryPlaylistRow(
     playlist: UserPlaylist,
+    isActiveParent: Boolean = false,
+    isPlaying: Boolean = false,
     hPad: androidx.compose.ui.unit.Dp,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val plKey = ActiveSourceKeys.userPlaylist(playlist.id)
     Row(
         modifier = modifier
+            .padding(horizontal = if (isActiveParent) (hPad - 4.dp).coerceAtLeast(0.dp) else 0.dp)
+            .activePlaylistHighlight(isActiveParent, RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
-            .padding(horizontal = hPad, vertical = 6.dp),
+            .padding(
+                horizontal = if (isActiveParent) 8.dp else hPad,
+                vertical = if (isActiveParent) 8.dp else 6.dp
+            )
+            .then(if (isActiveParent) Modifier.testTag("active_parent_card_$plKey") else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1160,13 +1222,14 @@ private fun LibraryPlaylistRow(
                 text = playlist.name,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
+                color = if (isActiveParent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "${playlist.tracks.size} songs",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (isActiveParent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         IconButton(onClick = onRename) {
@@ -1182,6 +1245,7 @@ private fun LibraryPlaylistRow(
 private fun LibraryTrackRow(
     track: QueueTrack,
     isActive: Boolean,
+    isPlaying: Boolean = false,
     badge: String?,
     hPad: androidx.compose.ui.unit.Dp = 16.dp,
     onClick: () -> Unit,
@@ -1191,8 +1255,14 @@ private fun LibraryTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = if (isActive) (hPad - 6.dp).coerceAtLeast(0.dp) else 0.dp)
+            .activeTrackHighlight(isActive, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = hPad, vertical = 6.dp),
+            .padding(
+                horizontal = if (isActive) 8.dp else hPad,
+                vertical = if (isActive) 8.dp else 6.dp
+            )
+            .then(if (isActive) Modifier.testTag("active_track_row_${track.videoId}") else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1255,6 +1325,8 @@ private fun YouTubePlaylistDetailView(
     isLoading: Boolean,
     errorMessage: String?,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     bottomClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
@@ -1267,9 +1339,15 @@ private fun YouTubePlaylistDetailView(
     val bgColor = MaterialTheme.colorScheme.background
     val blurState = rememberBackdropBlurState()
 
-    Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(bgColor)) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
         LazyColumn(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(blurState, bgColor),
             contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
@@ -1295,14 +1373,17 @@ private fun YouTubePlaylistDetailView(
             } else {
                 item(key = "yt_pl_play_all") {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = "${tracks.size} songs",
                             style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Normal
                         )
                         Button(onClick = { onPlayTracks(tracks, 0) }) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
@@ -1315,6 +1396,7 @@ private fun YouTubePlaylistDetailView(
                     LibraryTrackRow(
                         track = track,
                         isActive = track.videoId == activeVideoId,
+                        isPlaying = isPlaying,
                         badge = track.duration,
                         hPad = 16.dp,
                         onClick = { onPlayTracks(tracks, idx) },
@@ -1333,6 +1415,9 @@ private fun YouTubePlaylistDetailView(
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically

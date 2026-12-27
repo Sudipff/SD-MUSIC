@@ -183,7 +183,7 @@ fun ListenTogetherScreen(
             val maxContentW = if (useTwoColumn) {
                 responsive.contentMaxWidth.coerceAtMost(980.dp)
             } else {
-                responsive.contentMaxWidth.coerceAtMost(780.dp)
+                responsive.detailMaxWidth
             }
             Column(
                 modifier = Modifier

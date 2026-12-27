@@ -36,6 +36,8 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
+import com.sdmusic.app.ui.components.activePlaylistHighlight
+import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -51,6 +53,8 @@ fun ArtistDetailScreen(
     isLoading: Boolean,
     error: UiError?,
     activeVideoId: String?,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     excludedVideoIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -112,7 +116,7 @@ fun ArtistDetailScreen(
                     hPad = hPad,
                     headerTopPad = effectiveHeaderTopPad,
                     bottomPad = bottomPad,
-                    maxContentWidth = responsive.contentMaxWidth
+                    maxContentWidth = responsive.detailMaxWidth
                 )
             }
 
@@ -141,7 +145,7 @@ fun ArtistDetailScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
-                            .widthIn(max = responsive.contentMaxWidth)
+                            .widthIn(max = responsive.detailMaxWidth)
                             .fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = hPad,
@@ -156,7 +160,10 @@ fun ArtistDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            ),
                             tonalElevation = 2.dp
                         ) {
                             Column(
@@ -261,6 +268,7 @@ fun ArtistDetailScreen(
                                                 visibleTopSongs = visibleTopSongs,
                                                 artistName = artistDetails.name,
                                                 activeVideoId = activeVideoId,
+                                                isPlaying = isPlaying,
                                                 onItemClick = onItemClick,
                                                 onPlayNext = onPlayNext,
                                                 onAddToQueue = onAddToQueue,
@@ -284,6 +292,7 @@ fun ArtistDetailScreen(
                                     visibleTopSongs = visibleTopSongs,
                                     artistName = artistDetails.name,
                                     activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
                                     onItemClick = onItemClick,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
@@ -300,6 +309,8 @@ fun ArtistDetailScreen(
                                 title = "Albums",
                                 items = artistDetails.albums,
                                 cardWidth = releaseCardWidth,
+                                activeParentId = activeParentId,
+                                isPlaying = isPlaying,
                                 onOpenAlbum = onOpenAlbum
                             )
                         }
@@ -312,6 +323,8 @@ fun ArtistDetailScreen(
                                 title = "Singles & EPs",
                                 items = artistDetails.singles,
                                 cardWidth = releaseCardWidth,
+                                activeParentId = activeParentId,
+                                isPlaying = isPlaying,
                                 onOpenAlbum = onOpenAlbum
                             )
                         }
@@ -381,6 +394,8 @@ fun ArtistDetailScreen(
         ) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -412,6 +427,8 @@ private fun ArtistReleaseStrip(
     title: String,
     items: List<MusicSearchItem>,
     cardWidth: androidx.compose.ui.unit.Dp,
+    activeParentId: String? = null,
+    isPlaying: Boolean = false,
     onOpenAlbum: (String, String?) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -426,12 +443,29 @@ private fun ArtistReleaseStrip(
                 key = { idx, it -> "relcard_${it.browseId ?: it.title}_$idx" },
                 contentType = { _, _ -> "release_card" }
             ) { _, release ->
+                val releaseKey = release.browseId?.takeIf(String::isNotBlank)?.let(ActiveSourceKeys::album)
+                val isReleaseActive = activeParentId != null && releaseKey == activeParentId
                 Surface(
                     onClick = { release.browseId?.let { onOpenAlbum(it, release.title) } },
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-                    modifier = Modifier.width(cardWidth)
+                    color = if (isReleaseActive) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        if (isReleaseActive) 2.dp else 1.dp,
+                        if (isReleaseActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                    ),
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .activePlaylistHighlight(isReleaseActive, RoundedCornerShape(16.dp))
+                        .then(
+                            if (isReleaseActive && releaseKey != null) {
+                                Modifier.testTag("active_parent_card_$releaseKey")
+                            } else Modifier
+                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -450,13 +484,14 @@ private fun ArtistReleaseStrip(
                             text = release.title,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
+                            color = if (isReleaseActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = release.year?.takeIf(String::isNotBlank) ?: release.subtitle.ifBlank { "Release" },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isReleaseActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -473,6 +508,7 @@ private fun ArtistTopSongRow(
     visibleTopSongs: List<MusicSearchItem>,
     artistName: String,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
@@ -480,7 +516,7 @@ private fun ArtistTopSongRow(
 ) {
     val isCurrent = song.videoId != null && song.videoId == activeVideoId
     val rowBg = if (isCurrent) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surface
     }
@@ -489,10 +525,17 @@ private fun ArtistTopSongRow(
         shape = RoundedCornerShape(16.dp),
         color = rowBg,
         border = BorderStroke(
-            1.dp,
-            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            if (isCurrent) 1.5.dp else 1.dp,
+            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
             else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-        )
+        ),
+        modifier = Modifier
+            .activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
+            .then(
+                if (isCurrent && song.videoId != null) {
+                    Modifier.testTag("active_track_row_${song.videoId}")
+                } else Modifier
+            )
     ) {
         Row(
             modifier = Modifier

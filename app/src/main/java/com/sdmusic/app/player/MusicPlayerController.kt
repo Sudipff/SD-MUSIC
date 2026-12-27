@@ -114,7 +114,9 @@ data class MusicPlayerUiState(
     val isActiveTrackCached: Boolean = false,
     val videoPlaybackError: Boolean = false,
     val trackTransitionDirection: Int = 0,
-    val trackChangeSequence: Long = 0L
+    val trackChangeSequence: Long = 0L,
+    val activeParentId: String? = null,
+    val activeParentTitle: String? = null
 ) {
     val isMediaTypeVideo: Boolean
         get() {
@@ -1142,7 +1144,9 @@ class MusicPlayerController(
                 lyricsLoading = false,
                 playbackError = null,
                 trackTransitionDirection = 0,
-                trackChangeSequence = ++trackChangeSequenceCounter
+                trackChangeSequence = ++trackChangeSequenceCounter,
+                activeParentId = saved.activeParentId,
+                activeParentTitle = saved.activeParentTitle
             )
         }
     }
@@ -1180,7 +1184,9 @@ class MusicPlayerController(
                 durationMs = durMs,
                 shuffleEnabled = st.shuffleEnabled,
                 repeatMode = st.repeatMode,
-                savedAtMs = System.currentTimeMillis()
+                savedAtMs = System.currentTimeMillis(),
+                activeParentId = st.activeParentId,
+                activeParentTitle = st.activeParentTitle
             ),
             commitImmediately = commitImmediately
         )
@@ -1983,7 +1989,10 @@ class MusicPlayerController(
         transitionDirection: Int = 0,
         autoPlay: Boolean = true,
         suppressHostSync: Boolean = false,
-        isAutoSkip: Boolean = false
+        isAutoSkip: Boolean = false,
+        parentId: String? = null,
+        parentTitle: String? = null,
+        preserveParentSource: Boolean = false
     ) {
         if (!suppressHostSync && isListenTogetherGuestLocked()) {
             onGuestBlockedAction?.invoke("play a different song") {
@@ -1996,7 +2005,10 @@ class MusicPlayerController(
                     transitionDirection = transitionDirection,
                     autoPlay = autoPlay,
                     suppressHostSync = false,
-                    isAutoSkip = isAutoSkip
+                    isAutoSkip = isAutoSkip,
+                    parentId = parentId,
+                    parentTitle = parentTitle,
+                    preserveParentSource = preserveParentSource
                 )
             }
             return
@@ -2113,7 +2125,9 @@ class MusicPlayerController(
                 videoPlaybackError = false,
                 playbackError = null,
                 streamData = null,
-                lyricsData = null
+                lyricsData = null,
+                activeParentId = if (preserveParentSource) it.activeParentId else parentId,
+                activeParentTitle = if (preserveParentSource) it.activeParentTitle else parentTitle
             )
         }
         persistPlaybackSession(commitImmediately = false)
@@ -4625,6 +4639,20 @@ class MusicPlayerController(
         persistPlaybackSession(commitImmediately = false)
     }
 
+    fun cyclePlaybackOrderMode(): PlaybackOrderMode {
+        val current = PlaybackOrderMode.resolve(_state.value.repeatMode, _state.value.shuffleEnabled)
+        val next = current.next()
+        val (nextRepeat, nextShuffle) = next.toRepeatAndShuffle()
+        _state.update { it.copy(repeatMode = nextRepeat, shuffleEnabled = nextShuffle) }
+        clearPrequeuedNextTrack()
+        val st = _state.value
+        if (st.activeTrack != null && !st.streamLoading && !userPausedPlayback && !isListenTogetherGuest && next != PlaybackOrderMode.REPEAT_ONE) {
+            preResolveQueueNeighbors(st.queue, st.currentTrackIndex)
+        }
+        persistPlaybackSession(commitImmediately = false)
+        return next
+    }
+
     fun setEndlessQueue(enabled: Boolean) {
         _state.update { it.copy(endlessQueue = enabled) }
         if (enabled) {
@@ -4741,7 +4769,7 @@ class MusicPlayerController(
             )
             return
         }
-        if (st.repeatMode == RepeatMode.ONE) {
+        if (st.repeatMode == RepeatMode.ONE || (st.repeatMode == RepeatMode.ALL && st.queue.size == 1)) {
             expectingAutoPlay = true
             userPausedPlayback = false
             seekTo(0.0)
@@ -4769,14 +4797,16 @@ class MusicPlayerController(
         val q = st.queue
         if (q.isEmpty()) return
 
+        val computedNextIdx = resolveNextTrackIndex(
+            queueSize = q.size,
+            currentTrackIndex = st.currentTrackIndex,
+            repeatMode = st.repeatMode,
+            shuffleEnabled = st.shuffleEnabled,
+            fromAutoEnd = fromAutoEnd,
+            preferredShuffleNextIndex = prequeuedNextShuffleIdx
+        )
         val nextIdx = when {
-            st.shuffleEnabled && q.size > 1 -> {
-                var candidate = Random.nextInt(q.size)
-                if (candidate == st.currentTrackIndex) candidate = (candidate + 1) % q.size
-                candidate
-            }
-            st.currentTrackIndex + 1 < q.size -> st.currentTrackIndex + 1
-            st.repeatMode == RepeatMode.ALL -> 0
+            computedNextIdx != null -> computedNextIdx
             st.endlessQueue -> {
                 val active = st.activeTrack ?: q.last()
                 endlessQueueJob?.cancel()
@@ -4878,7 +4908,7 @@ class MusicPlayerController(
                             }
                             if (playIdx in updatedQueue.indices && updatedQueue.size > previousSize) {
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
+                                loadAndPlayTrack(updatedQueue[playIdx], updatedQueue, playIdx, transitionDirection = 1, isAutoSkip = isAutoSkip, preserveParentSource = true)
                             } else {
                                 val fallbackQueue = _state.value.queue.ifEmpty { updatedQueue }
                                 val fallbackIdx = resolveEndlessQueueFallbackIndex(
@@ -4888,7 +4918,7 @@ class MusicPlayerController(
                                 )
                                 if (fallbackIdx != null) {
                                     pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                    loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
+                                    loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip, preserveParentSource = true)
                                 }
                             }
                         } else {
@@ -4900,7 +4930,7 @@ class MusicPlayerController(
                             )
                             if (fallbackIdx != null) {
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-                                loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
+                                loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip, preserveParentSource = true)
                             }
                         }
                     } finally {
@@ -4913,11 +4943,17 @@ class MusicPlayerController(
                 }
                 return
             }
-            !fromAutoEnd -> 0
             else -> return
         }
         pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
-        loadAndPlayTrack(q[nextIdx], q, nextIdx, transitionDirection = 1, isAutoSkip = isAutoSkip)
+        loadAndPlayTrack(
+            q[nextIdx],
+            q,
+            nextIdx,
+            transitionDirection = 1,
+            isAutoSkip = isAutoSkip,
+            preserveParentSource = true
+        )
     }
 
     fun playPreviousTrack() {
@@ -4941,7 +4977,13 @@ class MusicPlayerController(
             else -> 0
         }
         pendingTrackSyncAction = ListenTogetherSyncAction.PREVIOUS
-        loadAndPlayTrack(q[prevIdx], q, prevIdx, transitionDirection = -1)
+        loadAndPlayTrack(
+            q[prevIdx],
+            q,
+            prevIdx,
+            transitionDirection = -1,
+            preserveParentSource = true
+        )
     }
 
     fun playTrackNext(track: QueueTrack) {
@@ -4993,7 +5035,7 @@ class MusicPlayerController(
         val q = st.queue
         if (idx !in q.indices) return
         val dir = if (idx < st.currentTrackIndex) -1 else 1
-        loadAndPlayTrack(q[idx], q, idx, transitionDirection = dir)
+        loadAndPlayTrack(q[idx], q, idx, transitionDirection = dir, preserveParentSource = true)
     }
 
     fun retryCurrentTrack() {
@@ -5019,7 +5061,8 @@ class MusicPlayerController(
             indexInQueue = st.currentTrackIndex,
             forceBypassCache = st.playbackError != null,
             initialPositionMs = resumePositionMs,
-            transitionDirection = 0
+            transitionDirection = 0,
+            preserveParentSource = true
         )
     }
 
@@ -5046,7 +5089,8 @@ class MusicPlayerController(
                         filteredQueue,
                         nextIdx,
                         transitionDirection = 1,
-                        isAutoSkip = true
+                        isAutoSkip = true,
+                        preserveParentSource = true
                     )
                 } else {
                     trackLoadJob?.cancel()
@@ -5358,6 +5402,53 @@ class MusicPlayerController(
                 candidate
             } else {
                 (safeIdx + 1) % queueSize
+            }
+        }
+
+        internal fun resolveNextTrackIndex(
+            queueSize: Int,
+            currentTrackIndex: Int,
+            repeatMode: RepeatMode,
+            shuffleEnabled: Boolean,
+            fromAutoEnd: Boolean,
+            preferredShuffleNextIndex: Int? = null,
+            randomInt: (Int) -> Int = { bound -> Random.nextInt(bound) }
+        ): Int? {
+            if (queueSize <= 0) return null
+            val safeIdx = currentTrackIndex.coerceIn(0, queueSize - 1)
+            val mode = PlaybackOrderMode.resolve(repeatMode, shuffleEnabled)
+            return when (mode) {
+                PlaybackOrderMode.REPEAT_ONE -> {
+                    if (fromAutoEnd) safeIdx
+                    else if (safeIdx + 1 < queueSize) safeIdx + 1
+                    else 0
+                }
+                PlaybackOrderMode.REPEAT_ALL -> {
+                    if (safeIdx + 1 < queueSize) safeIdx + 1 else 0
+                }
+                PlaybackOrderMode.SHUFFLE -> {
+                    if (queueSize > 1) {
+                        if (preferredShuffleNextIndex != null &&
+                            preferredShuffleNextIndex in 0 until queueSize &&
+                            preferredShuffleNextIndex != safeIdx
+                        ) {
+                            preferredShuffleNextIndex
+                        } else {
+                            var candidate = randomInt(queueSize).coerceIn(0, queueSize - 1)
+                            if (candidate == safeIdx) candidate = (candidate + 1) % queueSize
+                            candidate
+                        }
+                    } else if (!fromAutoEnd) {
+                        0
+                    } else {
+                        null
+                    }
+                }
+                PlaybackOrderMode.NONE -> {
+                    if (safeIdx + 1 < queueSize) safeIdx + 1
+                    else if (!fromAutoEnd) 0
+                    else null
+                }
             }
         }
 

@@ -304,7 +304,7 @@ fun SettingsScreen(
         val navPad = if (useNavRail) navBottom else navBottom + 74.dp
         val bottomClearance = navPad + if (hasMiniPlayer) 92.dp else 20.dp
         val outerHPad = responsive.horizontalMargin
-        val maxContentW = responsive.contentMaxWidth.coerceAtMost(880.dp)
+        val maxContentW = responsive.detailMaxWidth
         val sectionGap = if (responsive.isNarrow) 10.dp else 12.dp
         val rowHPad = if (responsive.isNarrow) 10.dp else 12.dp
 

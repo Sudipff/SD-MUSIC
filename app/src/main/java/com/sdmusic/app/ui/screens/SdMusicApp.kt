@@ -75,6 +75,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
+import com.sdmusic.app.data.model.ActiveSourceKeys
+import com.sdmusic.app.data.model.MusicItemType
 import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.PlaylistRelevanceFilter
 import com.sdmusic.app.data.model.QueueTrack
@@ -122,6 +124,7 @@ private data class NavRouterSlice(
 @Immutable
 private data class DetailPlayerSlice(
     val activeVideoId: String?,
+    val activeParentId: String?,
     val isPlaying: Boolean
 )
 
@@ -480,6 +483,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
 @Immutable
 private data class HomePlayerSlice(
     val activeVideoId: String?,
+    val activeParentId: String?,
     val isPlaying: Boolean,
     val trackMetadata: com.sdmusic.app.data.model.MusicTrackMetadataResponse?,
     val metadataLoading: Boolean
@@ -494,6 +498,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
     val homePlayer by viewModel.playerState.collectSliceWithLifecycle {
         HomePlayerSlice(
             activeVideoId = it.activeTrack?.videoId,
+            activeParentId = it.activeParentId,
             isPlaying = it.isPlaying,
             trackMetadata = it.trackMetadata,
             metadataLoading = it.metadataLoading
@@ -507,9 +512,24 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
     }
 
     val onRetryDiscovery = remember(viewModel) { { viewModel.loadInitialDiscovery(bypassCache = true) } }
-    val onItemClick = remember(viewModel) {
+    val onItemClick = remember(viewModel, uiState.selectedMood) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
-            viewModel.handleItemClick(item, queue)
+            val parentId = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                ActiveSourceKeys.mix(uiState.selectedMood)
+            } else {
+                ActiveSourceKeys.forSearchItem(item)
+            }
+            val parentTitle = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                uiState.selectedMood
+            } else {
+                item.title
+            }
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = parentId,
+                parentTitle = parentTitle
+            )
         }
     }
     HomeDiscoverScreen(
@@ -517,6 +537,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         libraryState = libraryState,
         authUser = authState.user,
         activeVideoId = homePlayer.activeVideoId,
+        activeParentId = homePlayer.activeParentId,
         isPlaying = homePlayer.isPlaying,
         activeTrackMetadata = homePlayer.trackMetadata,
         activeTrackMetadataLoading = homePlayer.metadataLoading,
@@ -548,10 +569,17 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
 private fun MixScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
-    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
-    val onItemClick = remember(viewModel) {
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
+    val onItemClick = remember(viewModel, uiState.selectedMood) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
-            viewModel.handleItemClick(item, queue)
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = ActiveSourceKeys.mix(uiState.selectedMood),
+                parentTitle = uiState.selectedMood
+            )
         }
     }
     val onCreatePlaylist = remember(viewModel) { { viewModel.setCreatePlaylistDialogOpen(true) } }
@@ -559,8 +587,10 @@ private fun MixScreenRoute(viewModel: MusicViewModel) {
     MixScreen(
         uiState = uiState,
         libraryState = libraryState,
-        activeVideoId = activeVideoId,
-        hasActiveTrack = activeVideoId != null,
+        activeVideoId = playerSlice.activeVideoId,
+        hasActiveTrack = playerSlice.activeVideoId != null,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
         onSelectMoodMix = { moodId ->
             viewModel.selectMood(moodId)
             viewModel.openHomeTab()
@@ -582,9 +612,16 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val youTubeState by viewModel.youTubeLibraryState.collectAsStateWithLifecycle()
     val failedVideoIds by viewModel.uiState.collectSliceWithLifecycle { it.failedVideoIds }
-    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
     val onPlayTracks = remember(viewModel) {
         { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
+    }
+    val onPlayCollectionTracks = remember(viewModel) {
+        { tracks: List<QueueTrack>, idx: Int, parentId: String?, parentTitle: String? ->
+            viewModel.playTracksQueue(tracks, idx, parentId = parentId, parentTitle = parentTitle)
+        }
     }
     val onCreatePlaylist = remember(viewModel) {
         { name: String -> viewModel.createPlaylist(name, null) }
@@ -610,8 +647,10 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         libraryState = libraryState,
         downloadProgress = downloadProgress,
         authState = authState,
-        activeVideoId = activeVideoId,
-        hasActiveTrack = activeVideoId != null,
+        activeVideoId = playerSlice.activeVideoId,
+        hasActiveTrack = playerSlice.activeVideoId != null,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
         failedVideoIds = failedVideoIds,
         youTubeState = youTubeState,
         onConnectYouTube = onConnectYouTube,
@@ -620,6 +659,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         onOpenYouTubePlaylist = viewModel::openYouTubePlaylist,
         onCloseYouTubePlaylist = viewModel::closeYouTubePlaylist,
         onPlayTracks = onPlayTracks,
+        onPlayCollectionTracks = onPlayCollectionTracks,
         onOpenTrackMenu = viewModel::openTrackMenu,
         onCreatePlaylist = onCreatePlaylist,
         onRenamePlaylist = viewModel::renamePlaylist,
@@ -637,7 +677,9 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
 private fun SearchScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
     val onBack = remember(viewModel) {
         {
             if (!viewModel.navigateBack()) {
@@ -647,15 +689,22 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
     }
     val onItemClick = remember(viewModel) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
-            viewModel.handleItemClick(item, queue)
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = ActiveSourceKeys.forSearchItem(item),
+                parentTitle = item.title
+            )
         }
     }
 
     SearchScreen(
         uiState = uiState,
         prefs = prefs,
-        activeVideoId = activeVideoId,
-        hasActiveTrack = activeVideoId != null,
+        activeVideoId = playerSlice.activeVideoId,
+        hasActiveTrack = playerSlice.activeVideoId != null,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
         onBack = onBack,
         onQueryChange = viewModel::onSearchQueryChanged,
         onSubmitSearch = viewModel::submitSearch,
@@ -702,6 +751,12 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
             )
         }
     }
+    val onCyclePlaybackOrderMode = remember(viewModel) {
+        {
+            val nextMode = viewModel.playerController.cyclePlaybackOrderMode()
+            viewModel.showNotice(nextMode.label())
+        }
+    }
     val onPlayMetadataTrack = remember(viewModel) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
             viewModel.handleItemClick(item, queue, openPlayerOnPlay = false)
@@ -738,7 +793,9 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         onPlayMetadataTrack = onPlayMetadataTrack,
         onQueueMetadataTrack = viewModel::addToQueue,
         onOpenArtist = viewModel::openArtist,
-        onOpenAlbum = viewModel::openAlbum
+        onOpenAlbum = viewModel::openAlbum,
+        onOpenListenTogether = viewModel::openListenTogether,
+        onCyclePlaybackOrderMode = onCyclePlaybackOrderMode
     )
 }
 
@@ -750,14 +807,23 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         uiState.failedVideoIds - offlineIds
     }
     val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
-        DetailPlayerSlice(it.activeTrack?.videoId, it.isPlaying)
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
     }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.titleHint) {
         { viewModel.openAlbum(screen.browseId, screen.titleHint, forceRefresh = true) }
     }
-    val onPlayTracks = remember(viewModel) {
-        { tracks: List<QueueTrack>, idx: Int -> viewModel.playTracksQueue(tracks, idx) }
+    val albumParentId = remember(screen.browseId) { ActiveSourceKeys.album(screen.browseId) }
+    val albumParentTitle = uiState.albumDetails?.title ?: screen.titleHint
+    val onPlayTracks = remember(viewModel, albumParentId, albumParentTitle) {
+        { tracks: List<QueueTrack>, idx: Int ->
+            viewModel.playTracksQueue(
+                tracks = tracks,
+                startIndex = idx,
+                parentId = albumParentId,
+                parentTitle = albumParentTitle
+            )
+        }
     }
 
     AlbumDetailScreen(
@@ -766,6 +832,7 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         isLoading = uiState.albumLoading,
         error = uiState.albumError,
         activeVideoId = playerSlice.activeVideoId,
+        activeParentId = playerSlice.activeParentId,
         isPlaying = playerSlice.isPlaying,
         excludedVideoIds = excludedVideoIds,
         onBack = onBack,
@@ -784,18 +851,34 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
-    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.browseId, screen.nameHint) {
         { viewModel.openArtist(screen.browseId, screen.nameHint, forceRefresh = true) }
     }
-    val onItemClick = remember(viewModel) {
+    val artistParentId = remember(screen.browseId) { ActiveSourceKeys.artist(screen.browseId) }
+    val artistParentTitle = uiState.artistDetails?.name ?: screen.nameHint
+    val onItemClick = remember(viewModel, artistParentId, artistParentTitle) {
         { item: MusicSearchItem, queue: List<MusicSearchItem> ->
-            viewModel.handleItemClick(item, queue)
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = artistParentId,
+                parentTitle = artistParentTitle
+            )
         }
     }
-    val onPlayTopSongs = remember(viewModel) {
-        { tracks: List<QueueTrack> -> viewModel.playTracksQueue(tracks, 0) }
+    val onPlayTopSongs = remember(viewModel, artistParentId, artistParentTitle) {
+        { tracks: List<QueueTrack> ->
+            viewModel.playTracksQueue(
+                tracks = tracks,
+                startIndex = 0,
+                parentId = artistParentId,
+                parentTitle = artistParentTitle
+            )
+        }
     }
 
     ArtistDetailScreen(
@@ -803,7 +886,9 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         artistDetails = uiState.artistDetails,
         isLoading = uiState.artistLoading,
         error = uiState.artistError,
-        activeVideoId = activeVideoId,
+        activeVideoId = playerSlice.activeVideoId,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
         excludedVideoIds = excludedVideoIds,
         onBack = onBack,
         onRetry = onRetry,
@@ -824,7 +909,9 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
-    val activeVideoId by viewModel.playerState.collectSliceWithLifecycle { it.activeTrack?.videoId }
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
     val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
     val onRetry = remember(viewModel, screen.playlistId, screen.titleHint) {
         { viewModel.openPlaylist(screen.playlistId, screen.titleHint, forceRefresh = true) }
@@ -839,9 +926,17 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
             description = details?.description
         ).takeIf { it.hasConstraints }
     }
-    val onPlayTracks = remember(viewModel, playlistContext) {
+    val playlistParentId = remember(screen.playlistId) { ActiveSourceKeys.playlist(screen.playlistId) }
+    val playlistParentTitle = uiState.playlistDetails?.title ?: screen.titleHint
+    val onPlayTracks = remember(viewModel, playlistContext, playlistParentId, playlistParentTitle) {
         { tracks: List<QueueTrack>, idx: Int ->
-            viewModel.playTracksQueue(tracks, idx, playlistContext = playlistContext)
+            viewModel.playTracksQueue(
+                tracks = tracks,
+                startIndex = idx,
+                playlistContext = playlistContext,
+                parentId = playlistParentId,
+                parentTitle = playlistParentTitle
+            )
         }
     }
 
@@ -851,7 +946,9 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         isLoading = uiState.playlistLoading,
         isPullRefreshing = uiState.isPullRefreshing,
         error = uiState.playlistError,
-        activeVideoId = activeVideoId,
+        activeVideoId = playerSlice.activeVideoId,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
         excludedVideoIds = excludedVideoIds,
         strictPlaylistMatch = strictPlaylistMatch,
         onBack = onBack,
@@ -1158,7 +1255,7 @@ private fun BottomOverlayHost(
                             UpdateRestartBanner(
                                 versionName = pendingRestart.manifest.versionName,
                                 onRestartApp = triggerRestartApp,
-                                modifier = Modifier.widthIn(max = 720.dp)
+                                modifier = Modifier.widthIn(max = 640.dp)
                             )
                         }
                     }
@@ -1252,7 +1349,7 @@ private fun BottomOverlayHost(
                             UpdateRestartBanner(
                                 versionName = pendingRestart.manifest.versionName,
                                 onRestartApp = triggerRestartApp,
-                                modifier = Modifier.widthIn(max = 720.dp)
+                                modifier = Modifier.widthIn(max = 640.dp)
                             )
                         }
                     }

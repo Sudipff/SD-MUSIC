@@ -3892,7 +3892,9 @@ class MusicViewModel(
     fun handleItemClick(
         item: MusicSearchItem,
         contextQueue: List<MusicSearchItem> = emptyList(),
-        openPlayerOnPlay: Boolean = true
+        openPlayerOnPlay: Boolean = true,
+        parentId: String? = null,
+        parentTitle: String? = null
     ) {
         when (item.type) {
             MusicItemType.ALBUM -> {
@@ -3916,7 +3918,9 @@ class MusicViewModel(
                     showErrorNotice("This track cannot be played.")
                     return
                 }
-                if (playerState.value.activeTrack?.videoId == track.videoId) {
+                if (playerState.value.activeTrack?.videoId == track.videoId &&
+                    (parentId == null || playerState.value.activeParentId == parentId)
+                ) {
                     val label = if (playerController.isPlayingOrStartingPlayback()) "pause playback" else "play music"
                     runPlaybackControlOrWarn(label) {
                         playerController.togglePlayPause()
@@ -3931,7 +3935,13 @@ class MusicViewModel(
                             .filter { it.videoId !in hiddenIds }
                             .ifEmpty { listOf(track) }
                         val idx = qTracks.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
-                        playerController.loadAndPlayTrack(track, qTracks, idx)
+                        playerController.loadAndPlayTrack(
+                            track,
+                            qTracks,
+                            idx,
+                            parentId = parentId,
+                            parentTitle = parentTitle
+                        )
                         if (openPlayerOnPlay) openNowPlaying()
                     } else {
                         viewModelScope.launch(vmErrorHandler) {
@@ -3942,7 +3952,13 @@ class MusicViewModel(
                                 val foundIdx = mapped.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0
                                 mapped to foundIdx
                             }
-                            playerController.loadAndPlayTrack(track, qTracks, idx)
+                            playerController.loadAndPlayTrack(
+                                track,
+                                qTracks,
+                                idx,
+                                parentId = parentId,
+                                parentTitle = parentTitle
+                            )
                             if (openPlayerOnPlay) openNowPlaying()
                         }
                     }
@@ -3958,11 +3974,19 @@ class MusicViewModel(
             return
         }
         val hiddenIds = effectiveHiddenIds()
+        val moodId = _uiState.value.selectedMood
+        val moodTitle = HOME_MOOD_CHIPS.firstOrNull { it.id == moodId }?.label ?: "Mix"
         viewModelScope.launch(vmErrorHandler) {
             val tracks = withContext(Dispatchers.Default) {
                 mixes.mapNotNull { it.toQueueTrack() }.filter { it.videoId !in hiddenIds }
             }
-            playTracksQueue(tracks, 0, openPlayer = true)
+            playTracksQueue(
+                tracks = tracks,
+                startIndex = 0,
+                openPlayer = true,
+                parentId = ActiveSourceKeys.mix(moodId),
+                parentTitle = moodTitle
+            )
         }
     }
 
@@ -3970,7 +3994,9 @@ class MusicViewModel(
         tracks: List<QueueTrack>,
         startIndex: Int = 0,
         openPlayer: Boolean = true,
-        playlistContext: PlaylistIntent? = null
+        playlistContext: PlaylistIntent? = null,
+        parentId: String? = null,
+        parentTitle: String? = null
     ) {
         val hiddenIds = effectiveHiddenIds()
         val targetTrack = tracks.getOrNull(startIndex)
@@ -3991,7 +4017,13 @@ class MusicViewModel(
             playerController.clearActivePlaylistContext()
         }
         runPlaybackControlOrWarn("play a different song") {
-            playerController.loadAndPlayTrack(filtered[resolvedIdx], filtered, resolvedIdx)
+            playerController.loadAndPlayTrack(
+                filtered[resolvedIdx],
+                filtered,
+                resolvedIdx,
+                parentId = parentId,
+                parentTitle = parentTitle
+            )
             if (openPlayer) openNowPlaying()
         }
     }
