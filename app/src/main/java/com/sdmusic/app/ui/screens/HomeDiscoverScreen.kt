@@ -1480,8 +1480,8 @@ private fun HomeFloatingLiquidHeader(
                 ) { it / 2 },
             label = "home_right_actions_visibility"
         ) {
-            val actionCapsuleHeight = if (isCompactLandscape) 32.dp else 36.dp
-            val actionButtonSize = if (isCompactLandscape) 30.dp else 34.dp
+            val actionCapsuleHeight = if (isCompactLandscape) 38.dp else 44.dp
+            val actionButtonSize = if (isCompactLandscape) 36.dp else 40.dp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(modifier = Modifier.width(headerGap))
                 GlossyGlassSurface(
@@ -1497,7 +1497,7 @@ private fun HomeFloatingLiquidHeader(
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .padding(horizontal = 2.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -1517,7 +1517,7 @@ private fun HomeFloatingLiquidHeader(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Listen Together",
                                 tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(if (isCompactLandscape) 20.dp else 22.dp)
                             )
                         }
                         Box(
@@ -1536,7 +1536,7 @@ private fun HomeFloatingLiquidHeader(
                                 imageVector = Icons.Rounded.Settings,
                                 contentDescription = "Settings",
                                 tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(if (isCompactLandscape) 19.dp else 21.dp)
                             )
                         }
                     }

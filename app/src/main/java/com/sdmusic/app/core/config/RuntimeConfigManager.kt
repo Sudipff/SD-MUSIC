@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.network.MusicApiClient
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,7 +43,11 @@ class RuntimeConfigManager(
 ) {
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ ->
+            // Non-fatal: keep cached/default runtime config if background refresh fails.
+        }
+    )
 
     private val _config = MutableStateFlow(loadCachedOrDefault())
     val config: StateFlow<RuntimeConfig> = _config.asStateFlow()
@@ -100,28 +105,32 @@ class RuntimeConfigManager(
     }
 
     private fun persistConfig(cfg: RuntimeConfig) {
-        val payload = JSONObject().apply {
-            put("minSupportedVersionCode", cfg.minSupportedVersionCode)
-            put("latestVersionCode", cfg.latestVersionCode)
-            put("latestVersionName", cfg.latestVersionName)
-            put("updateUrl", cfg.updateUrl)
-            put("gaanaApiBaseUrl", cfg.gaanaApiBaseUrl)
-            put("mandatoryUpdate", cfg.mandatoryUpdate)
-            put("enforceSecurityGate", cfg.enforceSecurityGate)
-            put("lastFmConfigured", cfg.lastFmConfigured)
-            put("fetchedAtMs", cfg.fetchedAtMs)
+        runCatching {
+            val payload = JSONObject().apply {
+                put("minSupportedVersionCode", cfg.minSupportedVersionCode)
+                put("latestVersionCode", cfg.latestVersionCode)
+                put("latestVersionName", cfg.latestVersionName)
+                put("updateUrl", cfg.updateUrl)
+                put("gaanaApiBaseUrl", cfg.gaanaApiBaseUrl)
+                put("mandatoryUpdate", cfg.mandatoryUpdate)
+                put("enforceSecurityGate", cfg.enforceSecurityGate)
+                put("lastFmConfigured", cfg.lastFmConfigured)
+                put("fetchedAtMs", cfg.fetchedAtMs)
+            }
+            prefs.edit()
+                .putString(KEY_CONFIG_JSON, LocalDataCipher.encrypt(payload.toString()))
+                .apply()
         }
-        prefs.edit()
-            .putString(KEY_CONFIG_JSON, LocalDataCipher.encrypt(payload.toString()))
-            .apply()
     }
 
     private fun loadCachedOrDefault(): RuntimeConfig {
-        val stored = prefs.getString(KEY_CONFIG_JSON, null) ?: return RuntimeConfig()
-        val decrypted = LocalDataCipher.decryptOrLegacyPlaintext(stored) ?: return RuntimeConfig()
-        return parseConfigJson(decrypted)?.copy(
-            fetchedAtMs = runCatching { JSONObject(decrypted).optLong("fetchedAtMs", 0L) }.getOrDefault(0L)
-        ) ?: RuntimeConfig()
+        return runCatching {
+            val stored = prefs.getString(KEY_CONFIG_JSON, null) ?: return@runCatching RuntimeConfig()
+            val decrypted = LocalDataCipher.decryptOrLegacyPlaintext(stored) ?: return@runCatching RuntimeConfig()
+            parseConfigJson(decrypted)?.copy(
+                fetchedAtMs = runCatching { JSONObject(decrypted).optLong("fetchedAtMs", 0L) }.getOrDefault(0L)
+            ) ?: RuntimeConfig()
+        }.getOrDefault(RuntimeConfig())
     }
 
     companion object {

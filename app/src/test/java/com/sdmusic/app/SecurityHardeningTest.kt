@@ -29,6 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,6 +49,7 @@ class SecurityHardeningTest {
 
     @Before
     fun setUp() {
+        LocalDataCipher.forceEncryptionForTesting = true
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences(ListenTogetherSessionStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -59,6 +61,21 @@ class SecurityHardeningTest {
         File(context.filesDir, "updates").deleteRecursively()
         File(context.filesDir, "outside.apk").delete()
         File(context.filesDir, "outside_audio.m4a").delete()
+    }
+
+    @After
+    fun tearDown() {
+        LocalDataCipher.forceEncryptionForTesting = false
+    }
+
+    @Test
+    fun localDataCipher_isRelaxedInDebugBuildsByDefault() {
+        LocalDataCipher.forceEncryptionForTesting = false
+        val raw = """{"sample":"value"}"""
+        val stored = LocalDataCipher.encrypt(raw)
+        assertFalse(LocalDataCipher.isEncrypted(stored))
+        assertEquals(raw, stored)
+        assertEquals(raw, LocalDataCipher.decryptOrLegacyPlaintext(stored))
     }
 
     @Test

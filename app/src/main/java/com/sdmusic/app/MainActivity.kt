@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
@@ -61,7 +62,6 @@ open class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         AdaptiveRefreshRateHelper.configureHighRefreshRateWindow(this, window)
         volumeControlStream = AudioManager.STREAM_MUSIC
-        requestNotificationsIfNeeded()
         musicViewModel.restorePlaybackSessionIfNeeded()
         handleIncomingIntent(intent)
 
@@ -75,6 +75,11 @@ open class MainActivity : ComponentActivity() {
                 liquidGlassOpacity = liquidGlassOpacity
             ) {
                 SdMusicApp(viewModel = musicViewModel)
+            }
+        }
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                requestNotificationsIfNeeded()
             }
         }
     }
@@ -171,7 +176,9 @@ open class MainActivity : ComponentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching {
+                    requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

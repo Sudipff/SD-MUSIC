@@ -786,7 +786,7 @@ fun LibraryScreen(
                     )
 
                     GlossyGlassSurface(
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(44.dp),
                         shape = CircleShape,
                         shadowElevation = 10.dp,
                         frostedAlpha = if (isDark) 0.18f else 0.34f,
@@ -795,14 +795,14 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .padding(horizontal = 2.dp),
+                                .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(34.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) { showCreateDialog = true },
                                 contentAlignment = Alignment.Center
@@ -810,13 +810,13 @@ fun LibraryScreen(
                                 Icon(
                                     Icons.Rounded.Add,
                                     contentDescription = "Create playlist",
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(34.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button, onClick = onOpenSettings),
                                 contentAlignment = Alignment.Center
@@ -824,7 +824,7 @@ fun LibraryScreen(
                                 Icon(
                                     Icons.Rounded.Settings,
                                     contentDescription = "Settings",
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }
