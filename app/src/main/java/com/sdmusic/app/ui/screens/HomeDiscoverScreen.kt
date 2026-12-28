@@ -2,15 +2,19 @@ package com.sdmusic.app.ui.screens
 
 import android.annotation.SuppressLint
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -153,11 +157,9 @@ fun HomeDiscoverScreen(
     }
     val pullRefreshState = rememberPullToRefreshState()
 
-    var moodRailExpanded by remember { mutableStateOf(uiState.selectedMood != "all") }
+    var moodRailExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(uiState.selectedMood) {
-        if (uiState.selectedMood != "all") {
-            moodRailExpanded = true
-        }
+        moodRailExpanded = false
     }
 
     val hiddenFailedIds = remember(uiState.failedVideoIds, libraryState.offlineIds) {
@@ -222,21 +224,21 @@ fun HomeDiscoverScreen(
         val effectiveHeaderTopPad = maxOf(
             measuredHeaderTopPad,
             if (isCompactLandscapeHeader) {
-                statusTopPad + 56.dp
+                statusTopPad + 52.dp
             } else {
-                statusTopPad + 62.dp
+                statusTopPad + 56.dp
             }
         )
         val hPad = responsive.horizontalMargin
-        val cardPad = if (responsive.isNarrow) 10.dp else 12.dp
-        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 14.dp else 18.dp
+        val cardPad = if (responsive.isNarrow) 8.dp else 10.dp
+        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 10.dp else 13.dp
         val useNavRail = LocalUseNavigationRail.current
         val feedBottomPad = navBottomPad + if (useNavRail) {
-            if (hasActiveTrack) 92.dp else 20.dp
+            if (hasActiveTrack) 84.dp else 16.dp
         } else if (hasActiveTrack) {
-            if (responsive.isLandscapeCompactPhone) 94.dp else 166.dp
+            if (responsive.isLandscapeCompactPhone) 86.dp else 148.dp
         } else {
-            98.dp
+            86.dp
         }
         val artistCircleSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistCircleSize else 92.dp
         val artistColWidth = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistColumnWidth else 96.dp
@@ -283,7 +285,7 @@ fun HomeDiscoverScreen(
                         .fillMaxSize()
                         .testTag("home_discover_lazy_column"),
                     contentPadding = PaddingValues(
-                        top = effectiveHeaderTopPad + if (isCompactLandscapeHeader) 2.dp else 6.dp,
+                        top = effectiveHeaderTopPad + if (isCompactLandscapeHeader) 0.dp else 3.dp,
                         bottom = feedBottomPad
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
@@ -345,12 +347,12 @@ fun HomeDiscoverScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.LibraryMusic,
@@ -452,9 +454,9 @@ fun HomeDiscoverScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = hPad, vertical = 24.dp),
+                                    .padding(horizontal = hPad, vertical = 18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.MusicNote,
@@ -502,13 +504,13 @@ fun HomeDiscoverScreen(
                         val shimmerBrush = rememberSdShimmerBrush()
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = hPad)
-                                    .padding(top = 8.dp, bottom = 2.dp),
+                                    .padding(top = 4.dp, bottom = 2.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -542,7 +544,7 @@ fun HomeDiscoverScreen(
                     item(key = "home_song_mixes_list") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             if (gridColumns == 2) {
                                 topMixes.chunked(2).forEach { pair ->
@@ -550,7 +552,7 @@ fun HomeDiscoverScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = hPad),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         pair.forEach { item ->
                                             Box(modifier = Modifier.weight(1f)) {
@@ -590,7 +592,7 @@ fun HomeDiscoverScreen(
                 // 2. Artists to explore (circular avatar rail with name & subscriber/Artist subtitle)
                 if (uiState.featuredArtists.isNotEmpty()) {
                     item(key = "home_artists_to_explore") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Artists to explore",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
@@ -600,7 +602,7 @@ fun HomeDiscoverScreen(
                             )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = hPad),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 itemsIndexed(
                                     items = uiState.featuredArtists,
@@ -615,19 +617,19 @@ fun HomeDiscoverScreen(
                                             .clickable {
                                                 artist.browseId?.let { onOpenArtist(it, artist.title) }
                                             }
-                                            .padding(if (isArtistActive) 6.dp else 0.dp)
+                                            .padding(if (isArtistActive) 4.dp else 0.dp)
                                             .then(
                                                 if (isArtistActive && artistKey != null) {
                                                     Modifier.testTag("active_parent_card_$artistKey")
                                                 } else Modifier
                                             ),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         ArtworkImage(
                                             url = artist.thumbnail,
                                             contentDescription = artist.title,
-                                            modifier = Modifier.size(if (isArtistActive) artistCircleSize - 12.dp else artistCircleSize),
+                                            modifier = Modifier.size(if (isArtistActive) artistCircleSize - 8.dp else artistCircleSize),
                                             shape = ArtworkShape.CIRCLE,
                                             decodeSizePx = 240,
                                             isOffline = uiState.isOffline
@@ -667,7 +669,7 @@ fun HomeDiscoverScreen(
                             listOf(shelf.items)
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = shelf.title,
                             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
@@ -678,7 +680,7 @@ fun HomeDiscoverScreen(
                         shelfRows.forEachIndexed { rowIdx, rowItems ->
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = hPad),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = if (shelf.id == MusicHomeShelfId.FROM_COMMUNITY) {
                                     Modifier.testTag("home_community_row_$rowIdx")
                                 } else {
@@ -749,7 +751,7 @@ fun HomeDiscoverScreen(
                         batch.items.filter { it.videoId == null || it.videoId !in excludedIds }
                     }
                     if (batchItems.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = batch.label,
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
@@ -759,7 +761,7 @@ fun HomeDiscoverScreen(
                             )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = hPad),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 itemsIndexed(
                                     items = batchItems,
@@ -791,7 +793,7 @@ fun HomeDiscoverScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (uiState.recLoadingMore) {
                                 ShimmerSquareShelf(
@@ -803,7 +805,7 @@ fun HomeDiscoverScreen(
                                 onClick = onLoadMore,
                                 enabled = !uiState.recLoadingMore,
                                 shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .padding(horizontal = hPad)
                                     .testTag("home_load_more_button")
@@ -839,7 +841,7 @@ fun HomeDiscoverScreen(
                         val spotlightGridCols = if (responsive.trackColumns >= 2) 2 else 1
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             if (spotlightGridCols == 2) {
                                 spotlightTrackList.chunked(2).forEach { pair ->
@@ -847,7 +849,7 @@ fun HomeDiscoverScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = hPad),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         pair.forEach { item ->
                                             Box(modifier = Modifier.weight(1f)) {
@@ -911,7 +913,7 @@ fun HomeDiscoverScreen(
                                     onClick = onLoadMoreSpotlight,
                                     enabled = !uiState.spotlightLoadingMore,
                                     shape = RoundedCornerShape(14.dp),
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .padding(horizontal = hPad)
                                         .testTag("home_spotlight_see_more_button")
@@ -933,7 +935,7 @@ fun HomeDiscoverScreen(
                     item(key = "home_featured_spotlight") {
                         Column(
                             modifier = Modifier.padding(horizontal = hPad),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Featured Spotlight",
@@ -967,12 +969,12 @@ fun HomeDiscoverScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "Artist Information",
@@ -993,7 +995,7 @@ fun HomeDiscoverScreen(
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "Track Details",
@@ -1023,7 +1025,7 @@ fun HomeDiscoverScreen(
                         item(key = "home_artist_information") {
                             Column(
                                 modifier = Modifier.padding(horizontal = hPad),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "Artist Information",
@@ -1111,15 +1113,13 @@ fun HomeDiscoverScreen(
                 isCompactLandscape = isCompactLandscapeHeader,
                 onToggleMoodRail = {
                     moodRailExpanded = !moodRailExpanded
-                    if (!moodRailExpanded && uiState.selectedMood != "all") {
-                        onSelectMood("all")
-                    }
                 },
                 onSelectAll = {
                     moodRailExpanded = false
                     onSelectMood("all")
                 },
                 onSelectMood = { moodId ->
+                    moodRailExpanded = false
                     onSelectMood(moodId)
                 },
                 onOpenAccount = onOpenAccount,
@@ -1133,8 +1133,8 @@ fun HomeDiscoverScreen(
                     .padding(
                         start = hPad,
                         end = hPad,
-                        top = if (isCompactLandscapeHeader) 4.dp else 9.dp,
-                        bottom = if (isCompactLandscapeHeader) 4.dp else 9.dp
+                        top = if (isCompactLandscapeHeader) 3.dp else 6.dp,
+                        bottom = if (isCompactLandscapeHeader) 3.dp else 6.dp
                     )
             )
         }
@@ -1193,11 +1193,11 @@ private fun HomeFloatingLiquidHeader(
     val pillHeight = if (isCompactLandscape) 34.dp else 38.dp
     val avatarSize = if (isCompactLandscape) 38.dp else 44.dp
     val moodChipHeight = if (isCompactLandscape) 28.dp else 32.dp
+    val headerGap = if (isCompactLandscape) 6.dp else 8.dp
 
     Row(
         modifier = modifier.testTag("home_liquid_top_header"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 10.dp)
+        verticalAlignment = Alignment.CenterVertically
     ) {
         // Left circular User Avatar
         Box(
@@ -1228,6 +1228,8 @@ private fun HomeFloatingLiquidHeader(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.width(headerGap))
 
         // Smoothly animated "All" pill
         GlossyGlassSurface(
@@ -1262,7 +1264,10 @@ private fun HomeFloatingLiquidHeader(
             }
         }
 
-        // Smooth animated switch between collapsed ("Mood" + actions) and expanded Liquid Glass Mood Rail
+        Spacer(modifier = Modifier.width(headerGap))
+
+        // Smooth animated switch between compact category pill ("Mood" or selected category) and expanded Liquid Glass Mood Rail
+        // across the full header space while the right action capsule (+ and Settings) hides with animation.
         AnimatedContent(
             targetState = moodRailExpanded,
             transitionSpec = {
@@ -1282,83 +1287,81 @@ private fun HomeFloatingLiquidHeader(
             modifier = Modifier.weight(1f)
         ) { expanded ->
             if (!expanded) {
-                Row(
+                val hasCategorySelected = selectedMood != "all"
+                val selectedCategoryLabel = remember(selectedMood) {
+                    moodOptions.firstOrNull { it.id == selectedMood }?.label ?: "Mood"
+                }
+                val moodPillBg by animateColorAsState(
+                    targetValue = if (hasCategorySelected) HOME_SKY_PILL else Color.Transparent,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    label = "home_mood_pill_bg"
+                )
+                val moodPillTextColor by animateColorAsState(
+                    targetValue = when {
+                        hasCategorySelected -> HOME_SKY_TEXT
+                        isDark -> Color.White
+                        else -> Color(0xFF0F172A)
+                    },
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    label = "home_mood_pill_text"
+                )
+                val moodPillScale by animateFloatAsState(
+                    targetValue = if (hasCategorySelected) 1.03f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
+                    label = "home_mood_pill_scale"
+                )
+
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     GlossyGlassSurface(
                         modifier = Modifier
                             .height(pillHeight)
+                            .widthIn(max = 152.dp)
+                            .graphicsLayer {
+                                scaleX = moodPillScale
+                                scaleY = moodPillScale
+                            }
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f))
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
                         shadowElevation = 4.dp,
-                        frostedAlpha = if (isDark) 0.10f else 0.20f,
-                        specularStrength = 0.90f,
+                        frostedAlpha = if (hasCategorySelected) 0.0f else if (isDark) 0.10f else 0.20f,
+                        specularStrength = if (hasCategorySelected) 0.25f else 0.90f,
                         backdropBlurState = null
                     ) {
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .fillMaxHeight()
+                                .background(moodPillBg)
                                 .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = 13.dp),
+                                .padding(horizontal = if (hasCategorySelected) 14.dp else 13.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "Mood",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isDark) Color.White else Color(0xFF0F172A)
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    // Right unified Liquid Glass Capsule (+ and Settings gear)
-                    GlossyGlassSurface(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("home_right_actions_pill"),
-                        shape = CircleShape,
-                        shadowElevation = 5.dp,
-                        frostedAlpha = if (isDark) 0.10f else 0.22f,
-                        specularStrength = 0.90f,
-                        backdropBlurState = null
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = onOpenListenTogether,
-                                modifier = Modifier.testTag("home_header_add_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Listen Together",
-                                    tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                    modifier = Modifier.size(23.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.testTag("home_header_settings_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = "Settings",
-                                    tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                    modifier = Modifier.size(22.dp)
+                            AnimatedContent(
+                                targetState = selectedCategoryLabel,
+                                transitionSpec = {
+                                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(130, easing = FastOutSlowInEasing))
+                                },
+                                label = "home_mood_pill_label"
+                            ) { label ->
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (hasCategorySelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = moodPillTextColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
             } else {
-                // Expanded horizontal Liquid Glass Mood Rail with smooth animated chip transitions
+                // Expanded horizontal Liquid Glass Mood Rail fills full remaining width while right actions are hidden
                 GlossyGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1462,6 +1465,73 @@ private fun HomeFloatingLiquidHeader(
                 }
             }
         }
+
+        // Right unified Liquid Glass Capsule (+ and Settings gear) - hides with animation when mood rail expands
+        // and animates back in once a mood category is selected or the rail collapses.
+        AnimatedVisibility(
+            visible = !moodRailExpanded,
+            enter = fadeIn(tween(durationMillis = 220, delayMillis = 40, easing = FastOutSlowInEasing)) +
+                expandHorizontally(
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 430f),
+                    expandFrom = Alignment.End
+                ) +
+                slideInHorizontally(
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 430f)
+                ) { it / 2 },
+            exit = fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)) +
+                shrinkHorizontally(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.End
+                ) +
+                slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                ) { it / 2 },
+            label = "home_right_actions_visibility"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(modifier = Modifier.width(headerGap))
+                GlossyGlassSurface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("home_right_actions_pill"),
+                    shape = CircleShape,
+                    shadowElevation = 5.dp,
+                    frostedAlpha = if (isDark) 0.10f else 0.22f,
+                    specularStrength = 0.90f,
+                    backdropBlurState = null
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onOpenListenTogether,
+                            modifier = Modifier.testTag("home_header_add_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Listen Together",
+                                tint = if (isDark) Color.White else Color(0xFF0F172A),
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_header_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = if (isDark) Color.White else Color(0xFF0F172A),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1478,7 +1548,7 @@ private fun HomeTrackRowsGrid(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         if (columns == 2) {
             items.chunked(2).forEach { pair ->
@@ -1486,7 +1556,7 @@ private fun HomeTrackRowsGrid(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = hPad),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     pair.forEach { item ->
                         Box(modifier = Modifier.weight(1f)) {
@@ -1552,18 +1622,18 @@ private fun HomeSongMixRow(
             .padding(
                 start = if (isCurrent) 8.dp else hPad,
                 end = 4.dp,
-                top = 6.dp,
-                bottom = 6.dp
+                top = 4.dp,
+                bottom = 4.dp
             )
             .testTag(if (isCurrent) "active_track_row_${item.videoId}" else "home_track_row_${item.videoId ?: item.title}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box {
             ArtworkImage(
                 url = item.thumbnail,
                 contentDescription = item.title,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(50.dp),
                 shape = ArtworkShape.ROUNDED,
                 decodeSizePx = 180,
                 fallbackUrl = fallbackPosterUrl,
@@ -1572,7 +1642,7 @@ private fun HomeSongMixRow(
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
                 text = item.title,
@@ -1638,7 +1708,7 @@ private fun SquareHomeCard(
                 onClick = onClick,
                 onLongClick = onLongPress
             )
-            .padding(if (isHighlighted) 6.dp else 0.dp)
+            .padding(if (isHighlighted) 4.dp else 0.dp)
             .testTag(
                 when {
                     isCurrent -> "active_track_card_${item.videoId ?: item.title}"
@@ -1646,12 +1716,12 @@ private fun SquareHomeCard(
                     else -> "home_card_${item.videoId ?: item.browseId ?: item.title}"
                 }
             ),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         ArtworkImage(
             url = item.thumbnail,
             contentDescription = item.title,
-            modifier = Modifier.size(if (isHighlighted) cardSize - 12.dp else cardSize),
+            modifier = Modifier.size(if (isHighlighted) cardSize - 8.dp else cardSize),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 360,
             fallbackUrl = fallbackPosterUrl,
@@ -1678,7 +1748,7 @@ private fun SquareHomeCard(
 @Composable
 private fun FeaturedSpotlightCard(
     spotlight: MusicDiscoverSpotlight,
-    cardPadding: Dp = 12.dp,
+    cardPadding: Dp = 10.dp,
     isOffline: Boolean = false,
     onPlaySpotlight: () -> Unit,
     onPlayNext: () -> Unit
@@ -1722,7 +1792,7 @@ private fun FeaturedSpotlightCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(cardPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1754,12 +1824,12 @@ private fun FeaturedSpotlightCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ArtworkImage(
                     url = spotlight.track.thumbnail,
                     contentDescription = spotlight.headline,
-                    modifier = Modifier.size(88.dp),
+                    modifier = Modifier.size(80.dp),
                     shape = ArtworkShape.ROUNDED,
                     decodeSizePx = 280,
                     fallbackUrl = fallbackPosterUrl,
@@ -1767,7 +1837,7 @@ private fun FeaturedSpotlightCard(
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = spotlight.headline,
@@ -1801,7 +1871,7 @@ private fun FeaturedSpotlightCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = onPlaySpotlight,

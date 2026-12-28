@@ -41,8 +41,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sdmusic.app.R
 import com.sdmusic.app.player.MusicPlayerUiState
@@ -85,7 +87,7 @@ fun MiniPlayerBar(
     ) {
         val isNarrow = maxWidth < 360.dp
         val outerHPad = if (isNarrow) 8.dp else 12.dp
-        val artSize = if (isNarrow) 40.dp else 44.dp
+        val artSize = if (isNarrow) 34.dp else 38.dp
 
     GlossyGlassSurface(
         modifier = Modifier
@@ -124,7 +126,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = if (isNarrow) 8.dp else 10.dp, end = 4.dp, top = 7.dp, bottom = 6.dp),
+                    .padding(start = if (isNarrow) 8.dp else 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(
@@ -143,13 +145,22 @@ fun MiniPlayerBar(
 
                 Spacer(modifier = Modifier.width(if (isNarrow) 8.dp else 10.dp))
 
+                val compactLineHeightStyle = remember {
+                    LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     Text(
                         text = displayTitle,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            lineHeight = 18.sp,
+                            lineHeightStyle = compactLineHeightStyle
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = primaryTextColor,
                         maxLines = 1,
@@ -157,16 +168,17 @@ fun MiniPlayerBar(
                     )
                     Text(
                         text = track.artist,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            lineHeight = 15.sp,
+                            lineHeightStyle = compactLineHeightStyle
+                        ),
                         color = secondaryTextColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(modifier = Modifier.width(2.dp))
-
-                // Equally spaced action cluster: Love (next to track info) · Play/Pause (middle) · Close (right)
+                // Equally spaced action cluster: Love · Play/Pause · Close (48.dp touch targets preserved)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(0.dp)
@@ -183,7 +195,7 @@ fun MiniPlayerBar(
                             imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = if (isLiked) "Remove from liked" else "Like song",
                             tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -211,20 +223,20 @@ fun MiniPlayerBar(
                             when (state) {
                                 0 -> CircularProgressIndicator(
                                     color = primaryTextColor,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                     strokeWidth = 2.dp
                                 )
                                 1 -> Icon(
                                     imageVector = Icons.Rounded.Pause,
                                     contentDescription = "Pause",
                                     tint = primaryTextColor,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 else -> Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "Play",
                                     tint = primaryTextColor,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
@@ -242,7 +254,7 @@ fun MiniPlayerBar(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.cd_close_mini_player),
                             tint = primaryTextColor,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -306,7 +318,7 @@ private fun MiniPlayerProgressBar(
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.5.dp)
+            .height(2.dp)
             .drawBehind {
                 val displayed = progressAnimatable.value.coerceIn(0f, 1f)
                 val buffered = if (isOffline) 0f else maxOf(displayed, bufferedAnimatable.value).coerceIn(0f, 1f)

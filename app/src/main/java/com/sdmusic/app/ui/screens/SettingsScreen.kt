@@ -2094,7 +2094,7 @@ private fun SettingsLiquidGlassRow(
                     color = colors.textSecondary
                 )
                 Text(
-                    text = "100% default",
+                    text = "${(defaultIntensity * 100f).roundToInt()}% default",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )

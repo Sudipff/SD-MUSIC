@@ -114,7 +114,8 @@ fun LiquidBottomNavBar(
         contentAlignment = Alignment.Center
     ) {
         val isNarrow = maxWidth < 360.dp
-        val barHeight = if (isNarrow) 58.dp else 64.dp
+        val barHeight = if (isNarrow) 54.dp else 58.dp
+        val searchButtonSize = if (isNarrow) 48.dp else 52.dp
         val barHPad = if (isNarrow) 8.dp else 12.dp
         val barGap = if (isNarrow) 8.dp else 12.dp
 
@@ -151,7 +152,7 @@ fun LiquidBottomNavBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
             ) {
                 val tabGap = 4.dp
                 val tabWidth = ((maxWidth - (tabGap * 2)) / 3f).coerceAtLeast(0.dp)
@@ -246,7 +247,7 @@ fun LiquidBottomNavBar(
 
         GlossyGlassSurface(
             modifier = Modifier
-                .size(barHeight)
+                .size(searchButtonSize)
                 .pressScale(searchInteraction, pressedScale = 0.90f)
                 .testTag("bottom_nav_search_circle"),
             shape = CircleShape,
@@ -273,7 +274,7 @@ fun LiquidBottomNavBar(
                     contentDescription = "Search",
                     tint = searchTint,
                     modifier = Modifier
-                        .size(if (isNarrow) 21.dp else 23.dp)
+                        .size(if (isNarrow) 17.dp else 19.dp)
                         .graphicsLayer {
                             scaleX = searchIconScale
                             scaleY = searchIconScale
@@ -326,16 +327,16 @@ private fun LiquidNavTabItem(
             contentDescription = label,
             tint = contentColor,
             modifier = Modifier
-                .size(22.dp)
+                .size(19.dp)
                 .graphicsLayer {
                     scaleX = iconScale
                     scaleY = iconScale
                 }
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(1.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1

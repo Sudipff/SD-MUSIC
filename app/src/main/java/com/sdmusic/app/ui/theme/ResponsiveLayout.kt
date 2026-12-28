@@ -77,18 +77,18 @@ fun calculateResponsiveSpec(maxWidth: Dp, maxHeight: Dp): SdResponsiveSpec {
     }
     val scaleFactor = rawScale.coerceIn(0.88f, 1.18f)
 
-    val horizontalMargin = (8.dp * scaleFactor).coerceIn(6.dp, 20.dp)
-    val screenPadding = (14.dp * scaleFactor).coerceIn(10.dp, 24.dp)
+    val horizontalMargin = (6.dp * scaleFactor).coerceIn(6.dp, 16.dp)
+    val screenPadding = (11.dp * scaleFactor).coerceIn(8.dp, 18.dp)
     val headerHorizontalMargin = when (widthClass) {
         SdWidthClass.NARROW -> 6.dp
-        SdWidthClass.COMPACT -> 10.dp
-        SdWidthClass.MEDIUM -> 16.dp
-        SdWidthClass.EXPANDED -> 22.dp
+        SdWidthClass.COMPACT -> 8.dp
+        SdWidthClass.MEDIUM -> 12.dp
+        SdWidthClass.EXPANDED -> 18.dp
     }
-    val baseSectionSpacing = (14.dp * scaleFactor).coerceIn(12.dp, 20.dp)
-    val sectionSpacing = if (isLandscape && isShortScreen) 12.dp else baseSectionSpacing
-    val itemSpacing = (10.dp * scaleFactor).coerceIn(8.dp, 16.dp)
-    val cardPadding = (12.dp * scaleFactor).coerceIn(10.dp, 18.dp)
+    val baseSectionSpacing = (11.dp * scaleFactor).coerceIn(9.dp, 16.dp)
+    val sectionSpacing = if (isLandscape && isShortScreen) 9.dp else baseSectionSpacing
+    val itemSpacing = (8.dp * scaleFactor).coerceIn(6.dp, 12.dp)
+    val cardPadding = (10.dp * scaleFactor).coerceIn(8.dp, 14.dp)
 
     // Defined maximum content widths per breakpoint to prevent horizontal over-stretching.
     val contentMaxWidth = when (widthClass) {

@@ -173,11 +173,11 @@ fun LibraryScreen(
         }
         val useNavRail = LocalUseNavigationRail.current
         val bottomClearance = navBottom + if (useNavRail) {
-            if (hasActiveTrack) 92.dp else 20.dp
+            if (hasActiveTrack) 84.dp else 16.dp
         } else if (hasActiveTrack) {
-            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
+            if (responsive.isLandscapeCompactPhone) 86.dp else 146.dp
         } else {
-            94.dp
+            86.dp
         }
 
         if (youTubeState.selectedPlaylist != null) {
@@ -229,9 +229,9 @@ fun LibraryScreen(
             val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             var headerHeightPx by remember { mutableIntStateOf(0) }
             val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
+            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 54.dp)
             val hPad = responsive.screenPadding
-            val sectionGap = if (responsive.isNarrow) 12.dp else 16.dp
+            val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
 
             Box(
                 modifier = Modifier
@@ -246,7 +246,7 @@ fun LibraryScreen(
                         .fillMaxSize()
                         .testTag("library_lazy_column"),
                     contentPadding = PaddingValues(
-                        top = effectiveHeaderTopPad + 6.dp,
+                        top = effectiveHeaderTopPad + 3.dp,
                         bottom = bottomClearance
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
@@ -255,7 +255,7 @@ fun LibraryScreen(
                 item(key = "library_filters") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = hPad),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(LibraryFilter.entries, key = { it.name }) { filter ->
                             val selected = selectedFilter == filter
@@ -268,7 +268,7 @@ fun LibraryScreen(
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                     .clickable { selectedFilterName = filter.name }
-                                    .padding(horizontal = if (responsive.isNarrow) 13.dp else 16.dp, vertical = 8.dp)
+                                    .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp, vertical = 7.dp)
                                     .testTag("library_filter_${filter.name.lowercase()}")
                             ) {
                                 Text(
@@ -319,7 +319,7 @@ fun LibraryScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = hPad),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 pair.forEach { pl ->
                                     LibraryPlaylistRow(
@@ -390,7 +390,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = hPad),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     pair.forEach { track ->
                                         val idx = visibleLikedTracks.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
@@ -524,7 +524,7 @@ fun LibraryScreen(
                         item(key = "sec_active_downloads") {
                             Column(
                                 modifier = Modifier.padding(horizontal = hPad),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 downloadProgress.forEach { (vid, pct) ->
                                     Column(
@@ -532,8 +532,8 @@ fun LibraryScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(MaterialTheme.colorScheme.surface)
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
                                             text = "Downloading ($vid) · ${(pct * 100).toInt()}%",
@@ -564,7 +564,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = hPad),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     pair.forEach { item ->
                                         val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
@@ -698,7 +698,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = hPad),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     pair.forEach { entry ->
                                         val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
@@ -974,16 +974,16 @@ private fun UserPlaylistDetailView(
                 .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(detailBlurState, detailBg),
-            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
         item(key = "upl_header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ArtworkImage(
                     url = playlist.tracks.firstOrNull()?.thumbnail,
@@ -1120,16 +1120,16 @@ private fun LibraryPlaylistRow(
             .clickable(onClick = onOpen)
             .padding(
                 horizontal = if (isActiveParent) 8.dp else hPad,
-                vertical = if (isActiveParent) 8.dp else 6.dp
+                vertical = if (isActiveParent) 6.dp else 4.dp
             )
             .then(if (isActiveParent) Modifier.testTag("active_parent_card_$plKey") else Modifier),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ArtworkImage(
             url = playlist.tracks.firstOrNull()?.thumbnail,
             contentDescription = playlist.name,
-            modifier = Modifier.size(54.dp),
+            modifier = Modifier.size(50.dp),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 180
         )
@@ -1190,7 +1190,7 @@ private fun LibraryTrackRow(
             )
             .padding(
                 horizontal = if (isActive || isSelected) 8.dp else hPad,
-                vertical = if (isActive || isSelected) 8.dp else 6.dp
+                vertical = if (isActive || isSelected) 6.dp else 4.dp
             )
             .then(
                 when {
@@ -1200,7 +1200,7 @@ private fun LibraryTrackRow(
                 }
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (selectionMode) {
             Checkbox(
@@ -1212,7 +1212,7 @@ private fun LibraryTrackRow(
         ArtworkImage(
             url = track.thumbnail,
             contentDescription = track.title,
-            modifier = Modifier.size(50.dp),
+            modifier = Modifier.size(48.dp),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 180
         )
@@ -1253,7 +1253,7 @@ private fun EmptyLibraryHint(text: String, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp)
+            .padding(12.dp)
     ) {
         Text(
             text = text,
@@ -1295,13 +1295,13 @@ private fun YouTubePlaylistDetailView(
                 .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
                 .backdropBlurSource(blurState, bgColor),
-            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 8.dp, bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (isLoading) {
                 item(key = "yt_pl_loading") {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator()
@@ -1309,18 +1309,18 @@ private fun YouTubePlaylistDetailView(
                 }
             } else if (!errorMessage.isNullOrBlank()) {
                 item(key = "yt_pl_error") {
-                    EmptyLibraryHint(text = errorMessage, modifier = Modifier.padding(horizontal = 16.dp))
+                    EmptyLibraryHint(text = errorMessage, modifier = Modifier.padding(horizontal = 12.dp))
                 }
             } else if (tracks.isEmpty()) {
                 item(key = "yt_pl_empty") {
-                    EmptyLibraryHint(text = "This playlist has no playable songs.", modifier = Modifier.padding(horizontal = 16.dp))
+                    EmptyLibraryHint(text = "This playlist has no playable songs.", modifier = Modifier.padding(horizontal = 12.dp))
                 }
             } else {
                 item(key = "yt_pl_play_all") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1343,7 +1343,7 @@ private fun YouTubePlaylistDetailView(
                         isActive = track.videoId == activeVideoId,
                         isPlaying = isPlaying,
                         badge = track.duration,
-                        hPad = 16.dp,
+                        hPad = 12.dp,
                         onClick = { onPlayTracks(tracks, idx) },
                         onMenu = { onOpenTrackMenu(track) }
                     )
@@ -1364,7 +1364,7 @@ private fun YouTubePlaylistDetailView(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.detailMaxWidth)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {

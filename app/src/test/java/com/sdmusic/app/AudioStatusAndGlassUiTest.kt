@@ -1,10 +1,14 @@
 package com.sdmusic.app
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
@@ -36,6 +40,9 @@ import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.HistoryEntry
+import com.sdmusic.app.data.model.MusicArtistRef
+import com.sdmusic.app.data.model.MusicItemType
+import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.prefs.MusicUserPreferences
@@ -45,12 +52,14 @@ import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
 import com.sdmusic.app.ui.components.MiniPlayerBar
+import com.sdmusic.app.ui.screens.HomeDiscoverScreen
 import com.sdmusic.app.ui.screens.LibraryScreen
 import com.sdmusic.app.ui.screens.ListenTogetherScreen
 import com.sdmusic.app.ui.screens.LoginScreen
 import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.screens.SettingsScreen
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
+import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -846,5 +855,165 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("login_confirm_sign_out_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, signOutClicks)
+    }
+
+    @Test
+    fun miniPlayerAndSearchButton_useCompactWidthAndTouchSafeSizes() {
+        val sampleTrack = QueueTrack(
+            videoId = "compactMini01",
+            title = "Compact Mini Player Song",
+            artist = "Test Artist"
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 100.0))
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.width(400.dp)) {
+                    Column {
+                        MiniPlayerBar(
+                            playerState = MusicPlayerUiState(activeTrack = sampleTrack, isPlaying = false),
+                            progressStateFlow = progressFlow,
+                            isLiked = false,
+                            onToggleLike = {},
+                            onOpenNowPlaying = {},
+                            onTogglePlayPause = {},
+                            onNext = {},
+                            onPrevious = {},
+                            onDismiss = {}
+                        )
+                        LiquidBottomNavBar(
+                            activeTab = BottomNavTab.HOME,
+                            onSelectHome = {},
+                            onSelectMix = {},
+                            onSelectLibrary = {},
+                            onSelectSearch = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val miniBounds = composeRule.onNodeWithTag("mini_player_glass_bar").getUnclippedBoundsInRoot()
+        val miniWidthDp = (miniBounds.right - miniBounds.left).value
+        val miniHeightDp = (miniBounds.bottom - miniBounds.top).value
+        // 400.dp container minus 2 * 12.dp outer horizontal padding = 376.dp (full width restored)
+        assertTrue("MiniPlayer should restore full width >= 374dp on a 400dp screen (was $miniWidthDp)", miniWidthDp >= 374f)
+        // Compact vertical padding (top=2dp, bottom=2dp, gap=0dp, progress=2dp => 76dp under Robolectric 35dp/line stub metrics, ~54dp on device)
+        assertTrue("MiniPlayer height should be compact <= 76.5dp (was $miniHeightDp)", miniHeightDp <= 76.5f)
+
+        val navPillBounds = composeRule.onNodeWithTag("liquid_bottom_nav_pill").getUnclippedBoundsInRoot()
+        val searchCircleBounds = composeRule.onNodeWithTag("bottom_nav_search_circle").getUnclippedBoundsInRoot()
+        val navHeightDp = (navPillBounds.bottom - navPillBounds.top).value
+        val searchSizeDp = (searchCircleBounds.right - searchCircleBounds.left).value
+        assertTrue("Nav pill height ($navHeightDp) should be compact <= 59dp", navHeightDp <= 59f)
+        assertTrue("Search circle ($searchSizeDp) must be smaller than nav pill height ($navHeightDp)", searchSizeDp < navHeightDp)
+        assertTrue("Search circle ($searchSizeDp) must preserve >= 48dp touch target", searchSizeDp >= 48f)
+    }
+
+    @Test
+    fun homeHeaderFilterChip_selectsCategoryIntoCompactPillWithoutBlockingTopActions() {
+        var selectedMood by mutableStateOf("all")
+        var addClicks = 0
+        var settingsClicks = 0
+        val sampleMixes = (1..4).map { idx ->
+            MusicSearchItem(
+                videoId = "mix_$idx",
+                title = "Mix Song $idx",
+                subtitle = "Artist $idx",
+                type = MusicItemType.SONG,
+                artists = listOf(MusicArtistRef("Artist $idx"))
+            )
+        }
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(width = 411.dp, height = 915.dp)) {
+                    HomeDiscoverScreen(
+                        uiState = MusicBrowserUiState(
+                            selectedMood = selectedMood,
+                            songMixes = sampleMixes,
+                            recLoadingInitial = false
+                        ),
+                        libraryState = UserLibraryState(),
+                        authUser = null,
+                        activeVideoId = null,
+                        isPlaying = false,
+                        activeTrackMetadata = null,
+                        activeTrackMetadataLoading = false,
+                        prefs = MusicUserPreferences(),
+                        onSelectMood = { selectedMood = it },
+                        onRefreshPrepend = {},
+                        onRetryDiscovery = {},
+                        onLoadMore = {},
+                        onLoadMoreSpotlight = {},
+                        onItemClick = { _, _ -> },
+                        onPlayAllMixes = {},
+                        onAddToQueue = {},
+                        onOpenTrackMenu = {},
+                        onOpenArtist = { _, _ -> },
+                        onOpenAlbum = { _, _ -> },
+                        onOpenAccount = {},
+                        onOpenListenTogether = { addClicks++ },
+                        onOpenSettings = { settingsClicks++ },
+                        onRetrySpotlightMetadata = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Initially collapsed showing "All", "Mood", and right action buttons (+ and Settings)
+        composeRule.onNodeWithTag("home_pill_all").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_pill_mood").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_add_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_settings_button").assertIsDisplayed()
+
+        val rightActionsBoundsInitial = composeRule.onNodeWithTag("home_right_actions_pill").getUnclippedBoundsInRoot()
+
+        // Expand mood rail -> + and Settings hide with animation and mood rail opens across the full space
+        composeRule.onNodeWithTag("home_pill_mood").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_expanded_mood_rail").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_right_actions_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_header_add_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_header_settings_button").assertDoesNotExist()
+        val expandedRailBounds = composeRule.onNodeWithTag("home_expanded_mood_rail").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expanded mood rail should span across the full space vacated by right action capsule",
+            expandedRailBounds.right >= rightActionsBoundsInitial.right - 2.dp
+        )
+
+        // Select a category ("Relax") -> collapses back into a compact pill next to "All" and restores + and Settings
+        composeRule.onNodeWithTag("home_mood_chip_relax").performClick()
+        composeRule.waitForIdle()
+        assertEquals("relax", selectedMood)
+        composeRule.onNodeWithTag("home_expanded_mood_rail").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_pill_mood").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_right_actions_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_add_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_header_settings_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Relax").assertIsDisplayed()
+
+        val allBounds = composeRule.onNodeWithTag("home_pill_all").getUnclippedBoundsInRoot()
+        val compactCategoryBounds = composeRule.onNodeWithTag("home_pill_mood").getUnclippedBoundsInRoot()
+        val rightActionsBounds = composeRule.onNodeWithTag("home_right_actions_pill").getUnclippedBoundsInRoot()
+        assertTrue("Selected category pill should sit next to All", compactCategoryBounds.left >= allBounds.right)
+        assertTrue(
+            "Selected category pill must keep breathing room before + and Settings actions",
+            compactCategoryBounds.right < rightActionsBounds.left
+        )
+
+        // Top action icons stay accessible and clickable
+        composeRule.onNodeWithTag("home_header_add_button").performClick()
+        composeRule.onNodeWithTag("home_header_settings_button").performClick()
+        assertEquals(1, addClicks)
+        assertEquals(1, settingsClicks)
+
+        // Tapping All switches back cleanly to "Mood"
+        composeRule.onNodeWithTag("home_pill_all").performClick()
+        composeRule.waitForIdle()
+        assertEquals("all", selectedMood)
+        composeRule.onNodeWithText("Mood").assertIsDisplayed()
     }
 }

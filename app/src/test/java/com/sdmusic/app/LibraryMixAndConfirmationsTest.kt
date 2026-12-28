@@ -155,7 +155,11 @@ class LibraryMixAndConfirmationsTest {
 
         assertTrue(composeRule.onAllNodesWithTag("mix_play_all_button").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("ENDLESS RADIO & MIXES").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithText("Mood Radio").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Mood Radio").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Relax").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Sleep").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Energize").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Feel good").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("Start Radio From").assertIsDisplayed()
     }
 

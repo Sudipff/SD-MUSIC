@@ -282,9 +282,9 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
-    fun liquidGlassIntensity_defaultsToOneNormalizesAndPersistsLocallyWithoutCloudOverwrite() = runBlocking {
-        assertEquals(1.0f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
-        assertEquals(1.0f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(Float.NaN), 0.001f)
+    fun liquidGlassIntensity_defaultsToFrostedStrongNormalizesAndPersistsLocallyWithoutCloudOverwrite() = runBlocking {
+        assertEquals(1.35f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
+        assertEquals(1.35f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(Float.NaN), 0.001f)
         assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(-0.5f), 0.001f)
         assertEquals(1.5f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(2.4f), 0.001f)
 
@@ -298,8 +298,8 @@ class BackgroundPlaybackBehaviorTest {
 
     @Test
     fun liquidGlassOpacity_defaultsNormalizesPersistsLocallyAndMapsFillAlphaIndependently() = runBlocking {
-        assertEquals(0.14f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
-        assertEquals(0.14f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(Float.NaN), 0.001f)
+        assertEquals(0.32f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
+        assertEquals(0.32f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(Float.NaN), 0.001f)
         assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(-0.3f), 0.001f)
         assertEquals(1.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(1.8f), 0.001f)
 
@@ -310,10 +310,12 @@ class BackgroundPlaybackBehaviorTest {
         prefsRepository.applyCloudPreferences(MusicUserPreferences(liquidGlassOpacity = 0.14f))
         assertEquals(0.55f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
 
-        // Verify resolveGlassFillAlpha preserves original defaults and spans 0%..100%
+        // Verify resolveGlassFillAlpha preserves anchor, spans 0%..100%, and provides balanced frosted default at 32%
         assertEquals(0.0f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 0.0f, isDark = true), 0.001f)
         assertEquals(0.14f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 0.14f, isDark = true), 0.001f)
         assertEquals(0.26f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.26f, 0.14f, isDark = false), 0.001f)
+        assertEquals(0.3095f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 0.32f, isDark = true), 0.005f)
+        assertEquals(0.4086f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.26f, 0.32f, isDark = false), 0.005f)
         assertEquals(0.95f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.14f, 1.0f, isDark = true), 0.001f)
         assertEquals(0.97f, com.sdmusic.app.ui.theme.resolveGlassFillAlpha(0.26f, 1.0f, isDark = false), 0.001f)
     }

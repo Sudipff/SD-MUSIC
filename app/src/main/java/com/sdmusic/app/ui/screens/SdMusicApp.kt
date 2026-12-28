@@ -1207,7 +1207,7 @@ private fun BottomOverlayHost(
         label = "bottom_nav_scroll_hide_progress"
     )
     val navReservedBottomDp = with(density) { navBarHeightPx.toDp() }
-    val dockedEndPaddingDp = (76.dp * navHideProgress.coerceAtLeast(0f))
+    val dockedEndPaddingDp = (64.dp * navHideProgress.coerceAtLeast(0f))
     val pendingRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
     val showUpdateBanner = pendingRestart != null && !updateState.showRestartDialog && !hideForKeyboard
 

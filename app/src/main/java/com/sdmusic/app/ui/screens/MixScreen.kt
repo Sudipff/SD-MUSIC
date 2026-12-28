@@ -1,12 +1,10 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,8 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.library.UserLibraryState
-import com.sdmusic.app.data.model.ActiveSourceKeys
-import com.sdmusic.app.data.model.HOME_MOOD_CHIPS
 import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.toQueueTrack
@@ -70,7 +66,6 @@ fun MixScreen(
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
 
-    val moodMixes = remember { HOME_MOOD_CHIPS.filter { it.id != "all" } }
     val excludedIds = remember(libraryState.dislikedIds, uiState.failedVideoIds, libraryState.offlineIds) {
         libraryState.dislikedIds + (uiState.failedVideoIds - libraryState.offlineIds)
     }
@@ -92,7 +87,7 @@ fun MixScreen(
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 60.dp)
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 54.dp)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -103,16 +98,16 @@ fun MixScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
-        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 16.dp else 20.dp
+        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 11.dp else 14.dp
         val useNavRail = LocalUseNavigationRail.current
         val bottomClearance = navBottom + if (useNavRail) {
-            if (hasActiveTrack) 92.dp else 20.dp
+            if (hasActiveTrack) 84.dp else 16.dp
         } else if (hasActiveTrack) {
-            if (responsive.isLandscapeCompactPhone) 94.dp else 162.dp
+            if (responsive.isLandscapeCompactPhone) 86.dp else 146.dp
         } else {
-            94.dp
+            86.dp
         }
-        val seedCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 148.dp
+        val seedCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 144.dp
 
         Box(
             modifier = Modifier
@@ -126,66 +121,15 @@ fun MixScreen(
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = effectiveHeaderTopPad + 6.dp,
+                    top = effectiveHeaderTopPad + 3.dp,
                     bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
-            // Mood Radio Pills
-            item(key = "mix_moods") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Mood Radio",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = hPad)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = hPad),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(moodMixes, key = { it.id }) { mood ->
-                            val selected = uiState.selectedMood == mood.id
-                            val isMoodActive = activeParentId == ActiveSourceKeys.mix(mood.id)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        when {
-                                            isMoodActive -> MaterialTheme.colorScheme.primary
-                                            selected -> Color(0xFF8FD3FE)
-                                            else -> MaterialTheme.colorScheme.surfaceVariant
-                                        }
-                                    )
-                                    .border(
-                                        width = if (isMoodActive) 2.dp else 0.dp,
-                                        color = if (isMoodActive) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f) else Color.Transparent,
-                                        shape = RoundedCornerShape(16.dp)
-                                    )
-                                    .clickable { onSelectMoodMix(mood.id) }
-                                    .padding(horizontal = 18.dp, vertical = 12.dp)
-                                    .testTag(if (isMoodActive) "active_mood_pill_${mood.id}" else "mood_pill_${mood.id}")
-                            ) {
-                                Text(
-                                    text = if (isMoodActive) "● ${mood.label}" else mood.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isMoodActive -> MaterialTheme.colorScheme.onPrimary
-                                        selected -> Color(0xFF0A1622)
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Quick Radio Seeds from user's tracks
             if (mixSeeds.isNotEmpty()) {
                 item(key = "mix_radio_seeds") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Start Radio From",
                             style = MaterialTheme.typography.titleLarge,
@@ -194,7 +138,7 @@ fun MixScreen(
                         )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
                                 val isSeedActive = track.videoId == activeVideoId
@@ -203,18 +147,18 @@ fun MixScreen(
                                         .width(seedCardSize)
                                         .activeTrackHighlight(isSeedActive, RoundedCornerShape(16.dp))
                                         .clickable { onStartRadio(track) }
-                                        .padding(if (isSeedActive) 6.dp else 0.dp)
+                                        .padding(if (isSeedActive) 4.dp else 0.dp)
                                         .then(
                                             if (isSeedActive) Modifier.testTag("active_seed_card_${track.videoId}")
                                             else Modifier
                                         ),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Box {
                                         ArtworkImage(
                                             url = track.thumbnail,
                                             contentDescription = track.title,
-                                            modifier = Modifier.size(if (isSeedActive) seedCardSize - 12.dp else seedCardSize),
+                                            modifier = Modifier.size(if (isSeedActive) seedCardSize - 8.dp else seedCardSize),
                                             shape = ArtworkShape.ROUNDED,
                                             decodeSizePx = 360
                                         )
@@ -306,7 +250,7 @@ fun MixScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowItems.forEach { item ->
                                 val isCurrent = item.videoId != null && item.videoId == activeVideoId
@@ -360,7 +304,7 @@ fun MixScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxWidth()
-                    .padding(horizontal = hPad, vertical = 9.dp),
+                    .padding(horizontal = hPad, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -411,16 +355,16 @@ private fun MixQueueTrackRow(
             .padding(
                 start = if (isCurrent) 8.dp else hPad,
                 end = if (isCurrent) 4.dp else hPad,
-                top = 6.dp,
-                bottom = 6.dp
+                top = 4.dp,
+                bottom = 4.dp
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ArtworkImage(
             url = item.thumbnail,
             contentDescription = item.title,
-            modifier = Modifier.size(52.dp),
+            modifier = Modifier.size(50.dp),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 180
         )

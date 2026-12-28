@@ -139,8 +139,8 @@ class ActivePlaybackHighlightTest {
             }
         }
 
-        composeRule.onNodeWithTag("active_mood_pill_focus").assertIsDisplayed()
-        composeRule.onNodeWithText("● Focus").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_seed_card_xyz987uvw65").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("active_mood_pill_focus").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PAUSED").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("ACTIVE").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PLAYING").fetchSemanticsNodes().isEmpty())

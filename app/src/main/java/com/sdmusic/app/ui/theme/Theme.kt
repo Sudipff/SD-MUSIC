@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.R
 import com.sdmusic.app.data.model.AppThemeMode
+import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.ui.motion.SdMotion
 
 val SdIndigo = Color(0xFF4F46E5)
@@ -214,16 +215,20 @@ private fun animatedColorScheme(target: ColorScheme): ColorScheme = target.copy(
     outline = animateThemeColor(target.outline, "theme_outline")
 )
 
-val LocalLiquidGlassIntensity = androidx.compose.runtime.compositionLocalOf { 1.0f }
-val LocalLiquidGlassOpacity = androidx.compose.runtime.compositionLocalOf { 0.14f }
+val LocalLiquidGlassIntensity = androidx.compose.runtime.compositionLocalOf {
+    MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+}
+val LocalLiquidGlassOpacity = androidx.compose.runtime.compositionLocalOf {
+    MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+}
 
 private const val GLOBAL_FONT_SCALE_BOOST = 1.03f
 
 @Composable
 fun SdMusicTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    liquidGlassIntensity: Float = 1.0f,
-    liquidGlassOpacity: Float = 0.14f,
+    liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
+    liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themeMode) {
@@ -256,12 +261,12 @@ fun SdMusicTheme(
     val clampedGlassIntensity = if (liquidGlassIntensity.isFinite()) {
         liquidGlassIntensity.coerceIn(0f, 1.5f)
     } else {
-        1.0f
+        MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
     }
     val clampedGlassOpacity = if (liquidGlassOpacity.isFinite()) {
         liquidGlassOpacity.coerceIn(0f, 1.0f)
     } else {
-        0.14f
+        MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
     }
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
