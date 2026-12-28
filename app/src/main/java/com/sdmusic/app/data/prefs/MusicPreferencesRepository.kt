@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -40,7 +41,9 @@ import java.io.IOException
 
 private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "sd_music_preferences_v1",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+    corruptionHandler = ReplaceFileCorruptionHandler {
+        MusicPreferencesRepository.restoreBackupPreferencesOrEmpty()
+    }
 )
 
 @Immutable
@@ -116,23 +119,41 @@ class MusicPreferencesRepository(private val context: Context) {
     @Volatile
     private var cachedLocalPreferencesUpdatedAtMs: Long = 0L
 
+    @Volatile
+    private var backupSeededFromDataStore: Boolean = false
+
+    init {
+        registerAppContext(context)
+    }
+
     val preferencesFlow: Flow<MusicUserPreferences> = context.musicPrefsDataStore.data
         .catch { err ->
             if (err is IOException) emit(emptyPreferences()) else throw err
         }
         .map { prefs ->
-            val source = MusicSearchSource.fromValue(prefs[Keys.SEARCH_SOURCE])
+            val backup = backupPrefs(context)
+            val source = MusicSearchSource.fromValue(
+                prefs[Keys.SEARCH_SOURCE] ?: backup.getString(BK_SEARCH_SOURCE, null)
+            )
             val rawLangs = prefs[Keys.SELECTED_LANGUAGES]
+                ?: backup.getString(BK_SELECTED_LANGUAGES, null)
             val languages = if (rawLangs == null) {
                 DEFAULT_MUSIC_LANGUAGES
             } else {
                 normalizeMusicLanguages(rawLangs.split(","))
             }
-            val quality = normalizeAudioQuality(prefs[Keys.PREFERRED_AUDIO_QUALITY] ?: 64)
-            val theme = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
-            val appMode = AppMode.fromValue(prefs[Keys.APP_MODE])
+            val quality = normalizeAudioQuality(
+                prefs[Keys.PREFERRED_AUDIO_QUALITY]
+                    ?: if (backup.contains(BK_AUDIO_QUALITY)) backup.getInt(BK_AUDIO_QUALITY, 64) else 64
+            )
+            val themeRaw = prefs[Keys.THEME_MODE] ?: backup.getString(BK_THEME_MODE, null)
+            val theme = themeRaw?.let { AppThemeMode.fromValue(it) } ?: AppThemeMode.DARK
+            val appMode = AppMode.fromValue(
+                prefs[Keys.APP_MODE] ?: backup.getString(BK_APP_MODE, null)
+            )
             val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
-            val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] ?: false
+            val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED]
+                ?: if (backup.contains(BK_KEEP_PLAYBACK)) backup.getBoolean(BK_KEEP_PLAYBACK, false) else false
 
             MusicUserPreferences(
                 searchSource = source,
@@ -141,28 +162,58 @@ class MusicPreferencesRepository(private val context: Context) {
                 themeMode = theme,
                 appMode = appMode,
                 favoriteTrackIds = favorites,
-                nowPlayingStyle = NowPlayingStyle.fromValue(prefs[Keys.NOW_PLAYING_STYLE]),
-                appIconStyle = AppIconStyle.fromValue(prefs[Keys.APP_ICON_STYLE]),
-                lyricsStyle = LyricsStyle.fromValue(prefs[Keys.LYRICS_STYLE]),
-                animatedLyricsBackground = prefs[Keys.ANIMATED_LYRICS_BG] ?: true,
-                pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT] ?: false,
-                endlessQueue = prefs[Keys.ENDLESS_QUEUE] ?: true,
-                strictPlaylistMatch = prefs[Keys.STRICT_PLAYLIST_MATCH] ?: true,
+                nowPlayingStyle = NowPlayingStyle.fromValue(
+                    prefs[Keys.NOW_PLAYING_STYLE] ?: backup.getString(BK_NOW_PLAYING_STYLE, null)
+                ),
+                appIconStyle = AppIconStyle.fromValue(
+                    prefs[Keys.APP_ICON_STYLE] ?: backup.getString(BK_APP_ICON_STYLE, null)
+                ),
+                lyricsStyle = LyricsStyle.fromValue(
+                    prefs[Keys.LYRICS_STYLE] ?: backup.getString(BK_LYRICS_STYLE, null)
+                ),
+                animatedLyricsBackground = prefs[Keys.ANIMATED_LYRICS_BG]
+                    ?: if (backup.contains(BK_ANIMATED_LYRICS_BG)) backup.getBoolean(BK_ANIMATED_LYRICS_BG, true) else true,
+                pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT]
+                    ?: if (backup.contains(BK_PULSE_TO_BEAT)) backup.getBoolean(BK_PULSE_TO_BEAT, false) else false,
+                endlessQueue = prefs[Keys.ENDLESS_QUEUE]
+                    ?: if (backup.contains(BK_ENDLESS_QUEUE)) backup.getBoolean(BK_ENDLESS_QUEUE, true) else true,
+                strictPlaylistMatch = prefs[Keys.STRICT_PLAYLIST_MATCH]
+                    ?: if (backup.contains(BK_STRICT_PLAYLIST_MATCH)) backup.getBoolean(BK_STRICT_PLAYBACK_MATCH, true) else true,
                 keepPlaybackWhenAppClosed = keepPlayback,
-                mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER]),
+                mainLyricsProvider = LyricsProviderPreference.fromValue(
+                    prefs[Keys.MAIN_LYRICS_PROVIDER] ?: backup.getString(BK_MAIN_LYRICS_PROVIDER, null)
+                ),
                 liquidGlassIntensity = normalizeLiquidGlassIntensity(
-                    prefs[Keys.LIQUID_GLASS_INTENSITY] ?: DEFAULT_LIQUID_GLASS_INTENSITY
+                    prefs[Keys.LIQUID_GLASS_INTENSITY]
+                        ?: if (backup.contains(BK_LIQUID_GLASS_INTENSITY)) {
+                            backup.getFloat(BK_LIQUID_GLASS_INTENSITY, DEFAULT_LIQUID_GLASS_INTENSITY)
+                        } else {
+                            DEFAULT_LIQUID_GLASS_INTENSITY
+                        }
                 ),
                 liquidGlassOpacity = normalizeLiquidGlassOpacity(
-                    prefs[Keys.LIQUID_GLASS_OPACITY] ?: DEFAULT_LIQUID_GLASS_OPACITY
+                    prefs[Keys.LIQUID_GLASS_OPACITY]
+                        ?: if (backup.contains(BK_LIQUID_GLASS_OPACITY)) {
+                            backup.getFloat(BK_LIQUID_GLASS_OPACITY, DEFAULT_LIQUID_GLASS_OPACITY)
+                        } else {
+                            DEFAULT_LIQUID_GLASS_OPACITY
+                        }
                 ),
-                autoSaveSongsEnabled = prefs[Keys.AUTO_SAVE_SONGS_ENABLED] ?: false,
-                autoSaveSongsMode = AutoSaveSongsMode.fromValue(prefs[Keys.AUTO_SAVE_SONGS_MODE]),
-                skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false
+                autoSaveSongsEnabled = prefs[Keys.AUTO_SAVE_SONGS_ENABLED]
+                    ?: if (backup.contains(BK_AUTO_SAVE_ENABLED)) backup.getBoolean(BK_AUTO_SAVE_ENABLED, false) else false,
+                autoSaveSongsMode = AutoSaveSongsMode.fromValue(
+                    prefs[Keys.AUTO_SAVE_SONGS_MODE] ?: backup.getString(BK_AUTO_SAVE_MODE, null)
+                ),
+                skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED]
+                    ?: if (backup.contains(BK_SKIP_SILENCE)) backup.getBoolean(BK_SKIP_SILENCE, false) else false
             )
         }
         .distinctUntilChanged()
         .onEach { mapped ->
+            if (!backupSeededFromDataStore) {
+                backupSeededFromDataStore = true
+                seedBackupIfMissing(context, mapped)
+            }
             if (lastSyncedKeepPlaybackFlag != mapped.keepPlaybackWhenAppClosed) {
                 lastSyncedKeepPlaybackFlag = mapped.keepPlaybackWhenAppClosed
                 setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = true)
@@ -176,6 +227,7 @@ class MusicPreferencesRepository(private val context: Context) {
         val next = maxOf(this[Keys.PREFS_UPDATED_AT_MS] ?: 0L, editedAtMs.coerceAtLeast(0L))
         this[Keys.PREFS_UPDATED_AT_MS] = next
         cachedLocalPreferencesUpdatedAtMs = maxOf(cachedLocalPreferencesUpdatedAtMs, next)
+        writeBackup(context) { putLong(BK_UPDATED_AT_MS, next) }
     }
 
     suspend fun getLocalPreferencesUpdatedAtMs(): Long {
@@ -184,10 +236,21 @@ class MusicPreferencesRepository(private val context: Context) {
         } catch (e: IOException) {
             0L
         }
-        return maxOf(cachedLocalPreferencesUpdatedAtMs, stored)
+        val backedUp = runCatching { backupPrefs(context).getLong(BK_UPDATED_AT_MS, 0L) }.getOrDefault(0L)
+        return maxOf(cachedLocalPreferencesUpdatedAtMs, stored, backedUp)
+    }
+
+    suspend fun hasSavedLocalPreferences(): Boolean {
+        val dsHasKeys = runCatching {
+            val keys = context.musicPrefsDataStore.data.first().asMap().keys
+            keys.any { it != Keys.FAVORITE_TRACK_IDS }
+        }.getOrDefault(false)
+        if (dsHasKeys) return true
+        return runCatching { backupPrefs(context).all.isNotEmpty() }.getOrDefault(false)
     }
 
     suspend fun setSearchSource(source: MusicSearchSource, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_SEARCH_SOURCE, source.apiValue) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SEARCH_SOURCE] = source.apiValue
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -196,8 +259,10 @@ class MusicPreferencesRepository(private val context: Context) {
 
     suspend fun setSelectedLanguages(languages: List<String>, editedAtMs: Long = System.currentTimeMillis()) {
         val normalized = normalizeMusicLanguages(languages)
+        val encoded = normalized.joinToString(",")
+        writeBackup(context) { putString(BK_SELECTED_LANGUAGES, encoded) }
         context.musicPrefsDataStore.edit { prefs ->
-            prefs[Keys.SELECTED_LANGUAGES] = normalized.joinToString(",")
+            prefs[Keys.SELECTED_LANGUAGES] = encoded
             prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
@@ -207,6 +272,7 @@ class MusicPreferencesRepository(private val context: Context) {
         var updated: List<String> = emptyList()
         context.musicPrefsDataStore.edit { prefs ->
             val rawCurrent = prefs[Keys.SELECTED_LANGUAGES]
+                ?: backupPrefs(context).getString(BK_SELECTED_LANGUAGES, null)
             val current = if (rawCurrent == null) {
                 DEFAULT_MUSIC_LANGUAGES
             } else {
@@ -218,7 +284,9 @@ class MusicPreferencesRepository(private val context: Context) {
                 normalizeMusicLanguages(current + cleanId)
             }
             updated = next
-            prefs[Keys.SELECTED_LANGUAGES] = next.joinToString(",")
+            val encoded = next.joinToString(",")
+            prefs[Keys.SELECTED_LANGUAGES] = encoded
+            writeBackup(context) { putString(BK_SELECTED_LANGUAGES, encoded) }
             prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
         return updated
@@ -226,6 +294,7 @@ class MusicPreferencesRepository(private val context: Context) {
 
     suspend fun setPreferredAudioQuality(kbps: Int, editedAtMs: Long = System.currentTimeMillis()) {
         val safeQuality = normalizeAudioQuality(kbps)
+        writeBackup(context) { putInt(BK_AUDIO_QUALITY, safeQuality) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.PREFERRED_AUDIO_QUALITY] = safeQuality
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -233,6 +302,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: AppThemeMode, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_THEME_MODE, mode.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -240,6 +310,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAppMode(mode: AppMode, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_APP_MODE, mode.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_MODE] = mode.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -247,6 +318,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setNowPlayingStyle(style: NowPlayingStyle, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_NOW_PLAYING_STYLE, style.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.NOW_PLAYING_STYLE] = style.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -254,6 +326,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAppIconStyle(style: AppIconStyle, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_APP_ICON_STYLE, style.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_ICON_STYLE] = style.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -261,6 +334,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setLyricsStyle(style: LyricsStyle, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_LYRICS_STYLE, style.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.LYRICS_STYLE] = style.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -268,6 +342,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAnimatedLyricsBackground(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_ANIMATED_LYRICS_BG, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.ANIMATED_LYRICS_BG] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -275,6 +350,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPulseToTheBeat(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_PULSE_TO_BEAT, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.PULSE_TO_BEAT] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -282,6 +358,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setEndlessQueue(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_ENDLESS_QUEUE, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.ENDLESS_QUEUE] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -289,6 +366,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setStrictPlaylistMatch(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_STRICT_PLAYBACK_MATCH, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.STRICT_PLAYLIST_MATCH] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -298,6 +376,7 @@ class MusicPreferencesRepository(private val context: Context) {
     suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         lastSyncedKeepPlaybackFlag = enabled
         setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
+        writeBackup(context) { putBoolean(BK_KEEP_PLAYBACK, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -305,6 +384,7 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setMainLyricsProvider(provider: LyricsProviderPreference, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putString(BK_MAIN_LYRICS_PROVIDER, provider.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.MAIN_LYRICS_PROVIDER] = provider.value
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -313,6 +393,7 @@ class MusicPreferencesRepository(private val context: Context) {
 
     suspend fun setLiquidGlassIntensity(intensity: Float) {
         val safeValue = normalizeLiquidGlassIntensity(intensity)
+        writeBackup(context) { putFloat(BK_LIQUID_GLASS_INTENSITY, safeValue) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.LIQUID_GLASS_INTENSITY] = safeValue
         }
@@ -320,24 +401,28 @@ class MusicPreferencesRepository(private val context: Context) {
 
     suspend fun setLiquidGlassOpacity(opacity: Float) {
         val safeValue = normalizeLiquidGlassOpacity(opacity)
+        writeBackup(context) { putFloat(BK_LIQUID_GLASS_OPACITY, safeValue) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.LIQUID_GLASS_OPACITY] = safeValue
         }
     }
 
     suspend fun setAutoSaveSongsEnabled(enabled: Boolean) {
+        writeBackup(context) { putBoolean(BK_AUTO_SAVE_ENABLED, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.AUTO_SAVE_SONGS_ENABLED] = enabled
         }
     }
 
     suspend fun setAutoSaveSongsMode(mode: AutoSaveSongsMode) {
+        writeBackup(context) { putString(BK_AUTO_SAVE_MODE, mode.value) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.AUTO_SAVE_SONGS_MODE] = mode.value
         }
     }
 
     suspend fun setSkipSilenceEnabled(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_SKIP_SILENCE, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SKIP_SILENCE_ENABLED] = enabled
             prefs.touchPreferencesUpdatedAt(editedAtMs)
@@ -374,6 +459,26 @@ class MusicPreferencesRepository(private val context: Context) {
         val safeQuality = normalizeAudioQuality(cloud.preferredAudioQuality)
         lastSyncedKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
         setKeepPlaybackWhenAppClosedSync(context, cloud.keepPlaybackWhenAppClosed, commit = true)
+        writeBackup(context) {
+            putString(BK_SEARCH_SOURCE, cloud.searchSource.apiValue)
+            putString(BK_SELECTED_LANGUAGES, normalizedLanguages.joinToString(","))
+            putInt(BK_AUDIO_QUALITY, safeQuality)
+            putString(BK_THEME_MODE, cloud.themeMode.value)
+            putString(BK_APP_MODE, cloud.appMode.value)
+            putString(BK_NOW_PLAYING_STYLE, cloud.nowPlayingStyle.value)
+            putString(BK_APP_ICON_STYLE, cloud.appIconStyle.value)
+            putString(BK_LYRICS_STYLE, cloud.lyricsStyle.value)
+            putBoolean(BK_ANIMATED_LYRICS_BG, cloud.animatedLyricsBackground)
+            putBoolean(BK_PULSE_TO_BEAT, cloud.pulseToTheBeat)
+            putBoolean(BK_ENDLESS_QUEUE, cloud.endlessQueue)
+            putBoolean(BK_STRICT_PLAYBACK_MATCH, cloud.strictPlaylistMatch)
+            putBoolean(BK_KEEP_PLAYBACK, cloud.keepPlaybackWhenAppClosed)
+            putString(BK_MAIN_LYRICS_PROVIDER, cloud.mainLyricsProvider.value)
+            putBoolean(BK_SKIP_SILENCE, cloud.skipSilenceEnabled)
+            if (cloudUpdatedAtMs > 0L) {
+                putLong(BK_UPDATED_AT_MS, cloudUpdatedAtMs)
+            }
+        }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SEARCH_SOURCE] = cloud.searchSource.apiValue
             prefs[Keys.SELECTED_LANGUAGES] = normalizedLanguages.joinToString(",")
@@ -399,7 +504,9 @@ class MusicPreferencesRepository(private val context: Context) {
     suspend fun resetToDefaults() {
         lastSyncedKeepPlaybackFlag = false
         cachedLocalPreferencesUpdatedAtMs = 0L
+        backupSeededFromDataStore = false
         setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+        runCatching { backupPrefs(context).edit().clear().commit() }
         context.musicPrefsDataStore.edit { prefs ->
             prefs.clear()
         }
@@ -426,6 +533,126 @@ class MusicPreferencesRepository(private val context: Context) {
 
         private const val SERVICE_FLAGS_PREFS = "sd_music_service_flags"
         private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed_v2"
+
+        private const val PREFS_BACKUP_NAME = "sd_music_prefs_backup_v1"
+        private const val BK_SEARCH_SOURCE = "search_source"
+        private const val BK_SELECTED_LANGUAGES = "selected_languages"
+        private const val BK_AUDIO_QUALITY = "audio_quality"
+        private const val BK_THEME_MODE = "theme_mode"
+        private const val BK_APP_MODE = "app_mode"
+        private const val BK_NOW_PLAYING_STYLE = "now_playing_style"
+        private const val BK_APP_ICON_STYLE = "app_icon_style"
+        private const val BK_LYRICS_STYLE = "lyrics_style"
+        private const val BK_ANIMATED_LYRICS_BG = "animated_lyrics_bg"
+        private const val BK_PULSE_TO_BEAT = "pulse_to_beat"
+        private const val BK_ENDLESS_QUEUE = "endless_queue"
+        private const val BK_STRICT_PLAYLIST_MATCH = "strict_playlist_match"
+        private const val BK_STRICT_PLAYBACK_MATCH = BK_STRICT_PLAYLIST_MATCH
+        private const val BK_KEEP_PLAYBACK = "keep_playback"
+        private const val BK_MAIN_LYRICS_PROVIDER = "main_lyrics_provider"
+        private const val BK_LIQUID_GLASS_INTENSITY = "liquid_glass_intensity"
+        private const val BK_LIQUID_GLASS_OPACITY = "liquid_glass_opacity"
+        private const val BK_AUTO_SAVE_ENABLED = "auto_save_enabled"
+        private const val BK_AUTO_SAVE_MODE = "auto_save_mode"
+        private const val BK_SKIP_SILENCE = "skip_silence"
+        private const val BK_UPDATED_AT_MS = "updated_at_ms"
+
+        @Volatile
+        private var appContextForBackup: Context? = null
+
+        fun registerAppContext(context: Context) {
+            appContextForBackup = context.applicationContext
+        }
+
+        private fun backupPrefs(context: Context) =
+            context.applicationContext.getSharedPreferences(PREFS_BACKUP_NAME, Context.MODE_PRIVATE)
+
+        private fun writeBackup(
+            context: Context,
+            block: android.content.SharedPreferences.Editor.() -> Unit
+        ) {
+            runCatching {
+                backupPrefs(context).edit().apply(block).commit()
+            }
+        }
+
+        private fun seedBackupIfMissing(context: Context, mapped: MusicUserPreferences) {
+            runCatching {
+                val backup = backupPrefs(context)
+                if (backup.all.isNotEmpty()) return@runCatching
+                val defaults = MusicUserPreferences()
+                if (mapped.sameSettingsAs(defaults) &&
+                    mapped.liquidGlassIntensity == defaults.liquidGlassIntensity &&
+                    mapped.liquidGlassOpacity == defaults.liquidGlassOpacity &&
+                    mapped.autoSaveSongsEnabled == defaults.autoSaveSongsEnabled &&
+                    mapped.autoSaveSongsMode == defaults.autoSaveSongsMode
+                ) {
+                    return@runCatching
+                }
+                backup.edit()
+                    .putString(BK_SEARCH_SOURCE, mapped.searchSource.apiValue)
+                    .putString(BK_SELECTED_LANGUAGES, normalizeMusicLanguages(mapped.selectedLanguages).joinToString(","))
+                    .putInt(BK_AUDIO_QUALITY, normalizeAudioQuality(mapped.preferredAudioQuality))
+                    .putString(BK_THEME_MODE, mapped.themeMode.value)
+                    .putString(BK_APP_MODE, mapped.appMode.value)
+                    .putString(BK_NOW_PLAYING_STYLE, mapped.nowPlayingStyle.value)
+                    .putString(BK_APP_ICON_STYLE, mapped.appIconStyle.value)
+                    .putString(BK_LYRICS_STYLE, mapped.lyricsStyle.value)
+                    .putBoolean(BK_ANIMATED_LYRICS_BG, mapped.animatedLyricsBackground)
+                    .putBoolean(BK_PULSE_TO_BEAT, mapped.pulseToTheBeat)
+                    .putBoolean(BK_ENDLESS_QUEUE, mapped.endlessQueue)
+                    .putBoolean(BK_STRICT_PLAYLIST_MATCH, mapped.strictPlaylistMatch)
+                    .putBoolean(BK_KEEP_PLAYBACK, mapped.keepPlaybackWhenAppClosed)
+                    .putString(BK_MAIN_LYRICS_PROVIDER, mapped.mainLyricsProvider.value)
+                    .putFloat(BK_LIQUID_GLASS_INTENSITY, normalizeLiquidGlassIntensity(mapped.liquidGlassIntensity))
+                    .putFloat(BK_LIQUID_GLASS_OPACITY, normalizeLiquidGlassOpacity(mapped.liquidGlassOpacity))
+                    .putBoolean(BK_AUTO_SAVE_ENABLED, mapped.autoSaveSongsEnabled)
+                    .putString(BK_AUTO_SAVE_MODE, mapped.autoSaveSongsMode.value)
+                    .putBoolean(BK_SKIP_SILENCE, mapped.skipSilenceEnabled)
+                    .commit()
+            }
+        }
+
+        internal fun restoreBackupPreferencesOrEmpty(): Preferences {
+            val ctx = appContextForBackup ?: return emptyPreferences()
+            val backup = runCatching { backupPrefs(ctx) }.getOrNull() ?: return emptyPreferences()
+            if (backup.all.isEmpty()) return emptyPreferences()
+            val restored = mutablePreferencesOf()
+            backup.getString(BK_SEARCH_SOURCE, null)?.let { restored[Keys.SEARCH_SOURCE] = it }
+            backup.getString(BK_SELECTED_LANGUAGES, null)?.let { restored[Keys.SELECTED_LANGUAGES] = it }
+            if (backup.contains(BK_AUDIO_QUALITY)) restored[Keys.PREFERRED_AUDIO_QUALITY] = backup.getInt(BK_AUDIO_QUALITY, 64)
+            backup.getString(BK_THEME_MODE, null)?.let { restored[Keys.THEME_MODE] = it }
+            backup.getString(BK_APP_MODE, null)?.let { restored[Keys.APP_MODE] = it }
+            backup.getString(BK_NOW_PLAYING_STYLE, null)?.let { restored[Keys.NOW_PLAYING_STYLE] = it }
+            backup.getString(BK_APP_ICON_STYLE, null)?.let { restored[Keys.APP_ICON_STYLE] = it }
+            backup.getString(BK_LYRICS_STYLE, null)?.let { restored[Keys.LYRICS_STYLE] = it }
+            if (backup.contains(BK_ANIMATED_LYRICS_BG)) restored[Keys.ANIMATED_LYRICS_BG] = backup.getBoolean(BK_ANIMATED_LYRICS_BG, true)
+            if (backup.contains(BK_PULSE_TO_BEAT)) restored[Keys.PULSE_TO_BEAT] = backup.getBoolean(BK_PULSE_TO_BEAT, false)
+            if (backup.contains(BK_ENDLESS_QUEUE)) restored[Keys.ENDLESS_QUEUE] = backup.getBoolean(BK_ENDLESS_QUEUE, true)
+            if (backup.contains(BK_STRICT_PLAYLIST_MATCH)) restored[Keys.STRICT_PLAYLIST_MATCH] = backup.getBoolean(BK_STRICT_PLAYLIST_MATCH, true)
+            if (backup.contains(BK_KEEP_PLAYBACK)) restored[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = backup.getBoolean(BK_KEEP_PLAYBACK, false)
+            backup.getString(BK_MAIN_LYRICS_PROVIDER, null)?.let { restored[Keys.MAIN_LYRICS_PROVIDER] = it }
+            if (backup.contains(BK_LIQUID_GLASS_INTENSITY)) {
+                restored[Keys.LIQUID_GLASS_INTENSITY] = normalizeLiquidGlassIntensity(
+                    backup.getFloat(BK_LIQUID_GLASS_INTENSITY, DEFAULT_LIQUID_GLASS_INTENSITY)
+                )
+            }
+            if (backup.contains(BK_LIQUID_GLASS_OPACITY)) {
+                restored[Keys.LIQUID_GLASS_OPACITY] = normalizeLiquidGlassOpacity(
+                    backup.getFloat(BK_LIQUID_GLASS_OPACITY, DEFAULT_LIQUID_GLASS_OPACITY)
+                )
+            }
+            if (backup.contains(BK_AUTO_SAVE_ENABLED)) restored[Keys.AUTO_SAVE_SONGS_ENABLED] = backup.getBoolean(BK_AUTO_SAVE_ENABLED, false)
+            backup.getString(BK_AUTO_SAVE_MODE, null)?.let { restored[Keys.AUTO_SAVE_SONGS_MODE] = it }
+            if (backup.contains(BK_SKIP_SILENCE)) restored[Keys.SKIP_SILENCE_ENABLED] = backup.getBoolean(BK_SKIP_SILENCE, false)
+            if (backup.contains(BK_UPDATED_AT_MS)) restored[Keys.PREFS_UPDATED_AT_MS] = backup.getLong(BK_UPDATED_AT_MS, 0L)
+            return restored
+        }
+
+        fun readBackedUpAppIconStyle(context: Context): AppIconStyle? = runCatching {
+            val raw = backupPrefs(context).getString(BK_APP_ICON_STYLE, null) ?: return@runCatching null
+            AppIconStyle.fromValue(raw)
+        }.getOrNull()
 
         fun isKeepPlaybackWhenAppClosedSync(context: Context): Boolean {
             val appCtx = context.applicationContext

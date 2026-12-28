@@ -589,7 +589,8 @@ data class CloudUserSettings(
     val updatedAtMs: Long = 0L,
     val hasStrictPlaylistMatch: Boolean = true,
     val hasKeepPlaybackWhenAppClosed: Boolean = true,
-    val hasSkipSilenceEnabled: Boolean = true
+    val hasSkipSilenceEnabled: Boolean = true,
+    val presentFields: Set<String>? = null
 )
 
 data class CloudAccountSnapshot(

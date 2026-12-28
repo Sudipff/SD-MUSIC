@@ -647,7 +647,8 @@ class FirestoreUserDataRepository(
                                 updatedAtMs = it.preferencesUpdatedAtMs,
                                 hasStrictPlaylistMatch = snapshot.contains("strictPlaylistMatch"),
                                 hasKeepPlaybackWhenAppClosed = snapshot.contains("keepPlaybackWhenAppClosed"),
-                                hasSkipSilenceEnabled = snapshot.contains("skipSilenceEnabled")
+                                hasSkipSilenceEnabled = snapshot.contains("skipSilenceEnabled"),
+                                presentFields = snapshot.data?.keys?.toSet()
                             )
                         }
                     }
@@ -815,7 +816,8 @@ class FirestoreUserDataRepository(
                             updatedAtMs = it.preferencesUpdatedAtMs,
                             hasStrictPlaylistMatch = prefsSnap.contains("strictPlaylistMatch"),
                             hasKeepPlaybackWhenAppClosed = prefsSnap.contains("keepPlaybackWhenAppClosed"),
-                            hasSkipSilenceEnabled = prefsSnap.contains("skipSilenceEnabled")
+                            hasSkipSilenceEnabled = prefsSnap.contains("skipSilenceEnabled"),
+                            presentFields = prefsSnap.data?.keys?.toSet()
                         )
                     }
                 } else {

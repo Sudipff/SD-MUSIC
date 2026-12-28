@@ -22,6 +22,15 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
 
         AppUpdateManager.onPackageReplaced(appContext)
+        runCatching {
+            val savedIcon = com.sdmusic.app.data.prefs.MusicPreferencesRepository
+                .readBackedUpAppIconStyle(appContext)
+            if (savedIcon != null &&
+                !com.sdmusic.app.core.platform.AppIconSwitcher.isStyleActive(appContext, savedIcon)
+            ) {
+                com.sdmusic.app.core.platform.AppIconSwitcher.apply(appContext, savedIcon)
+            }
+        }
 
         val launchIntent = appContext.packageManager
             .getLaunchIntentForPackage(appContext.packageName)

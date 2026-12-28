@@ -1004,22 +1004,26 @@ class MusicViewModel(
                                 preferencesRepository.getLocalPreferencesUpdatedAtMs()
                             )
                             lastLocalPreferencesEditMs = localEditMs
-                            val isStaleSnapshot = isCloudPreferencesSnapshotStale(
-                                localUpdatedAtMs = localEditMs,
-                                remoteUpdatedAtMs = remoteSettings.updatedAtMs
-                            )
+                            val hasLocalSaved = preferencesRepository.hasSavedLocalPreferences()
+                            val unTimestampedRemoteOverLocal =
+                                localEditMs == 0L && remoteSettings.updatedAtMs == 0L && hasLocalSaved
+                            val isStaleSnapshot = unTimestampedRemoteOverLocal ||
+                                isCloudPreferencesSnapshotStale(
+                                    localUpdatedAtMs = localEditMs,
+                                    remoteUpdatedAtMs = remoteSettings.updatedAtMs
+                                )
                             val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
                             if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
                                 preferencesRepository.applyCloudPreferences(
                                     cloud = mergedCloudPrefs,
                                     cloudUpdatedAtMs = remoteSettings.updatedAtMs
                                 )
-                            } else if (firstSnapshot && localEditMs > remoteSettings.updatedAtMs) {
+                            } else if (firstSnapshot && (localEditMs > remoteSettings.updatedAtMs || unTimestampedRemoteOverLocal)) {
                                 firestoreUserDataRepository.savePreferences(
                                     userId = uid,
                                     prefs = currentPrefs,
                                     displayName = authClient.currentUser()?.displayName,
-                                    updatedAtMs = localEditMs
+                                    updatedAtMs = if (localEditMs > 0L) localEditMs else System.currentTimeMillis()
                                 )
                             }
                             val cloudName = remoteSettings.displayName
@@ -4659,22 +4663,26 @@ class MusicViewModel(
                         preferencesRepository.getLocalPreferencesUpdatedAtMs()
                     )
                     lastLocalPreferencesEditMs = localEditMs
-                    val isStaleSnapshot = isCloudPreferencesSnapshotStale(
-                        localUpdatedAtMs = localEditMs,
-                        remoteUpdatedAtMs = remoteSettings.updatedAtMs
-                    )
+                    val hasLocalSaved = preferencesRepository.hasSavedLocalPreferences()
+                    val unTimestampedRemoteOverLocal =
+                        localEditMs == 0L && remoteSettings.updatedAtMs == 0L && hasLocalSaved
+                    val isStaleSnapshot = unTimestampedRemoteOverLocal ||
+                        isCloudPreferencesSnapshotStale(
+                            localUpdatedAtMs = localEditMs,
+                            remoteUpdatedAtMs = remoteSettings.updatedAtMs
+                        )
                     val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
                     if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
                         preferencesRepository.applyCloudPreferences(
                             cloud = mergedCloudPrefs,
                             cloudUpdatedAtMs = remoteSettings.updatedAtMs
                         )
-                    } else if (localEditMs > remoteSettings.updatedAtMs) {
+                    } else if (localEditMs > remoteSettings.updatedAtMs || unTimestampedRemoteOverLocal) {
                         firestoreUserDataRepository.savePreferences(
                             uid,
                             currentPrefs,
                             user.displayName,
-                            updatedAtMs = localEditMs
+                            updatedAtMs = if (localEditMs > 0L) localEditMs else System.currentTimeMillis()
                         )
                     }
                 }
@@ -4913,23 +4921,40 @@ class MusicViewModel(
         internal fun mergeRemotePreferences(
             currentPrefs: MusicUserPreferences,
             remoteSettings: CloudUserSettings
-        ): MusicUserPreferences = remoteSettings.prefs.copy(
-            strictPlaylistMatch = if (remoteSettings.hasStrictPlaylistMatch) {
-                remoteSettings.prefs.strictPlaylistMatch
-            } else {
-                currentPrefs.strictPlaylistMatch
-            },
-            keepPlaybackWhenAppClosed = if (remoteSettings.hasKeepPlaybackWhenAppClosed) {
-                remoteSettings.prefs.keepPlaybackWhenAppClosed
-            } else {
-                currentPrefs.keepPlaybackWhenAppClosed
-            },
-            skipSilenceEnabled = if (remoteSettings.hasSkipSilenceEnabled) {
-                remoteSettings.prefs.skipSilenceEnabled
-            } else {
-                currentPrefs.skipSilenceEnabled
-            }
-        )
+        ): MusicUserPreferences {
+            val fields = remoteSettings.presentFields
+            fun has(field: String): Boolean = fields == null || field in fields
+            val remote = remoteSettings.prefs
+            return currentPrefs.copy(
+                searchSource = if (has("searchSource")) remote.searchSource else currentPrefs.searchSource,
+                selectedLanguages = if (has("selectedLanguages")) remote.selectedLanguages else currentPrefs.selectedLanguages,
+                preferredAudioQuality = if (has("preferredAudioQuality")) remote.preferredAudioQuality else currentPrefs.preferredAudioQuality,
+                themeMode = if (has("themeMode")) remote.themeMode else currentPrefs.themeMode,
+                appMode = if (has("appMode")) remote.appMode else currentPrefs.appMode,
+                nowPlayingStyle = if (has("nowPlayingStyle")) remote.nowPlayingStyle else currentPrefs.nowPlayingStyle,
+                appIconStyle = if (has("appIconStyle")) remote.appIconStyle else currentPrefs.appIconStyle,
+                lyricsStyle = if (has("lyricsStyle")) remote.lyricsStyle else currentPrefs.lyricsStyle,
+                animatedLyricsBackground = if (has("animatedLyricsBackground")) remote.animatedLyricsBackground else currentPrefs.animatedLyricsBackground,
+                pulseToTheBeat = if (has("pulseToTheBeat")) remote.pulseToTheBeat else currentPrefs.pulseToTheBeat,
+                endlessQueue = if (has("endlessQueue")) remote.endlessQueue else currentPrefs.endlessQueue,
+                strictPlaylistMatch = if (remoteSettings.hasStrictPlaylistMatch && has("strictPlaylistMatch")) {
+                    remote.strictPlaylistMatch
+                } else {
+                    currentPrefs.strictPlaylistMatch
+                },
+                keepPlaybackWhenAppClosed = if (remoteSettings.hasKeepPlaybackWhenAppClosed && has("keepPlaybackWhenAppClosed")) {
+                    remote.keepPlaybackWhenAppClosed
+                } else {
+                    currentPrefs.keepPlaybackWhenAppClosed
+                },
+                mainLyricsProvider = if (has("mainLyricsProvider")) remote.mainLyricsProvider else currentPrefs.mainLyricsProvider,
+                skipSilenceEnabled = if (remoteSettings.hasSkipSilenceEnabled && has("skipSilenceEnabled")) {
+                    remote.skipSilenceEnabled
+                } else {
+                    currentPrefs.skipSilenceEnabled
+                }
+            )
+        }
 
         internal fun guestStartupInitialPositionMs(targetPosMs: Long): Long =
             ListenTogetherSessionManager.guestStartupInitialPositionMs(targetPosMs)

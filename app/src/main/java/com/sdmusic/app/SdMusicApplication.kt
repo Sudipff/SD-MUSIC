@@ -128,6 +128,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        MusicPreferencesRepository.registerAppContext(this)
 
         securityPosture = RuntimeSecurityGuard.evaluate(this)
         networkMonitor = NetworkMonitor(this)
