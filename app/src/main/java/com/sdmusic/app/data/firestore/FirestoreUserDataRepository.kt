@@ -149,19 +149,34 @@ class FirestoreUserDataRepository(
         val path = "users/$uid/playlists"
         val playlistDocs = ConcurrentHashMap<String, UserPlaylistDoc>()
         val tracksByPlaylist = ConcurrentHashMap<String, List<QueueTrack>>()
+        val loadedTrackPlaylists = ConcurrentHashMap.newKeySet<String>()
         val trackRegistrations = ConcurrentHashMap<String, ListenerRegistration>()
 
         var emitDebounceJob: Job? = null
+        var forceEmitJob: Job? = null
+        fun emitAssembledNow() {
+            val assembled = playlistDocs.entries
+                .mapNotNull { (plId, doc) ->
+                    doc.toUserPlaylist(tracksByPlaylist[plId].orEmpty())
+                }
+                .sortedByDescending { it.updatedAtMs }
+            trySend(assembled)
+        }
         fun scheduleEmitAssembled() {
             emitDebounceJob?.cancel()
-            emitDebounceJob = launch {
-                delay(100L)
-                val assembled = playlistDocs.entries
-                    .mapNotNull { (plId, doc) ->
-                        doc.toUserPlaylist(tracksByPlaylist[plId].orEmpty())
-                    }
-                    .sortedByDescending { it.updatedAtMs }
-                trySend(assembled)
+            val allTracksLoaded = playlistDocs.keys.all { it in loadedTrackPlaylists }
+            if (allTracksLoaded) {
+                forceEmitJob?.cancel()
+                forceEmitJob = null
+                emitDebounceJob = launch {
+                    delay(100L)
+                    emitAssembledNow()
+                }
+            } else if (forceEmitJob == null || forceEmitJob?.isActive != true) {
+                forceEmitJob = launch {
+                    delay(1500L)
+                    emitAssembledNow()
+                }
             }
         }
 
@@ -193,6 +208,7 @@ class FirestoreUserDataRepository(
             removedIds.forEach { oldId ->
                 playlistDocs.remove(oldId)
                 tracksByPlaylist.remove(oldId)
+                loadedTrackPlaylists.remove(oldId)
                 trackRegistrations.remove(oldId)?.remove()
             }
 
@@ -205,6 +221,8 @@ class FirestoreUserDataRepository(
                             if (auth.currentUser?.uid == uid) {
                                 handleFirestoreError(trErr, OperationType.LIST, tracksPath)
                             }
+                            loadedTrackPlaylists.add(pid)
+                            scheduleEmitAssembled()
                             return@addSnapshotListener
                         }
                         if (trSnap != null) {
@@ -219,6 +237,7 @@ class FirestoreUserDataRepository(
                                 )
                                 .mapNotNull { it.toQueueTrack() }
                             tracksByPlaylist[pid] = sortedTracks
+                            loadedTrackPlaylists.add(pid)
                             scheduleEmitAssembled()
                         }
                     }
@@ -231,6 +250,7 @@ class FirestoreUserDataRepository(
 
         awaitClose {
             emitDebounceJob?.cancel()
+            forceEmitJob?.cancel()
             playlistsReg.remove()
             trackRegistrations.values.forEach { it.remove() }
             trackRegistrations.clear()
@@ -432,17 +452,29 @@ class FirestoreUserDataRepository(
 
             val plRef = playlistsCollection(uid).document(playlistId)
             val trRef = playlistTracksCollection(uid, playlistId).document(videoId)
-            try {
-                val batch = db.batch()
-                batch.delete(trRef)
-                batch.update(plRef, UserPlaylistDoc.toUpdateMap(updatedAtMs = updatedAtMs))
-                batch.commit().await()
-            } catch (e: FirebaseFirestoreException) {
-                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                    trRef.delete().await()
-                } else {
-                    throw e
+            val existingPl = plRef.get().await()
+            if (existingPl.exists()) {
+                try {
+                    val batch = db.batch()
+                    batch.delete(trRef)
+                    batch.update(plRef, UserPlaylistDoc.toUpdateMap(updatedAtMs = updatedAtMs))
+                    batch.commit().await()
+                } catch (e: FirebaseFirestoreException) {
+                    val missingOnServer = when (e.code) {
+                        FirebaseFirestoreException.Code.NOT_FOUND -> true
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                            runCatching { !plRef.get(com.google.firebase.firestore.Source.SERVER).await().exists() }
+                                .getOrDefault(false)
+                        else -> false
+                    }
+                    if (missingOnServer) {
+                        trRef.delete().await()
+                    } else {
+                        throw e
+                    }
                 }
+            } else {
+                trRef.delete().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -486,20 +518,35 @@ class FirestoreUserDataRepository(
             }
             val docRef = historyCollection(uid).document(entry.track.videoId)
             docPath = docRef.path
-            opType = OperationType.UPDATE
-            try {
-                docRef.update(
-                    HistoryTrackDoc.toUpdateMap(entry.track, entry.playedAtMs, entry.playCount)
-                ).await()
-            } catch (e: FirebaseFirestoreException) {
-                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                    opType = OperationType.CREATE
-                    docRef.set(
-                        HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                opType = OperationType.UPDATE
+                try {
+                    docRef.update(
+                        HistoryTrackDoc.toUpdateMap(entry.track, entry.playedAtMs, entry.playCount)
                     ).await()
-                } else {
-                    throw e
+                } catch (e: FirebaseFirestoreException) {
+                    val missingOnServer = when (e.code) {
+                        FirebaseFirestoreException.Code.NOT_FOUND -> true
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                            runCatching { !docRef.get(com.google.firebase.firestore.Source.SERVER).await().exists() }
+                                .getOrDefault(false)
+                        else -> false
+                    }
+                    if (missingOnServer) {
+                        opType = OperationType.CREATE
+                        docRef.set(
+                            HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+                        ).await()
+                    } else {
+                        throw e
+                    }
                 }
+            } else {
+                opType = OperationType.CREATE
+                docRef.set(
+                    HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+                ).await()
             }
             pruneOverflowHistoryEntries(uid)
             Result.success(Unit)

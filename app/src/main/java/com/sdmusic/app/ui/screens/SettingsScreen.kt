@@ -213,6 +213,7 @@ fun SettingsScreen(
     var showLyricsProviderDialog by remember { mutableStateOf(false) }
     var showStorageCacheDialog by remember { mutableStateOf(false) }
     var showClearAllCacheConfirm by remember { mutableStateOf(false) }
+    var pendingCacheClear by remember { mutableStateOf<Triple<String, Long, () -> Unit>?>(null) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
     var showLibrarySyncPage by rememberSaveable { mutableStateOf(false) }
@@ -1416,10 +1417,18 @@ fun SettingsScreen(
             snapshot = storageCacheState,
             colors = colors,
             onDismiss = { showStorageCacheDialog = false },
-            onClearAudio = onClearAudioCache,
-            onClearImage = onClearImageCache,
-            onClearDiscovery = onClearDiscoveryCache,
-            onClearNetwork = onClearNetworkCache,
+            onClearAudio = {
+                pendingCacheClear = Triple("audio stream cache", storageCacheState.audioCacheBytes, onClearAudioCache)
+            },
+            onClearImage = {
+                pendingCacheClear = Triple("artwork & image cache", storageCacheState.imageCacheBytes, onClearImageCache)
+            },
+            onClearDiscovery = {
+                pendingCacheClear = Triple("discovery & search cache", storageCacheState.discoveryCacheBytes, onClearDiscoveryCache)
+            },
+            onClearNetwork = {
+                pendingCacheClear = Triple("network & API cache", storageCacheState.networkCacheBytes, onClearNetworkCache)
+            },
             onRequestClearAll = { showClearAllCacheConfirm = true }
         )
     }
@@ -1457,6 +1466,60 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showClearAllCacheConfirm = false }) {
                     Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    pendingCacheClear?.let { (label, bytes, action) ->
+        AlertDialog(
+            onDismissRequest = { pendingCacheClear = null },
+            containerColor = colors.cardBg,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("cache_confirm_clear_single_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.confirm_clear_cache_title, label),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.confirm_clear_cache_body,
+                        label,
+                        StorageCacheManager.formatSize(bytes)
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingCacheClear = null
+                        action()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cache_confirm_clear_single_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_clear_action),
+                        color = Color(0xFFF87171),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingCacheClear = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cache_cancel_clear_single_btn")
+                ) {
+                    Text(stringResource(R.string.confirm_cancel_action), color = colors.textSecondary)
                 }
             }
         )

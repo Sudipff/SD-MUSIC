@@ -167,6 +167,14 @@ open class MainActivity : ComponentActivity() {
             intent.removeExtra(AppUpdateManager.EXTRA_JUST_UPDATED)
             musicViewModel.onAppResumedForUpdate(this)
         }
+        val deepLinkUri = intent.data
+        if (intent.action == Intent.ACTION_VIEW &&
+            deepLinkUri != null &&
+            deepLinkUri.scheme.equals("sdmusic", ignoreCase = true)
+        ) {
+            intent.data = null
+            musicViewModel.handleDeepLink(deepLinkUri.toString())
+        }
     }
 
     private fun requestNotificationsIfNeeded() {

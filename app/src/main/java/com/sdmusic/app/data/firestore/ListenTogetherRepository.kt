@@ -404,6 +404,70 @@ class ListenTogetherRepository(
         }
     }
 
+    suspend fun transferHost(roomCode: String, newHostUid: String): Result<Unit> {
+        val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(roomCode)
+        val cleanTargetUid = newHostUid.trim()
+        val docPath = "listen_together_rooms/$cleanCode"
+        return try {
+            val uid = requireUid()
+            if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) {
+                return Result.failure(IllegalArgumentException("Invalid room code."))
+            }
+            if (cleanTargetUid.isBlank()) {
+                return Result.failure(IllegalArgumentException("Invalid listener."))
+            }
+            val docRef = roomsCollection().document(cleanCode)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("This room no longer exists.")
+                }
+                val room = snap.toObject(
+                    ListenTogetherRoomDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("Could not read room details.")
+                if (room.status != "active") {
+                    throw IllegalStateException("This room is closed.")
+                }
+                if (room.hostUid != uid) {
+                    throw IllegalStateException("Only the host can transfer host privileges.")
+                }
+                if (cleanTargetUid == room.hostUid) {
+                    return@runTransaction
+                }
+                val currentMembers = room.parsedParticipants()
+                val target = currentMembers.firstOrNull { it.uid == cleanTargetUid }
+                    ?: throw IllegalStateException("That listener is no longer in the room.")
+                val promoted = target.copy(role = "admin", syncPaused = false)
+                val others = currentMembers
+                    .filterNot { it.uid == cleanTargetUid }
+                    .map { member ->
+                        member.copy(
+                            role = "guest",
+                            syncPaused = if (member.uid == room.hostUid) false else member.syncPaused
+                        )
+                    }
+                val reordered = listOf(promoted) + others
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "hostUid" to promoted.uid,
+                        "hostName" to promoted.displayName.trim().ifBlank { "Host" }.take(40),
+                        "participantUids" to reordered.map { it.uid }.distinct(),
+                        "participants" to reordered.map { it.toFirestoreMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateParticipantSyncPaused(
         roomCode: String,
         syncPaused: Boolean

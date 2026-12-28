@@ -247,4 +247,51 @@ class LibraryMixAndConfirmationsTest {
         composeRule.onNodeWithTag("confirm_clear_history_button").performClick()
         assertTrue(historyCleared)
     }
+
+    @Test
+    fun libraryScreen_removeTrackFromPlaylistRequiresConfirmation() {
+        val track = QueueTrack(videoId = "t1", title = "Song One", artist = "Artist One")
+        val playlist = UserPlaylist(
+            id = "pl_1",
+            name = "Road Trip",
+            createdAtMs = 1L,
+            updatedAtMs = 1L,
+            tracks = listOf(track)
+        )
+        var removed: Pair<String, String>? = null
+
+        composeRule.setContent {
+            SdMusicTheme {
+                LibraryScreen(
+                    libraryState = UserLibraryState(playlists = listOf(playlist)),
+                    downloadProgress = emptyMap(),
+                    authState = AuthUiState(),
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onPlayTracks = { _, _ -> },
+                    onOpenTrackMenu = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onRemoveFromPlaylist = { plId, vid -> removed = plId to vid },
+                    onDeleteDownload = {},
+                    onUndoDislike = {},
+                    onClearHistory = {},
+                    onSyncNow = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Road Trip").performClick()
+        composeRule.onNodeWithContentDescription("Remove from playlist").performClick()
+        composeRule.onNodeWithTag("confirm_remove_from_playlist_dialog").assertIsDisplayed()
+        assertEquals(null, removed)
+        composeRule.onNodeWithTag("cancel_remove_from_playlist_button").performClick()
+        assertEquals(null, removed)
+
+        composeRule.onNodeWithContentDescription("Remove from playlist").performClick()
+        composeRule.onNodeWithTag("confirm_remove_from_playlist_button").performClick()
+        assertEquals("pl_1" to "t1", removed)
+    }
 }

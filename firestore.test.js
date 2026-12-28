@@ -1024,3 +1024,122 @@ test("Security hardening: rejects title/artist tampering on global_track_health 
   );
 });
 
+test("Listen Together rooms: atomic host transfer only by current host to existing participant", async () => {
+  const created = new Date(Date.now() - 5000);
+  const roomCode = "HOSTTR01";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieUid = "charlie_789";
+
+  await assertSucceeds(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).set({
+      roomCode,
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      status: "active",
+      playing: true,
+      positionMs: 12000,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      participantUids: [ALICE_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Alice", role: "admin", joinedAtMs: 1700000000000, syncPaused: false },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob joins
+  await assertSucceeds(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Alice", role: "admin", joinedAtMs: 1700000000000, syncPaused: false },
+        { uid: BOB_UID, displayName: "Bob", role: "guest", joinedAtMs: 1700000005000, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+
+  // Non-host (Bob) cannot promote himself
+  await assertFails(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      participantUids: [BOB_UID, ALICE_UID],
+      participants: [
+        { uid: BOB_UID, displayName: "Bob", role: "admin", joinedAtMs: 1700000005000, syncPaused: false },
+        { uid: ALICE_UID, displayName: "Alice", role: "guest", joinedAtMs: 1700000000000, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 2500),
+    })
+  );
+
+  // Host cannot transfer to non-participant
+  await assertFails(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).update({
+      hostUid: charlieUid,
+      hostName: "Charlie",
+      participantUids: [charlieUid, ALICE_UID],
+      participants: [
+        { uid: charlieUid, displayName: "Charlie", role: "admin", joinedAtMs: 1700000005000, syncPaused: false },
+        { uid: ALICE_UID, displayName: "Alice", role: "guest", joinedAtMs: 1700000000000, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 2400),
+    })
+  );
+
+  // Host cannot simultaneously kick someone during host transfer
+  await assertFails(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      participantUids: [BOB_UID],
+      participants: [
+        { uid: BOB_UID, displayName: "Bob", role: "admin", joinedAtMs: 1700000005000, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 2300),
+    })
+  );
+
+  // Valid transfer: Alice -> Bob
+  await assertSucceeds(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      participantUids: [BOB_UID, ALICE_UID],
+      participants: [
+        { uid: BOB_UID, displayName: "Bob", role: "admin", joinedAtMs: 1700000005000, syncPaused: false },
+        { uid: ALICE_UID, displayName: "Alice", role: "guest", joinedAtMs: 1700000000000, syncPaused: false },
+      ],
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Newly promoted host (Bob) now has full playback control
+  await assertSucceeds(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      playing: false,
+      positionMs: 42000,
+      syncEpochMs: 1700000020000,
+      syncSeq: 2,
+      lastAction: "pause",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Former host (Alice) can no longer control playback
+  await assertFails(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).update({
+      playing: true,
+      syncSeq: 3,
+      lastAction: "play",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+

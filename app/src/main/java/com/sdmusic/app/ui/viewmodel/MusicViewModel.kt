@@ -458,6 +458,13 @@ class MusicViewModel(
                 val entry = userLibraryRepository.recordHistory(startedTrack, session)
                 activeUid()?.let { uid ->
                     firestoreUserDataRepository.saveHistoryEntry(uid, entry)
+                        .onFailure { err ->
+                            userLibraryRepository.setCloudSyncStatus(
+                                isSyncing = false,
+                                statusText = "Saved locally · Cloud sync pending",
+                                syncError = err.localizedMessage ?: "Failed to save listening history."
+                            )
+                        }
                     if (startedTrack.videoId in sessionReportedGlobalIds || startedTrack.videoId in globalBlockedVideoIds) {
                         sessionReportedGlobalIds.remove(startedTrack.videoId)
                         firestoreUserDataRepository.retractOwnGlobalUnplayableVote(uid, startedTrack.videoId)
@@ -1793,6 +1800,56 @@ class MusicViewModel(
 
     fun removeListenTogetherParticipant(uid: String, displayName: String) {
         listenTogetherSessionManager.removeParticipant(uid, displayName)
+    }
+
+    fun transferListenTogetherHost(uid: String, displayName: String) {
+        listenTogetherSessionManager.transferHost(uid, displayName)
+    }
+
+    fun handleDeepLink(rawUri: String?) {
+        val link = com.sdmusic.app.data.deeplink.DeepLinkParser.parse(rawUri) ?: return
+        when (link) {
+            is com.sdmusic.app.data.deeplink.SdMusicDeepLink.Track -> {
+                val track = QueueTrack(
+                    videoId = link.videoId,
+                    title = link.titleHint?.takeIf { it.isNotBlank() } ?: "Shared Track",
+                    artist = link.artistHint?.takeIf { it.isNotBlank() } ?: "SD Music"
+                )
+                playTracksQueue(
+                    tracks = listOf(track),
+                    startIndex = 0,
+                    openPlayer = true,
+                    parentTitle = "Shared Link"
+                )
+            }
+            is com.sdmusic.app.data.deeplink.SdMusicDeepLink.ListenTogether -> {
+                listenTogetherSessionManager.onQrCodeScanned(link.roomCode)
+                openListenTogether()
+            }
+            is com.sdmusic.app.data.deeplink.SdMusicDeepLink.Album -> {
+                openAlbum(link.browseId, link.titleHint)
+            }
+            is com.sdmusic.app.data.deeplink.SdMusicDeepLink.Artist -> {
+                openArtist(link.browseId, link.nameHint)
+            }
+            is com.sdmusic.app.data.deeplink.SdMusicDeepLink.Playlist -> {
+                val localPlaylist = libraryState.value.playlists.firstOrNull { it.id == link.playlistId }
+                if (localPlaylist != null && localPlaylist.tracks.isNotEmpty()) {
+                    playTracksQueue(
+                        tracks = localPlaylist.tracks,
+                        startIndex = 0,
+                        openPlayer = true,
+                        parentId = ActiveSourceKeys.userPlaylist(localPlaylist.id),
+                        parentTitle = localPlaylist.name
+                    )
+                } else {
+                    pushScreen(MusicScreen.Library)
+                    if (!link.titleHint.isNullOrBlank()) {
+                        showNotice("Opened playlist link: ${link.titleHint}")
+                    }
+                }
+            }
+        }
     }
 
     fun runPlaybackControlOrWarn(actionLabel: String, action: () -> Unit): Boolean {
@@ -4552,6 +4609,10 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.renamePlaylist(uid, playlistId, newName)
+                    .onFailure { err ->
+                        showErrorNotice("Renamed locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                        return@launch
+                    }
             }
             showNotice("Playlist renamed")
         }
@@ -4564,6 +4625,10 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.deletePlaylist(uid, playlistId)
+                    .onFailure { err ->
+                        showErrorNotice("Deleted locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                        return@launch
+                    }
             }
             showNotice("Playlist deleted")
         }
@@ -4596,6 +4661,10 @@ class MusicViewModel(
             userLibraryRepository.removeTrackFromPlaylist(playlistId, videoId, session)
             activeUid()?.let { uid ->
                 firestoreUserDataRepository.removeTrackFromPlaylist(uid, playlistId, videoId)
+                    .onFailure { err ->
+                        showErrorNotice("Removed locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                        return@launch
+                    }
             }
             showNotice("Removed track from playlist")
         }

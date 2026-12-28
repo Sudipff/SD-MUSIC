@@ -89,4 +89,18 @@
     <string name="security_blocked_title">Device Security Check Failed</string>
     <string name="security_blocked_body">For your account and data safety, SD MUSIC release builds cannot run on rooted devices, emulators, or tampered environments.</string>
     <string name="security_blocked_close_action">Close App</string>
+    <string name="confirm_remove_from_playlist_title">Remove from playlist?</string>
+    <string name="confirm_remove_from_playlist_body">Remove \"%1$s\" from \"%2$s\"?</string>
+    <string name="confirm_remove_action">Remove</string>
+    <string name="confirm_delete_lyrics_title">Delete lyrics?</string>
+    <string name="confirm_delete_lyrics_body">Delete saved lyrics for \"%1$s\"?</string>
+    <string name="confirm_remove_download_title">Remove download?</string>
+    <string name="confirm_remove_download_body">Remove \"%1$s\" from offline downloads on this device?</string>
+    <string name="confirm_clear_cache_title">Clear %1$s?</string>
+    <string name="confirm_clear_cache_body">This clears %1$s (%2$s). Your offline downloads, playlists, likes, and settings stay safe.</string>
+    <string name="listen_together_remove_participant_title">Remove listener?</string>
+    <string name="listen_together_remove_participant_body">Remove %1$s from this Listen Together room?</string>
+    <string name="listen_together_leave_room_title">Leave room?</string>
+    <string name="listen_together_leave_room_body">You will stop listening in sync with the host.</string>
+    <string name="listen_together_make_host">Make Host</string>
 </resources>

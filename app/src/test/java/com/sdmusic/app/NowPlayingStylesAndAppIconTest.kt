@@ -21,8 +21,11 @@ import com.sdmusic.app.core.platform.AppIconSwitcher
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.AppIconStyle
+import com.sdmusic.app.data.model.LyricsSource
+import com.sdmusic.app.data.model.MusicLyricsResponse
 import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.SyncedLyricLine
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
@@ -171,16 +174,137 @@ class NowPlayingStylesAndAppIconTest {
         }
 
         composeRule.mainClock.advanceTimeByFrame()
+        // Must NOT appear on the main Player screen
+        assertTrue(
+            composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+
+        // Switch to Lyrics mode — animated lyrics background should appear
+        composeRule.onNodeWithTag("np_mode_lyrics").performClick()
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.mainClock.advanceTimeByFrame()
         composeRule.onNodeWithTag("now_playing_animated_lyrics_backdrop").assertExists()
 
+        // Toggle setting off — backdrop disappears
         composeRule.runOnUiThread { animatedEnabled = false }
-        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
         composeRule.mainClock.advanceTimeByFrame()
         assertTrue(
             composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
                 .fetchSemanticsNodes()
                 .isEmpty()
         )
+
+        // Turn setting back on — backdrop reappears in Lyrics mode
+        composeRule.runOnUiThread { animatedEnabled = true }
+        composeRule.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithTag("now_playing_animated_lyrics_backdrop").assertExists()
+
+        // Leave Lyrics mode for Queue — backdrop must disappear
+        composeRule.onNodeWithTag("np_mode_queue").performClick()
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.mainClock.advanceTimeByFrame()
+        assertTrue(
+            composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
+    fun nowPlayingScreen_syncedLyricsAnimateAdvanceSeek_andVisualizerRendersWhilePlaying() {
+        val sampleLines = listOf(
+            SyncedLyricLine(timeMs = 0L, timeSec = 0.0, text = "First glowing line"),
+            SyncedLyricLine(timeMs = 4_000L, timeSec = 4.0, text = "Second drifting line"),
+            SyncedLyricLine(timeMs = 8_000L, timeSec = 8.0, text = "Third fading line"),
+            SyncedLyricLine(timeMs = 12_000L, timeSec = 12.0, text = "Fourth blurred line")
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 1.0, durationSec = 120.0))
+        var lastSeekSec = -1.0
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            SdMusicTheme {
+                NowPlayingScreen(
+                    playerState = samplePlayerState().copy(
+                        isPlaying = true,
+                        lyricsData = MusicLyricsResponse(
+                            title = sampleTrack.title,
+                            artist = sampleTrack.artist,
+                            synced = true,
+                            source = LyricsSource.LRCLIB,
+                            lines = sampleLines,
+                            plainLyrics = sampleLines.joinToString("\n") { it.text }
+                        )
+                    ),
+                    progressStateFlow = progressFlow,
+                    prefs = MusicUserPreferences(
+                        animatedLyricsBackground = true,
+                        pulseToTheBeat = false
+                    ),
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenTrackMenu = {},
+                    onOpenAddToPlaylist = {},
+                    onBack = {},
+                    onSeek = { lastSeekSec = it },
+                    onTogglePlayPause = {},
+                    onNext = {},
+                    onPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleEndlessQueue = {},
+                    onSetVolume = {},
+                    onToggleMute = {},
+                    onRetry = {},
+                    onPlayQueueIndex = {},
+                    onPlayMetadataTrack = { _, _ -> },
+                    onQueueMetadataTrack = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> }
+                )
+            }
+        }
+
+        composeRule.mainClock.advanceTimeByFrame()
+        // Backdrop must be hidden while on the Player screen
+        assertTrue(
+            composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+
+        // Switch to Lyrics mode
+        composeRule.onNodeWithTag("np_mode_lyrics").performClick()
+        composeRule.mainClock.advanceTimeBy(400L)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("synced_lyrics_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("synced_lyric_line_0").assertExists()
+        composeRule.onNodeWithTag("synced_lyric_line_1").assertExists()
+        composeRule.onNodeWithTag("now_playing_animated_lyrics_backdrop").assertExists()
+
+        // Advance playback to activate the next line and allow spring scroll & blur transitions to settle
+        progressFlow.value = PlaybackProgressState(currentTimeSec = 5.0, durationSec = 120.0)
+        composeRule.mainClock.advanceTimeBy(1_600L)
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithTag("synced_lyric_line_1").assertIsDisplayed()
+
+        // Tap a lyric line to seek
+        composeRule.onNodeWithTag("synced_lyric_line_2").performClick()
+        composeRule.mainClock.advanceTimeBy(150L)
+        composeRule.mainClock.advanceTimeByFrame()
+        assertEquals(8.0, lastSeekSec, 0.05)
     }
 
     @Test

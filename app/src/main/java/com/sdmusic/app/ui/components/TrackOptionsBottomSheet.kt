@@ -23,10 +23,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sdmusic.app.R
 import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
@@ -79,6 +81,8 @@ fun TrackOptionsBottomSheet(
     var showLyricsProviderDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showSpeedPitchDialog by remember { mutableStateOf(false) }
+    var showConfirmRemoveDownload by remember { mutableStateOf(false) }
+    var showConfirmDeleteLyrics by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -181,8 +185,12 @@ fun TrackOptionsBottomSheet(
                 textColor = primaryText,
                 tag = "track_opt_download",
                 onClick = {
-                    onDownloadOrRemove()
-                    onDismiss()
+                    if (isDownloaded) {
+                        showConfirmRemoveDownload = true
+                    } else {
+                        onDownloadOrRemove()
+                        onDismiss()
+                    }
                 }
             )
 
@@ -283,8 +291,7 @@ fun TrackOptionsBottomSheet(
                 textColor = primaryText,
                 tag = "track_opt_delete_lyrics",
                 onClick = {
-                    onDeleteLyrics()
-                    onDismiss()
+                    showConfirmDeleteLyrics = true
                 }
             )
 
@@ -332,7 +339,12 @@ fun TrackOptionsBottomSheet(
                 textColor = primaryText,
                 tag = "track_opt_share",
                 onClick = {
-                    val shareText = "${track.title} - ${track.artist}\nhttps://music.youtube.com/watch?v=${track.videoId}"
+                    val shareLink = com.sdmusic.app.data.deeplink.DeepLinkParser.buildTrackLink(
+                        videoId = track.videoId,
+                        title = track.title,
+                        artist = track.artist
+                    )
+                    val shareText = "${track.title} - ${track.artist}\n$shareLink"
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_SUBJECT, track.title)
@@ -390,6 +402,80 @@ fun TrackOptionsBottomSheet(
                 onSetSpeedPitch(sp, pt)
             },
             onDismiss = { showSpeedPitchDialog = false }
+        )
+    }
+
+    if (showConfirmRemoveDownload) {
+        AlertDialog(
+            onDismissRequest = { showConfirmRemoveDownload = false },
+            modifier = Modifier.testTag("confirm_remove_download_dialog"),
+            title = { Text(stringResource(R.string.confirm_remove_download_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_remove_download_body, track.title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmRemoveDownload = false
+                        onDownloadOrRemove()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_remove_download_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_remove_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirmRemoveDownload = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_remove_download_button")
+                ) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    if (showConfirmDeleteLyrics) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDeleteLyrics = false },
+            modifier = Modifier.testTag("confirm_delete_lyrics_dialog"),
+            title = { Text(stringResource(R.string.confirm_delete_lyrics_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_delete_lyrics_body, track.title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmDeleteLyrics = false
+                        onDeleteLyrics()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_lyrics_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_delete_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirmDeleteLyrics = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_delete_lyrics_button")
+                ) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
         )
     }
 }

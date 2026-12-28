@@ -476,6 +476,8 @@ class ListenTogetherPauseSyncUiTest {
     fun hostSeesRemoveButtonForListenerInCardAndPopup_andInvokesCallback() {
         var removedUid: String? = null
         var removedName: String? = null
+        var promotedUid: String? = null
+        var promotedName: String? = null
         val room = sampleRoom().copy(
             participantUids = listOf("host_1", "guest_1"),
             participants = listOf(
@@ -522,6 +524,10 @@ class ListenTogetherPauseSyncUiTest {
                         removedUid = uid
                         removedName = name
                     },
+                    onPromoteToHost = { uid, name ->
+                        promotedUid = uid
+                        promotedName = name
+                    },
                     onOpenNowPlaying = {},
                     onBrowseMusic = {},
                     onCopyCodeNotice = {}
@@ -529,7 +535,7 @@ class ListenTogetherPauseSyncUiTest {
             }
         }
 
-        // Bottom listeners card is removed; participants and Remove action live inside Listeners popup dialog
+        // Bottom listeners card is removed; participants, Make Host, and Remove actions live inside Listeners popup dialog
         composeRule.onNodeWithTag("listen_together_participants_card").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_listeners_button")
             .performScrollTo()
@@ -537,12 +543,34 @@ class ListenTogetherPauseSyncUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("listen_together_remove_participant_host_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_promote_participant_host_1").assertDoesNotExist()
         composeRule.onNodeWithText("Host").assertIsDisplayed()
         composeRule.onNodeWithText("Listener").assertDoesNotExist()
+
+        // One-click Make Host invokes onPromoteToHost directly
+        composeRule.onNodeWithTag("listen_together_promote_participant_guest_1")
+            .assertIsDisplayed()
+            .assertTextContains("Make Host", substring = true)
+            .performClick()
+        assertEquals("guest_1", promotedUid)
+        assertEquals("Alice", promotedName)
+
+        // Remove action requires confirmation dialog before invoking callback
         composeRule.onNodeWithTag("listen_together_remove_participant_guest_1")
             .assertIsDisplayed()
             .assertTextContains("Remove", substring = true)
             .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_remove_participant_dialog").assertIsDisplayed()
+        assertEquals(null, removedUid)
+        composeRule.onNodeWithTag("listen_together_cancel_remove_participant_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(null, removedUid)
+
+        composeRule.onNodeWithTag("listen_together_remove_participant_guest_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("listen_together_confirm_remove_participant_button").performClick()
+        composeRule.waitForIdle()
         assertEquals("guest_1", removedUid)
         assertEquals("Alice", removedName)
     }
@@ -620,6 +648,8 @@ class ListenTogetherPauseSyncUiTest {
         composeRule.onNodeWithTag("listen_together_listeners_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("listen_together_remove_participant_guest_1").assertDoesNotExist()
         composeRule.onNodeWithTag("listen_together_remove_participant_host_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_promote_participant_guest_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("listen_together_promote_participant_host_1").assertDoesNotExist()
         composeRule.onNodeWithText("Listener").assertIsDisplayed()
     }
 

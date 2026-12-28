@@ -57,7 +57,7 @@ data class LikedTrackDoc(
         fun toCreateMap(userId: String, track: QueueTrack, likedAtMs: Long): Map<String, Any> {
             val cleanTitle = track.title.trim().ifBlank { "Untitled" }.take(300)
             val cleanArtist = track.artist.trim().ifBlank { "Unknown Artist" }.take(300)
-            val cleanThumbnail = track.thumbnail.trim().take(1000)
+            val cleanThumbnail = FirestoreTrackMapHelper.sanitizeHttpsUrl(track.thumbnail, 1000)
             val cleanDuration = track.duration?.trim()?.takeIf { it.isNotBlank() }?.take(32)
             val cleanDurationSec = track.durationSeconds?.takeIf { it in 0..86400 }?.toLong()
             val cleanAlbumName = track.album?.name?.trim()?.takeIf { it.isNotBlank() }?.take(200)
@@ -85,7 +85,7 @@ data class LikedTrackDoc(
         fun toUpdateMap(track: QueueTrack, likedAtMs: Long): Map<String, Any> {
             val cleanTitle = track.title.trim().ifBlank { "Untitled" }.take(300)
             val cleanArtist = track.artist.trim().ifBlank { "Unknown Artist" }.take(300)
-            val cleanThumbnail = track.thumbnail.trim().take(1000)
+            val cleanThumbnail = FirestoreTrackMapHelper.sanitizeHttpsUrl(track.thumbnail, 1000)
             val cleanDuration = track.duration?.trim()?.takeIf { it.isNotBlank() }?.take(32)
             val cleanDurationSec = track.durationSeconds?.takeIf { it in 0..86400 }?.toLong()
             val cleanAlbumName = track.album?.name?.trim()?.takeIf { it.isNotBlank() }?.take(200)

@@ -110,6 +110,7 @@ fun LibraryScreen(
     var downloadPendingDelete by remember { mutableStateOf<QueueTrack?>(null) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteDownloadsConfirm by remember { mutableStateOf(false) }
+    var trackPendingRemoveFromPlaylist by remember { mutableStateOf<Triple<String, String, QueueTrack>?>(null) }
     var selectedDownloadIds by rememberSaveable { mutableStateOf(listOf<String>()) }
 
     val selectedDownloadIdSet = remember(selectedDownloadIds) { selectedDownloadIds.toSet() }
@@ -223,7 +224,12 @@ fun LibraryScreen(
                 onDelete = {
                     playlistPendingDelete = openedPlaylist
                 },
-                onRemoveTrack = { vid -> onRemoveFromPlaylist(openedPlaylist.id, vid) },
+                onRemoveTrack = { vid ->
+                    val targetTrack = openedPlaylist.tracks.firstOrNull { it.videoId == vid }
+                    if (targetTrack != null) {
+                        trackPendingRemoveFromPlaylist = Triple(openedPlaylist.id, openedPlaylist.name, targetTrack)
+                    }
+                },
                 onOpenTrackMenu = onOpenTrackMenu
             )
         } else {
@@ -979,6 +985,42 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    trackPendingRemoveFromPlaylist?.let { (playlistId, playlistName, targetTrack) ->
+        AlertDialog(
+            onDismissRequest = { trackPendingRemoveFromPlaylist = null },
+            modifier = Modifier.testTag("confirm_remove_from_playlist_dialog"),
+            title = { Text(stringResource(R.string.confirm_remove_from_playlist_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.confirm_remove_from_playlist_body, targetTrack.title, playlistName)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemoveFromPlaylist(playlistId, targetTrack.videoId)
+                        trackPendingRemoveFromPlaylist = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_remove_from_playlist_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_remove_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { trackPendingRemoveFromPlaylist = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_remove_from_playlist_button")
+                ) {
                     Text(stringResource(R.string.confirm_cancel_action))
                 }
             }

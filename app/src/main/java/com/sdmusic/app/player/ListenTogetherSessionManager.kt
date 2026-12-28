@@ -489,6 +489,27 @@ class ListenTogetherSessionManager(
         }
     }
 
+    fun transferHost(targetUid: String, targetName: String) {
+        val st = _state.value
+        val code = st.roomCode ?: return
+        val cleanUid = targetUid.trim()
+        if (!st.isHost || cleanUid.isBlank() || cleanUid == st.roomDoc?.hostUid) return
+        val resolvedName = targetName.trim().ifBlank { "listener" }
+        scope.launch(errorHandler) {
+            val result = listenTogetherRepository.transferHost(code, cleanUid)
+            result.onSuccess {
+                onNotice?.invoke("$resolvedName is now the host.")
+            }.onFailure { err ->
+                val msg = ErrorMapper.toUserMessage(
+                    throwable = err,
+                    fallbackMessage = "Could not promote listener to host.",
+                    isOnline = networkMonitor.checkCurrentConnectivity()
+                )
+                onErrorNotice?.invoke(msg)
+            }
+        }
+    }
+
     fun resyncGuest() {
         val st = _state.value
         if (!st.isGuest) return
@@ -826,8 +847,9 @@ class ListenTogetherSessionManager(
                     )
                 }
                 .collect { updatedRoom ->
+                    val prevRole = _state.value.role.takeIf { it != ListenTogetherRole.NONE } ?: role
                     if (updatedRoom == null || updatedRoom.status != "active") {
-                        val closedMessage = if (role == ListenTogetherRole.ADMIN) {
+                        val closedMessage = if (prevRole == ListenTogetherRole.ADMIN) {
                             "Room $roomCode closed."
                         } else {
                             "The host ended this Listen Together room."
@@ -836,20 +858,79 @@ class ListenTogetherSessionManager(
                             clearPersistedSession = true,
                             statusNote = closedMessage
                         )
-                        if (role == ListenTogetherRole.GUEST) {
+                        if (prevRole == ListenTogetherRole.GUEST) {
                             onNotice?.invoke(closedMessage)
                         }
                         return@collect
                     }
 
-                    if (role == ListenTogetherRole.ADMIN) {
-                        hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
+                    val currentUid = authClient.currentUser()?.id
+                    val effectiveRole = if (!currentUid.isNullOrBlank()) {
+                        if (updatedRoom.hostUid == currentUid) ListenTogetherRole.ADMIN else ListenTogetherRole.GUEST
+                    } else {
+                        prevRole
                     }
-                    _state.update { prev ->
-                        if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
+
+                    if (prevRole == ListenTogetherRole.ADMIN && effectiveRole == ListenTogetherRole.GUEST) {
+                        hostHeartbeatJob?.cancel()
+                        hostHeartbeatJob = null
+                        playerController.onHostPlaybackEvent = null
+                        playerController.isListenTogetherGuest = true
+                        playerController.clearPrequeuedNextTrack()
+                        playerController.resetGuestReadySyncTracking()
+                        attachGuestReadySyncCallback()
+                        lastAppliedGuestSyncSeq = -1L
+                        lastAppliedGuestTrackId = null
+                        lastAppliedGuestPlaying = null
+                        lastObservedGuestSnapshotSeq = -1L
+                        guestMinClockSampleMs = null
+                        guestClockOffsetMs = 0L
+                        sessionStore?.save(roomCode, ListenTogetherRole.GUEST, _state.value.displayName)
+                        startGuestDriftMonitorLoop()
+                        val demotedNote = "${updatedRoom.hostName.ifBlank { "Another listener" }} is now the host."
+                        _state.update { prev ->
+                            if (prev.roomCode != roomCode) prev else prev.copy(
+                                role = ListenTogetherRole.GUEST,
+                                isGuestSyncPaused = false,
+                                roomDoc = updatedRoom,
+                                statusNote = demotedNote
+                            )
+                        }
+                        onNotice?.invoke(demotedNote)
+                    } else if (prevRole == ListenTogetherRole.GUEST && effectiveRole == ListenTogetherRole.ADMIN) {
+                        guestDriftMonitorJob?.cancel()
+                        guestDriftMonitorJob = null
+                        playerController.onGuestTrackReadyForSync = null
+                        playerController.resetGuestReadySyncTracking()
+                        playerController.isListenTogetherGuest = false
+                        _pendingGuestControl.value = null
+                        hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq).coerceAtLeast(1L)
+                        latestHostPublishGeneration = 0L
+                        lastPublishedHostKey = null
+                        lastPublishedHostElapsedMs = SystemClock.elapsedRealtime()
+                        attachHostPlaybackSyncCallback()
+                        sessionStore?.save(roomCode, ListenTogetherRole.ADMIN, _state.value.displayName)
+                        startHostHeartbeatLoop(roomCode)
+                        val promotedNote = "You are now the host. You have full playback control."
+                        _state.update { prev ->
+                            if (prev.roomCode != roomCode) prev else prev.copy(
+                                role = ListenTogetherRole.ADMIN,
+                                isGuestSyncPaused = false,
+                                roomDoc = updatedRoom,
+                                statusNote = promotedNote
+                            )
+                        }
+                        onNotice?.invoke("You are now the host!")
+                    } else {
+                        if (effectiveRole == ListenTogetherRole.ADMIN) {
+                            hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
+                        }
+                        _state.update { prev ->
+                            if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
+                        }
                     }
-                    if (role == ListenTogetherRole.GUEST) {
-                        val currentUid = authClient.currentUser()?.id
+
+                    if (effectiveRole == ListenTogetherRole.GUEST) {
                         if (!currentUid.isNullOrBlank() &&
                             updatedRoom.participantUids.isNotEmpty() &&
                             currentUid !in updatedRoom.participantUids

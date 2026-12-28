@@ -230,32 +230,33 @@ internal fun AnimatedLyricsBackdrop(
 
     val modeBlend by animateFloatAsState(
         targetValue = if (isLyricsMode) 1f else 0f,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "lyrics_mode_blend"
     )
+    // Distinct energy contrast between playing & paused so the visualizer clearly triggers with music
     val playVitality by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.42f,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        targetValue = if (isPlaying) 1f else 0.18f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         label = "lyrics_play_vitality"
     )
     val speedTarget = when {
         isPlaying && isLyricsMode -> 1.0f
-        isPlaying -> 0.80f
-        else -> 0.42f
+        isPlaying -> 0.85f
+        else -> 0.26f
     }
     val driftAmplitude by animateFloatAsState(
         targetValue = speedTarget,
-        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
         label = "lyrics_drift_amplitude"
     )
 
-    // Constant-duration InfiniteTransition prevents jump-resets on Play/Pause and avoids blocking Compose test idling.
+    // Constant-duration InfiniteTransitions prevent jump-resets on Play/Pause and avoid blocking Compose test idling.
     val meshTransition = rememberInfiniteTransition(label = "lyrics_aurora_mesh")
     val phaseAState = meshTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 28_000, easing = LinearEasing),
+            animation = tween(durationMillis = 12_000, easing = LinearEasing),
             repeatMode = AnimRepeatMode.Restart
         ),
         label = "lyrics_phase_a"
@@ -264,11 +265,34 @@ internal fun AnimatedLyricsBackdrop(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 38_000, easing = LinearEasing),
+            animation = tween(durationMillis = 17_000, easing = LinearEasing),
             repeatMode = AnimRepeatMode.Restart
         ),
         label = "lyrics_phase_b"
     )
+    val phaseWaveState = meshTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4_200, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "lyrics_phase_wave"
+    )
+    val phaseBeatState = meshTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2_100, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "lyrics_phase_beat"
+    )
+
+    // Pre-allocate wave paths to avoid allocations inside Canvas draw loop
+    val wavePathA = remember { Path() }
+    val wavePathB = remember { Path() }
+    val wavePathC = remember { Path() }
 
     Canvas(
         modifier = modifier
@@ -281,39 +305,44 @@ internal fun AnimatedLyricsBackdrop(
 
         val tA = phaseAState.value
         val tB = phaseBState.value
+        val tW = phaseWaveState.value
+        val tBeat = phaseBeatState.value
         val amp = driftAmplitude
+        val vitality = playVitality
         val maxDim = max(w, h)
-        val baseIntensity = (0.28f + 0.22f * modeBlend) * (0.72f + 0.28f * playVitality)
-        val breatheA = 0.92f + 0.14f * amp * sin(tA * 2f)
-        val breatheB = 0.94f + 0.12f * amp * cos(tB * 2f + 1.4f)
+
+        val rhythmPulse = 0.5f + 0.5f * sin(tBeat)
+        val baseIntensity = (0.20f + 0.24f * modeBlend) * (0.45f + 0.85f * vitality)
+        val breatheA = 0.90f + 0.20f * amp * sin(tA * 2f) + 0.06f * vitality * rhythmPulse
+        val breatheB = 0.92f + 0.18f * amp * cos(tB * 2f + 1.4f) + 0.05f * vitality * (1f - rhythmPulse)
 
         // Subtle shifting deep base wash
-        val washAngleShift = 0.18f * amp * sin(tA)
+        val washAngleShift = 0.24f * amp * sin(tA)
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(
-                    c0.copy(alpha = 0.16f + 0.10f * modeBlend),
-                    c2.copy(alpha = 0.10f + 0.08f * modeBlend),
-                    Color(0xFF070910).copy(alpha = 0.34f)
+                    c0.copy(alpha = (0.14f + 0.14f * modeBlend) * (0.55f + 0.45f * vitality)),
+                    c2.copy(alpha = (0.09f + 0.11f * modeBlend) * (0.55f + 0.45f * vitality)),
+                    Color(0xFF070910).copy(alpha = 0.30f)
                 ),
-                start = Offset(w * (0.15f + washAngleShift), 0f),
-                end = Offset(w * (0.85f - washAngleShift), h)
+                start = Offset(w * (0.10f + washAngleShift), 0f),
+                end = Offset(w * (0.90f - washAngleShift), h)
             )
         )
 
         // Lobe 1: Primary upper-left Lissajous fluid field
         val p1 = Offset(
-            x = w * (0.26f + 0.24f * amp * sin(tA)),
-            y = h * (0.22f + 0.18f * amp * cos(tB * 2f + 0.5f))
+            x = w * (0.26f + 0.30f * amp * sin(tA)),
+            y = h * (0.22f + 0.20f * amp * cos(tB * 2f + 0.5f))
         )
         withTransform({
             scale(scaleX = 1.28f, scaleY = 0.94f, pivot = p1)
-            rotate(degrees = 18f * sin(tA), pivot = p1)
+            rotate(degrees = 24f * sin(tA), pivot = p1)
         }) {
-            val r1 = maxDim * 0.58f * breatheA
+            val r1 = maxDim * 0.56f * breatheA
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(c0.copy(alpha = baseIntensity), Color.Transparent),
+                    colors = listOf(c0.copy(alpha = baseIntensity.coerceAtMost(0.72f)), Color.Transparent),
                     center = p1,
                     radius = r1
                 ),
@@ -324,17 +353,17 @@ internal fun AnimatedLyricsBackdrop(
 
         // Lobe 2: Vibrant upper-right counter-orbiting highlight
         val p2 = Offset(
-            x = w * (0.76f + 0.20f * amp * cos(tB + 1.2f)),
-            y = h * (0.34f + 0.22f * amp * sin(tA * 2f + 0.8f))
+            x = w * (0.76f + 0.26f * amp * cos(tB + 1.2f)),
+            y = h * (0.34f + 0.24f * amp * sin(tA * 2f + 0.8f))
         )
         withTransform({
             scale(scaleX = 0.96f, scaleY = 1.30f, pivot = p2)
-            rotate(degrees = -22f * cos(tB), pivot = p2)
+            rotate(degrees = -26f * cos(tB), pivot = p2)
         }) {
-            val r2 = maxDim * 0.54f * breatheB
+            val r2 = maxDim * 0.52f * breatheB
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(c1.copy(alpha = baseIntensity * 0.94f), Color.Transparent),
+                    colors = listOf(c1.copy(alpha = (baseIntensity * 0.96f).coerceAtMost(0.68f)), Color.Transparent),
                     center = p2,
                     radius = r2
                 ),
@@ -343,17 +372,17 @@ internal fun AnimatedLyricsBackdrop(
             )
         }
 
-        // Lobe 3: Focal lyric-stage luminescence wave drifting gently behind active lyrics
+        // Lobe 3: Focal lyric-stage luminescence wave drifting behind active lyrics
         val p3 = Offset(
-            x = w * (0.48f + 0.28f * amp * sin(tB + 2.3f)),
-            y = h * (0.50f + 0.14f * amp * sin(tA * 2f + 0.9f))
+            x = w * (0.48f + 0.32f * amp * sin(tB + 2.3f)),
+            y = h * (0.48f + 0.16f * amp * sin(tA * 2f + 0.9f))
         )
-        val r3 = maxDim * (0.50f + 0.10f * modeBlend) * breatheA
+        val r3 = maxDim * (0.48f + 0.12f * modeBlend) * breatheA
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    c2.copy(alpha = baseIntensity * (0.76f + 0.24f * modeBlend)),
-                    c0.copy(alpha = baseIntensity * 0.22f),
+                    c2.copy(alpha = (baseIntensity * (0.76f + 0.28f * modeBlend)).coerceAtMost(0.66f)),
+                    c0.copy(alpha = (baseIntensity * 0.24f).coerceAtMost(0.28f)),
                     Color.Transparent
                 ),
                 center = p3,
@@ -365,16 +394,16 @@ internal fun AnimatedLyricsBackdrop(
 
         // Lobe 4: Lower atmospheric anchor
         val p4 = Offset(
-            x = w * (0.30f + 0.24f * amp * cos(tA + 2.6f)),
+            x = w * (0.30f + 0.28f * amp * cos(tA + 2.6f)),
             y = h * (0.80f + 0.14f * amp * sin(tB * 2f + 1.9f))
         )
         withTransform({
             scale(scaleX = 1.35f, scaleY = 0.88f, pivot = p4)
         }) {
-            val r4 = maxDim * 0.56f * breatheB
+            val r4 = maxDim * 0.54f * breatheB
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(c3.copy(alpha = baseIntensity * 0.90f), Color.Transparent),
+                    colors = listOf(c3.copy(alpha = (baseIntensity * 0.92f).coerceAtMost(0.64f)), Color.Transparent),
                     center = p4,
                     radius = r4
                 ),
@@ -383,29 +412,144 @@ internal fun AnimatedLyricsBackdrop(
             )
         }
 
-        // Lobe 5: Diagonal aurora ribbon for soft shimmer across lyrics stage
-        val ribbonShift = 0.22f * amp * sin(tA + 0.6f)
+        // Lobe 5: Diagonal aurora ribbon shimmer across lyrics stage
+        val ribbonShift = 0.28f * amp * sin(tA + 0.6f)
         drawRect(
             brush = Brush.linearGradient(
                 colorStops = arrayOf(
                     0.0f to Color.Transparent,
-                    (0.35f + ribbonShift * 0.4f).coerceIn(0.15f, 0.48f) to c1.copy(alpha = (0.06f + 0.08f * modeBlend) * playVitality),
-                    (0.65f + ribbonShift * 0.4f).coerceIn(0.52f, 0.85f) to c2.copy(alpha = (0.05f + 0.07f * modeBlend) * playVitality),
+                    (0.35f + ribbonShift * 0.4f).coerceIn(0.12f, 0.48f) to c1.copy(alpha = (0.05f + 0.12f * modeBlend) * vitality),
+                    (0.65f + ribbonShift * 0.4f).coerceIn(0.52f, 0.88f) to c2.copy(alpha = (0.04f + 0.10f * modeBlend) * vitality),
                     1.0f to Color.Transparent
                 ),
-                start = Offset(0f, h * (0.25f - ribbonShift)),
-                end = Offset(w, h * (0.75f + ribbonShift))
+                start = Offset(0f, h * (0.22f - ribbonShift)),
+                end = Offset(w, h * (0.78f + ribbonShift))
             )
         )
+
+        // Animated music visualizer: layered harmonic aurora wave ribbons & soft ambient spectrum columns
+        val visualizerAlpha = vitality * (0.38f + 0.62f * modeBlend)
+        if (visualizerAlpha > 0.03f) {
+            val steps = 28
+            val dx = w / steps.toFloat()
+
+            // Helper to trace a smooth organic filled wave ribbon anchored to the bottom
+            fun traceWave(
+                path: Path,
+                baseYFraction: Float,
+                amplitudeDp: Float,
+                freqA: Float,
+                freqB: Float,
+                speedOffset: Float,
+                phaseShift: Float
+            ) {
+                path.reset()
+                val baseY = h * baseYFraction
+                val waveAmp = amplitudeDp.dp.toPx() * (0.35f + 0.65f * vitality)
+                path.moveTo(0f, h)
+                for (i in 0..steps) {
+                    val norm = i.toFloat() / steps.toFloat()
+                    val x = i * dx
+                    val primary = sin(norm * freqA * PI.toFloat() + tW + phaseShift)
+                    val secondary = cos(norm * freqB * PI.toFloat() - tW * speedOffset + phaseShift * 1.4f)
+                    val swell = 0.68f + 0.32f * sin(tBeat + norm * PI.toFloat())
+                    val y = baseY + (primary * 0.62f + secondary * 0.38f) * waveAmp * swell
+                    path.lineTo(x, y)
+                }
+                path.lineTo(w, h)
+                path.close()
+            }
+
+            traceWave(wavePathA, baseYFraction = 0.72f, amplitudeDp = 34f, freqA = 2.4f, freqB = 3.8f, speedOffset = 1.0f, phaseShift = 0.0f)
+            drawPath(
+                path = wavePathA,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        c0.copy(alpha = 0.24f * visualizerAlpha),
+                        c1.copy(alpha = 0.09f * visualizerAlpha),
+                        Color.Transparent
+                    ),
+                    startY = h * 0.60f,
+                    endY = h
+                )
+            )
+
+            traceWave(wavePathB, baseYFraction = 0.79f, amplitudeDp = 26f, freqA = 3.2f, freqB = 2.0f, speedOffset = 2.0f, phaseShift = 1.9f)
+            drawPath(
+                path = wavePathB,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        c2.copy(alpha = 0.22f * visualizerAlpha),
+                        c3.copy(alpha = 0.10f * visualizerAlpha),
+                        Color.Transparent
+                    ),
+                    startY = h * 0.68f,
+                    endY = h
+                )
+            )
+
+            // Crisp luminous crest line floating gently across the mid-lower stage
+            wavePathC.reset()
+            val crestBaseY = h * 0.73f
+            val crestAmp = 28.dp.toPx() * (0.30f + 0.70f * vitality)
+            for (i in 0..steps) {
+                val norm = i.toFloat() / steps.toFloat()
+                val x = i * dx
+                val y = crestBaseY + (sin(norm * 2.4f * PI.toFloat() + tW) * 0.6f + cos(norm * 4.2f * PI.toFloat() - tW * 2f) * 0.4f) * crestAmp
+                if (i == 0) wavePathC.moveTo(x, y) else wavePathC.lineTo(x, y)
+            }
+            drawPath(
+                path = wavePathC,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        c1.copy(alpha = 0.34f * visualizerAlpha),
+                        Color.White.copy(alpha = 0.20f * visualizerAlpha),
+                        c2.copy(alpha = 0.30f * visualizerAlpha),
+                        Color.Transparent
+                    )
+                ),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Soft glowing ambient equalizer bars along bottom edge (clearly reacts when music plays)
+            val barCount = 24
+            val slotW = w / barCount.toFloat()
+            val barW = slotW * 0.44f
+            val maxBarH = h * (0.14f + 0.08f * modeBlend)
+            for (i in 0 until barCount) {
+                val norm = i.toFloat() / (barCount - 1).coerceAtLeast(1)
+                val centerWeight = sin(norm * PI.toFloat()).coerceIn(0.25f, 1.0f)
+                val osc1 = 0.5f + 0.5f * sin(tW * 2f + i * 0.72f)
+                val osc2 = 0.5f + 0.5f * cos(tBeat * 2f - i * 0.48f)
+                val barLevel = (0.16f + 0.84f * (osc1 * 0.60f + osc2 * 0.40f)) * centerWeight * vitality
+                val barH = maxBarH * barLevel
+                val left = i * slotW + (slotW - barW) * 0.5f
+                val barColor = if (i % 2 == 0) c1 else c2
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            barColor.copy(alpha = (0.28f * visualizerAlpha * centerWeight).coerceAtMost(0.32f)),
+                            Color.Transparent
+                        ),
+                        startY = h - barH,
+                        endY = h
+                    ),
+                    topLeft = Offset(left, h - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                )
+            }
+        }
 
         // Soft top/bottom vignette in Lyrics mode so white active & inactive lyrics remain crisp
         if (modeBlend > 0.01f) {
             drawRect(
                 brush = Brush.verticalGradient(
                     0.00f to Color.Black.copy(alpha = 0.24f * modeBlend),
-                    0.26f to Color.Transparent,
-                    0.74f to Color.Transparent,
-                    1.00f to Color.Black.copy(alpha = 0.34f * modeBlend)
+                    0.22f to Color.Transparent,
+                    0.76f to Color.Transparent,
+                    1.00f to Color.Black.copy(alpha = 0.30f * modeBlend)
                 )
             )
         }

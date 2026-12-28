@@ -140,6 +140,7 @@ fun ListenTogetherScreen(
     onPauseGuestSync: () -> Unit = {},
     onResumeGuestSync: () -> Unit = {},
     onRemoveParticipant: (String, String) -> Unit = { _, _ -> },
+    onPromoteToHost: (String, String) -> Unit = { _, _ -> },
     onOpenNowPlaying: () -> Unit,
     onBrowseMusic: () -> Unit,
     onCopyCodeNotice: (String) -> Unit
@@ -149,9 +150,16 @@ fun ListenTogetherScreen(
     val scrollState = rememberScrollState()
     var showListenersDialog by remember { mutableStateOf(false) }
     var showEndRoomConfirmDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(uiState.isInRoom) {
+    var showLeaveRoomConfirmDialog by remember { mutableStateOf(false) }
+    var participantPendingRemove by remember { mutableStateOf<ListenTogetherParticipant?>(null) }
+    LaunchedEffect(uiState.isInRoom, uiState.isHost) {
         if (!uiState.isInRoom) {
             showEndRoomConfirmDialog = false
+            showLeaveRoomConfirmDialog = false
+            participantPendingRemove = null
+        } else if (!uiState.isHost) {
+            showEndRoomConfirmDialog = false
+            participantPendingRemove = null
         }
     }
     val backdropBrush = remember {
@@ -247,7 +255,7 @@ fun ListenTogetherScreen(
                                         if (uiState.isHost) {
                                             showEndRoomConfirmDialog = true
                                         } else {
-                                            onLeaveRoom()
+                                            showLeaveRoomConfirmDialog = true
                                         }
                                     },
                                     shape = CircleShape,
@@ -404,8 +412,129 @@ fun ListenTogetherScreen(
             participants = uiState.participants,
             currentUid = authState.user?.id,
             isHostViewer = uiState.isHost,
-            onRemoveParticipant = onRemoveParticipant,
+            onRemoveParticipant = { uid, name ->
+                participantPendingRemove = uiState.participants.firstOrNull { it.uid == uid }
+                    ?: ListenTogetherParticipant(uid = uid, displayName = name, role = "guest")
+            },
+            onPromoteToHost = onPromoteToHost,
             onDismiss = { showListenersDialog = false }
+        )
+    }
+
+    participantPendingRemove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { participantPendingRemove = null },
+            containerColor = LT_CARD_BG,
+            titleContentColor = LT_TEXT_PRIMARY,
+            textContentColor = LT_TEXT_SECONDARY,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("listen_together_remove_participant_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.listen_together_remove_participant_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.listen_together_remove_participant_body,
+                        target.displayName.ifBlank { "this listener" }
+                    ),
+                    color = LT_TEXT_SECONDARY,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        participantPendingRemove = null
+                        onRemoveParticipant(target.uid, target.displayName)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_confirm_remove_participant_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_remove_action),
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { participantPendingRemove = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_cancel_remove_participant_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_cancel_action),
+                        color = LT_SKY_ACCENT,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
+
+    if (showLeaveRoomConfirmDialog && uiState.isInRoom && !uiState.isHost) {
+        AlertDialog(
+            onDismissRequest = { showLeaveRoomConfirmDialog = false },
+            containerColor = LT_CARD_BG,
+            titleContentColor = LT_TEXT_PRIMARY,
+            textContentColor = LT_TEXT_SECONDARY,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("listen_together_leave_room_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.listen_together_leave_room_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.listen_together_leave_room_body),
+                    color = LT_TEXT_SECONDARY,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLeaveRoomConfirmDialog = false
+                        onLeaveRoom()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_confirm_leave_room_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.listen_together_leave_room),
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLeaveRoomConfirmDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_cancel_leave_room_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_cancel_action),
+                        color = LT_SKY_ACCENT,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         )
     }
 
@@ -1646,6 +1775,7 @@ private fun ListenersPopupDialog(
     currentUid: String?,
     isHostViewer: Boolean,
     onRemoveParticipant: (String, String) -> Unit,
+    onPromoteToHost: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1695,6 +1825,7 @@ private fun ListenersPopupDialog(
                             participant = member,
                             isYou = currentUid != null && member.uid == currentUid,
                             isHostViewer = isHostViewer,
+                            onPromoteToHost = { onPromoteToHost(member.uid, member.displayName) },
                             onRemove = { onRemoveParticipant(member.uid, member.displayName) }
                         )
                     }
@@ -1770,80 +1901,155 @@ private fun ParticipantRow(
     participant: ListenTogetherParticipant,
     isYou: Boolean,
     isHostViewer: Boolean = false,
+    onPromoteToHost: () -> Unit = {},
     onRemove: () -> Unit = {}
 ) {
     val isAdmin = participant.role == "admin"
     val initial = participant.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "L"
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+    if (!isAdmin && isHostViewer) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = if (isAdmin) LT_SKY_ACCENT.copy(alpha = 0.2f) else LT_PILL_BG,
-                modifier = Modifier.size(36.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = CircleShape,
+                    color = LT_PILL_BG,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = initial,
+                            color = LT_TEXT_PRIMARY,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = initial,
-                        color = if (isAdmin) LT_SKY_ACCENT else LT_TEXT_PRIMARY,
+                        text = if (isYou) "${participant.displayName} (You)" else participant.displayName,
+                        color = LT_TEXT_PRIMARY,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (participant.syncPaused) {
+                        Text(
+                            text = "Sync paused",
+                            color = LT_SKY_ACCENT,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (isYou) "${participant.displayName} (You)" else participant.displayName,
-                    color = LT_TEXT_PRIMARY,
-                    fontSize = 14.sp,
-                    fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!isAdmin && participant.syncPaused) {
-                    Text(
-                        text = "Sync paused",
-                        color = LT_SKY_ACCENT,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onPromoteToHost,
+                    shape = CircleShape,
+                    color = LT_SKY_ACCENT.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, LT_SKY_ACCENT.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_promote_participant_${participant.uid}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.listen_together_make_host),
+                            color = LT_SKY_ACCENT,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onRemove,
+                    shape = CircleShape,
+                    color = Color(0xFF2D161A),
+                    border = BorderStroke(1.dp, Color(0xFF6B3139)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("listen_together_remove_participant_${participant.uid}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "Remove",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
-
-        if (!isAdmin && isHostViewer) {
-            Surface(
-                onClick = onRemove,
-                shape = CircleShape,
-                color = Color(0xFF2D161A),
-                border = BorderStroke(1.dp, Color(0xFF6B3139)),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .padding(start = 8.dp)
-                    .testTag("listen_together_remove_participant_${participant.uid}")
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = if (isAdmin) LT_SKY_ACCENT.copy(alpha = 0.2f) else LT_PILL_BG,
+                    modifier = Modifier.size(36.dp)
                 ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = initial,
+                            color = if (isAdmin) LT_SKY_ACCENT else LT_TEXT_PRIMARY,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Remove",
-                        color = Color(0xFFFCA5A5),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = if (isYou) "${participant.displayName} (You)" else participant.displayName,
+                        color = LT_TEXT_PRIMARY,
+                        fontSize = 14.sp,
+                        fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (!isAdmin && participant.syncPaused) {
+                        Text(
+                            text = "Sync paused",
+                            color = LT_SKY_ACCENT,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
-        } else {
+
             Surface(
                 shape = CircleShape,
                 color = if (isAdmin) LT_SKY_ACCENT.copy(alpha = 0.16f) else LT_PILL_BG

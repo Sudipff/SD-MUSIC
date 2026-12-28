@@ -533,6 +533,21 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidRoomCode(roomCode) &&
                        existing().status == 'active' &&
+                       existing().hostUid == request.auth.uid &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status == 'active' &&
+                       incoming().hostUid != existing().hostUid &&
+                       incoming().hostUid in existing().participantUids &&
+                       incoming().participantUids.toSet() == existing().participantUids.toSet() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'hostUid', 'hostName', 'participantUids', 'participants', 'updatedAt'
+                       ]) &&
+                       isValidListenTogetherRoom(request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       existing().status == 'active' &&
                        existing().hostUid != request.auth.uid &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().hostUid == existing().hostUid &&
