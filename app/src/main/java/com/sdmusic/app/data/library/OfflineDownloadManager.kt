@@ -84,13 +84,20 @@ class OfflineDownloadManager(
                 }
             }
         }
-        // Fallback to whatever path was recorded in UserLibraryRepository
+        // Fallback to whatever path was recorded in UserLibraryRepository (confined to app filesDir)
         val savedPath = libraryRepository.state.value.offlineTracks
             .firstOrNull { it.track.videoId == videoId }
             ?.localPath
         if (!savedPath.isNullOrBlank()) {
             val savedFile = File(savedPath)
-            if (savedFile.exists() && savedFile.length() >= MIN_VALID_AUDIO_BYTES) {
+            val baseCanonical = runCatching { context.filesDir.canonicalPath }.getOrNull()
+            val fileCanonical = runCatching { savedFile.canonicalPath }.getOrNull()
+            if (baseCanonical != null &&
+                fileCanonical != null &&
+                fileCanonical.startsWith(baseCanonical + File.separator) &&
+                savedFile.exists() &&
+                savedFile.length() >= MIN_VALID_AUDIO_BYTES
+            ) {
                 return savedFile
             }
         }
@@ -406,18 +413,21 @@ class OfflineDownloadManager(
 
     private fun orderDownloadCandidates(raw: List<MusicAudioStreamOption>): List<MusicAudioStreamOption> {
         return raw
-            .filter { opt ->
-                val url = opt.url.trim()
+            .mapNotNull { opt ->
+                val rawUrl = opt.url.trim()
+                val httpsUrl = normalizeSafeHttpsUrl(rawUrl) ?: return@mapNotNull null
                 val mime = opt.mimeType.lowercase()
-                val isHttp = url.startsWith("http://", ignoreCase = true) ||
-                    url.startsWith("https://", ignoreCase = true)
-                isHttp &&
-                    !mime.contains("mpegurl") &&
-                    !mime.contains("dash+xml") &&
-                    !mime.contains("ms-sstr+xml") &&
-                    !url.contains(".m3u8", ignoreCase = true) &&
-                    !url.contains(".mpd", ignoreCase = true) &&
-                    !url.contains(".ism", ignoreCase = true)
+                if (mime.contains("mpegurl") ||
+                    mime.contains("dash+xml") ||
+                    mime.contains("ms-sstr+xml") ||
+                    httpsUrl.contains(".m3u8", ignoreCase = true) ||
+                    httpsUrl.contains(".mpd", ignoreCase = true) ||
+                    httpsUrl.contains(".ism", ignoreCase = true)
+                ) {
+                    null
+                } else {
+                    opt.copy(url = httpsUrl)
+                }
             }
             .distinctBy { it.url }
             .sortedWith(
@@ -701,15 +711,11 @@ class OfflineDownloadManager(
         thumbUrl: String,
         targetDir: File = offlineDir
     ): File? {
-        if (!thumbUrl.startsWith("http://", ignoreCase = true) &&
-            !thumbUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            return null
-        }
+        val safeUrl = normalizeSafeHttpsUrl(thumbUrl) ?: return null
         return runCatching {
             val artFile = File(targetDir, "$safeId.jpg")
             val req = Request.Builder()
-                .url(thumbUrl)
+                .url(safeUrl)
                 .header("User-Agent", defaultUserAgent)
                 .build()
             downloadHttpClient.newCall(req).execute().use { resp ->
@@ -738,6 +744,23 @@ class OfflineDownloadManager(
 
     private fun sanitizeId(videoId: String): String =
         videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
+    private fun normalizeSafeHttpsUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        val upgraded = if (trimmed.startsWith("http://", ignoreCase = true)) {
+            "https://${trimmed.substring(7)}"
+        } else {
+            trimmed
+        }
+        val parsed = upgraded.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps) return null
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        val host = parsed.host.lowercase()
+        if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+            return null
+        }
+        return parsed.toString()
+    }
 
     companion object {
         const val AUTO_SAVE_DIR_NAME = "sd_auto_saved_audio"

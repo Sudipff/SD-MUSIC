@@ -2,6 +2,7 @@ package com.sdmusic.app.player
 
 import android.content.Context
 import android.util.Log
+import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.model.MusicAlbumRef
 import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.QueueTrack
@@ -56,8 +57,8 @@ class PlaybackSessionStore(private val context: Context) {
             synchronized(diskWriteLock) {
                 runCatching {
                     prefs.edit()
-                        .putString(KEY_ORDER_REPEAT_MODE, repeatMode.name)
-                        .putBoolean(KEY_ORDER_SHUFFLE_ENABLED, shuffleEnabled)
+                        .putString(KEY_ORDER_REPEAT_MODE, LocalDataCipher.encrypt(repeatMode.name))
+                        .putString(KEY_ORDER_SHUFFLE_ENABLED, LocalDataCipher.encrypt(shuffleEnabled.toString()))
                         .commit()
                 }.onFailure { err ->
                     Log.w(TAG, "Failed to persist playback order mode", err)
@@ -68,8 +69,8 @@ class PlaybackSessionStore(private val context: Context) {
                 synchronized(diskWriteLock) {
                     runCatching {
                         prefs.edit()
-                            .putString(KEY_ORDER_REPEAT_MODE, repeatMode.name)
-                            .putBoolean(KEY_ORDER_SHUFFLE_ENABLED, shuffleEnabled)
+                            .putString(KEY_ORDER_REPEAT_MODE, LocalDataCipher.encrypt(repeatMode.name))
+                            .putString(KEY_ORDER_SHUFFLE_ENABLED, LocalDataCipher.encrypt(shuffleEnabled.toString()))
                             .apply()
                     }.onFailure { err ->
                         Log.w(TAG, "Failed to persist playback order mode", err)
@@ -82,9 +83,15 @@ class PlaybackSessionStore(private val context: Context) {
     fun loadPlaybackOrder(): Pair<RepeatMode, Boolean> {
         cachedPlaybackOrder?.let { return it }
         val resolved = if (prefs.contains(KEY_ORDER_REPEAT_MODE) || prefs.contains(KEY_ORDER_SHUFFLE_ENABLED)) {
-            val repeatName = prefs.getString(KEY_ORDER_REPEAT_MODE, RepeatMode.OFF.name)
+            val rawRepeat = prefs.all[KEY_ORDER_REPEAT_MODE] as? String
+            val repeatName = LocalDataCipher.decryptOrLegacyPlaintext(rawRepeat) ?: RepeatMode.OFF.name
             val repeatMode = RepeatMode.entries.firstOrNull { it.name == repeatName } ?: RepeatMode.OFF
-            val shuffleEnabled = prefs.getBoolean(KEY_ORDER_SHUFFLE_ENABLED, false)
+            val shuffleRaw = prefs.all[KEY_ORDER_SHUFFLE_ENABLED]
+            val shuffleEnabled = when (shuffleRaw) {
+                is Boolean -> shuffleRaw
+                is String -> LocalDataCipher.decryptOrLegacyPlaintext(shuffleRaw)?.toBooleanStrictOrNull() ?: false
+                else -> false
+            }
             repeatMode to shuffleEnabled
         } else {
             val legacy = load()
@@ -137,7 +144,8 @@ class PlaybackSessionStore(private val context: Context) {
                         session.queue.forEach { put(encodeTrack(it)) }
                     })
                 }
-                val editor = prefs.edit().putString(KEY_SESSION_JSON, root.toString())
+                val encryptedPayload = LocalDataCipher.encrypt(root.toString())
+                val editor = prefs.edit().putString(KEY_SESSION_JSON, encryptedPayload)
                 if (commit) {
                     editor.commit()
                 } else {
@@ -151,7 +159,12 @@ class PlaybackSessionStore(private val context: Context) {
 
     fun load(): PersistedPlaybackSession? {
         if (cacheInitialized) return inMemoryCache
-        val raw = prefs.getString(KEY_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
+        val storedRaw = prefs.getString(KEY_SESSION_JSON, null)?.takeIf { it.isNotBlank() }
+        if (storedRaw == null) {
+            cacheInitialized = true
+            return null
+        }
+        val raw = LocalDataCipher.decryptOrLegacyPlaintext(storedRaw)?.takeIf { it.isNotBlank() }
         if (raw == null) {
             cacheInitialized = true
             return null

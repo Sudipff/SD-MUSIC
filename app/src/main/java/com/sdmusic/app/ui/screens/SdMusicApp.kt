@@ -713,6 +713,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
 private fun SearchScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
     val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
         DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
     }
@@ -739,6 +740,7 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
         prefs = prefs,
         activeVideoId = playerSlice.activeVideoId,
         hasActiveTrack = playerSlice.activeVideoId != null,
+        offlineIds = offlineIds,
         activeParentId = playerSlice.activeParentId,
         isPlaying = playerSlice.isPlaying,
         onBack = onBack,
@@ -1250,7 +1252,7 @@ private fun BottomOverlayHost(
                             UpdateRestartBanner(
                                 versionName = pendingRestart.manifest.versionName,
                                 onRestartApp = triggerRestartApp,
-                                modifier = Modifier.widthIn(max = 580.dp)
+                                modifier = Modifier.widthIn(max = 680.dp)
                             )
                         }
                     }
@@ -1273,7 +1275,7 @@ private fun BottomOverlayHost(
                         viewModel = viewModel,
                         appBackdropBlurState = appBackdropBlurState,
                         dockedEndPadding = 0.dp,
-                        maxWidthDp = 580.dp
+                        maxWidthDp = 680.dp
                     )
                 }
             }
@@ -1595,7 +1597,7 @@ private fun NoticeOverlayHost(
                     WindowInsetsSides.Top + WindowInsetsSides.Horizontal
                 )
             )
-            .padding(top = 56.dp, start = 24.dp, end = 24.dp)
+            .padding(top = 56.dp, start = 16.dp, end = 16.dp)
     ) {
         val isErrorNotice = notice.isError
         val accentColor = if (isErrorNotice) {
@@ -1617,7 +1619,7 @@ private fun NoticeOverlayHost(
             accentTint = accentColor,
             contentColor = textColor,
             modifier = Modifier
-                .widthIn(max = 310.dp)
+                .widthIn(max = 420.dp)
                 .border(
                     width = 0.8.dp,
                     color = accentColor.copy(alpha = if (isErrorNotice) 0.48f else 0.30f),

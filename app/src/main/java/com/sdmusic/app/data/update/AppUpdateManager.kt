@@ -19,6 +19,7 @@ import androidx.core.content.FileProvider
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.MainActivity
 import com.sdmusic.app.R
+import com.sdmusic.app.core.security.LocalDataCipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -177,19 +178,19 @@ class AppUpdateManager(
     private fun restoreSavedUpdateIfValid() {
         val ctx = appCtx ?: return
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val apkPath = prefs.getString(KEY_APK_PATH, null).orEmpty()
-        val versionName = prefs.getString(KEY_VERSION_NAME, null).orEmpty()
-        val versionCode = prefs.getInt(KEY_VERSION_CODE, 0)
+        val apkPath = readEncryptedString(prefs, KEY_APK_PATH).orEmpty()
+        val versionName = readEncryptedString(prefs, KEY_VERSION_NAME).orEmpty()
+        val versionCode = readEncryptedInt(prefs, KEY_VERSION_CODE, 0)
         if (apkPath.isBlank() || versionName.isBlank()) return
 
-        val apkFile = File(apkPath)
+        val apkFile = resolveConfinedApkFile(ctx, apkPath)
         val stillNewer = isNewerVersion(
             remoteCode = versionCode,
             remoteName = versionName,
             localCode = currentVersionCode,
             localName = currentVersionName
         )
-        if (!stillNewer || !apkFile.exists() || apkFile.length() <= 0L) {
+        if (!stillNewer || apkFile == null || !apkFile.exists() || apkFile.length() <= 0L) {
             cleanupUpdateDirectory(ctx)
             clearSavedDownloadPrefs(ctx)
             return
@@ -198,12 +199,12 @@ class AppUpdateManager(
         val manifest = AppVersionManifest(
             versionCode = versionCode,
             versionName = cleanVersionName(versionName),
-            updateUrl = prefs.getString(KEY_UPDATE_URL, null),
-            apkDownloadUrl = prefs.getString(KEY_APK_DOWNLOAD_URL, null),
+            updateUrl = readEncryptedString(prefs, KEY_UPDATE_URL),
+            apkDownloadUrl = readEncryptedString(prefs, KEY_APK_DOWNLOAD_URL),
             apkFileName = apkFile.name,
             apkSizeBytes = apkFile.length(),
-            releaseNotes = prefs.getString(KEY_RELEASE_NOTES, "").orEmpty(),
-            mandatory = prefs.getBoolean(KEY_MANDATORY, false),
+            releaseNotes = readEncryptedString(prefs, KEY_RELEASE_NOTES).orEmpty(),
+            mandatory = readEncryptedBoolean(prefs, KEY_MANDATORY, false),
             minSupportedVersionCode = 0
         )
         _uiState.update {
@@ -660,8 +661,8 @@ class AppUpdateManager(
     fun installDownloadedApk(context: Context): InstallLaunchOutcome {
         val ready = _uiState.value.status as? AppUpdateStatus.ReadyToInstall
             ?: return InstallLaunchOutcome.NO_READY_APK
-        val apkFile = File(ready.apkFilePath)
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
+        val apkFile = resolveConfinedApkFile(context, ready.apkFilePath)
+        if (apkFile == null || !apkFile.exists() || apkFile.length() <= 0L) {
             appCtx?.let { clearSavedDownloadPrefs(it) }
             _uiState.update {
                 it.copy(
@@ -1172,6 +1173,32 @@ class AppUpdateManager(
             }
         }
 
+        private fun readEncryptedString(prefs: android.content.SharedPreferences, key: String): String? {
+            val raw = prefs.all[key] as? String ?: return null
+            return LocalDataCipher.decryptOrLegacyPlaintext(raw)
+        }
+
+        private fun readEncryptedInt(prefs: android.content.SharedPreferences, key: String, default: Int): Int {
+            return when (val raw = prefs.all[key]) {
+                is Int -> raw
+                is Long -> raw.toInt()
+                is String -> LocalDataCipher.decryptOrLegacyPlaintext(raw)?.toIntOrNull() ?: default
+                else -> default
+            }
+        }
+
+        private fun readEncryptedBoolean(
+            prefs: android.content.SharedPreferences,
+            key: String,
+            default: Boolean
+        ): Boolean {
+            return when (val raw = prefs.all[key]) {
+                is Boolean -> raw
+                is String -> LocalDataCipher.decryptOrLegacyPlaintext(raw)?.toBooleanStrictOrNull() ?: default
+                else -> default
+            }
+        }
+
         private fun saveDownloadedMetadata(
             context: Context,
             manifest: AppVersionManifest,
@@ -1179,13 +1206,17 @@ class AppUpdateManager(
         ) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_APK_PATH, apkFile.absolutePath)
-                .putInt(KEY_VERSION_CODE, manifest.versionCode)
-                .putString(KEY_VERSION_NAME, manifest.versionName)
-                .putString(KEY_RELEASE_NOTES, manifest.releaseNotes)
-                .putString(KEY_UPDATE_URL, manifest.updateUrl)
-                .putString(KEY_APK_DOWNLOAD_URL, manifest.apkDownloadUrl)
-                .putBoolean(KEY_MANDATORY, manifest.mandatory)
+                .putString(KEY_APK_PATH, LocalDataCipher.encrypt(apkFile.absolutePath))
+                .putString(KEY_VERSION_CODE, LocalDataCipher.encrypt(manifest.versionCode.toString()))
+                .putString(KEY_VERSION_NAME, LocalDataCipher.encrypt(manifest.versionName))
+                .putString(KEY_RELEASE_NOTES, LocalDataCipher.encrypt(manifest.releaseNotes))
+                .apply {
+                    val u = manifest.updateUrl
+                    if (u != null) putString(KEY_UPDATE_URL, LocalDataCipher.encrypt(u)) else remove(KEY_UPDATE_URL)
+                    val d = manifest.apkDownloadUrl
+                    if (d != null) putString(KEY_APK_DOWNLOAD_URL, LocalDataCipher.encrypt(d)) else remove(KEY_APK_DOWNLOAD_URL)
+                }
+                .putString(KEY_MANDATORY, LocalDataCipher.encrypt(manifest.mandatory.toString()))
                 .apply()
         }
 
@@ -1200,6 +1231,17 @@ class AppUpdateManager(
                 .remove(KEY_APK_DOWNLOAD_URL)
                 .remove(KEY_MANDATORY)
                 .apply()
+        }
+
+        private fun resolveConfinedApkFile(context: Context, rawPath: String): File? {
+            if (rawPath.isBlank()) return null
+            val updatesDir = File(context.applicationContext.filesDir, UPDATES_DIR_NAME)
+            val baseCanonical = runCatching { updatesDir.canonicalPath }.getOrNull() ?: return null
+            val candidate = File(rawPath)
+            val fileCanonical = runCatching { candidate.canonicalPath }.getOrNull() ?: return null
+            if (!fileCanonical.startsWith(baseCanonical + File.separator)) return null
+            if (!fileCanonical.endsWith(".apk", ignoreCase = true)) return null
+            return candidate
         }
 
         private fun cleanupUpdateDirectory(context: Context) {
@@ -1219,14 +1261,14 @@ class AppUpdateManager(
             }.getOrDefault(cleanVersionName(BuildConfig.VERSION_NAME))
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_JUST_UPDATED_VERSION, pkgVersion)
+                .putString(KEY_JUST_UPDATED_VERSION, LocalDataCipher.encrypt(pkgVersion))
                 .apply()
         }
 
         fun consumeJustUpdatedVersion(context: Context): String? {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val v = prefs.getString(KEY_JUST_UPDATED_VERSION, null)
-            if (v != null) {
+            val v = readEncryptedString(prefs, KEY_JUST_UPDATED_VERSION)
+            if (prefs.contains(KEY_JUST_UPDATED_VERSION)) {
                 prefs.edit().remove(KEY_JUST_UPDATED_VERSION).apply()
             }
             return v

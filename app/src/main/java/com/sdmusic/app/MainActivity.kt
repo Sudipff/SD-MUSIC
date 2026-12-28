@@ -24,7 +24,7 @@ import com.sdmusic.app.ui.screens.SdMusicApp
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -176,3 +176,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+class MainActivityAliasLiquidGlass : MainActivity()
+class MainActivityAliasClassicDark : MainActivity()
+class MainActivityAliasIndigoGlow : MainActivity()

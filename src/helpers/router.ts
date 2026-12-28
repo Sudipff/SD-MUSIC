@@ -4,9 +4,11 @@ export interface WorkerEnv {
   LASTFM_API_KEY?: string;
   APP_VERSION_CODE?: string;
   APP_VERSION_NAME?: string;
+  APP_MIN_SUPPORTED_VERSION_CODE?: string;
   APP_UPDATE_URL?: string;
   APP_RELEASE_NOTES?: string;
   APP_UPDATE_MANDATORY?: string;
+  GAANA_API_BASE_URL?: string;
 }
 
 export type RouteHandler = (

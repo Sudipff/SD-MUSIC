@@ -28,7 +28,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.R
@@ -295,12 +297,15 @@ fun LibraryScreen(
                             Text(
                                 text = "Playlists (${visiblePlaylists.size})",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = { showCreateDialog = true }) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("New")
+                                Text("New", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -365,11 +370,14 @@ fun LibraryScreen(
                             Text(
                                 text = "Liked Songs (${visibleLikedTracks.size})",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             if (visibleLikedTracks.isNotEmpty()) {
                                 TextButton(onClick = { onPlayCollectionTracks(visibleLikedTracks, 0, ActiveSourceKeys.LIKED, "Liked Songs") }) {
-                                    Text("Play all")
+                                    Text("Play all", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -443,7 +451,10 @@ fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     IconButton(
                                         onClick = { selectedDownloadIds = emptyList() },
                                         modifier = Modifier.testTag("downloads_selection_cancel_button")
@@ -456,7 +467,9 @@ fun LibraryScreen(
                                     Text(
                                         text = stringResource(R.string.downloads_selected_count, selectedDownloadIdSet.size),
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -475,7 +488,9 @@ fun LibraryScreen(
                                                 stringResource(R.string.downloads_deselect_all)
                                             } else {
                                                 stringResource(R.string.downloads_select_all)
-                                            }
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                     IconButton(
@@ -501,7 +516,10 @@ fun LibraryScreen(
                                 Text(
                                     text = "Offline Downloads (${libraryState.offlineTracks.size})",
                                     style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 if (libraryState.offlineTracks.isNotEmpty()) {
                                     TextButton(
@@ -514,7 +532,7 @@ fun LibraryScreen(
                                             )
                                         }
                                     ) {
-                                        Text("Play offline")
+                                        Text("Play offline", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -671,13 +689,16 @@ fun LibraryScreen(
                             Text(
                                 text = "Listening History (${visibleHistory.size})",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             if (visibleHistory.isNotEmpty()) {
                                 TextButton(
                                     onClick = { showClearHistoryConfirm = true },
                                     modifier = Modifier.testTag("history_clear_button")
-                                ) { Text("Clear") }
+                                ) { Text("Clear", maxLines = 1, softWrap = false) }
                             }
                         }
                     }
@@ -758,24 +779,53 @@ fun LibraryScreen(
                     Text(
                         text = "Library",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
 
                     GlossyGlassSurface(
+                        modifier = Modifier.height(36.dp),
                         shape = CircleShape,
                         shadowElevation = 10.dp,
                         frostedAlpha = if (isDark) 0.18f else 0.34f,
                         specularStrength = 1.5f
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            IconButton(onClick = { showCreateDialog = true }) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { showCreateDialog = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Create playlist",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onOpenSettings),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
@@ -936,6 +986,7 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserPlaylistDetailView(
     playlist: UserPlaylist,
@@ -996,7 +1047,10 @@ private fun UserPlaylistDetailView(
                     text = playlist.name,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${playlist.tracks.size} songs",
@@ -1004,22 +1058,27 @@ private fun UserPlaylistDetailView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (playlist.tracks.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = { onPlayTracks(playlist.tracks, 0) },
-                            shape = CircleShape
+                            shape = CircleShape,
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text("Play", fontWeight = FontWeight.Bold)
+                            Text("Play", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = { onPlayTracks(playlist.tracks.shuffled(), 0) },
-                            shape = CircleShape
+                            shape = CircleShape,
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.Shuffle, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text("Shuffle", fontWeight = FontWeight.Bold)
+                            Text("Shuffle", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1115,12 +1174,11 @@ private fun LibraryPlaylistRow(
     val plKey = ActiveSourceKeys.userPlaylist(playlist.id)
     Row(
         modifier = modifier
-            .padding(horizontal = if (isActiveParent) (hPad - 4.dp).coerceAtLeast(0.dp) else 0.dp)
             .activePlaylistHighlight(isActiveParent, RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
             .padding(
-                horizontal = if (isActiveParent) 8.dp else hPad,
-                vertical = if (isActiveParent) 6.dp else 4.dp
+                horizontal = hPad,
+                vertical = 4.dp
             )
             .then(if (isActiveParent) Modifier.testTag("active_parent_card_$plKey") else Modifier),
         verticalAlignment = Alignment.CenterVertically,
@@ -1149,10 +1207,20 @@ private fun LibraryPlaylistRow(
             )
         }
         IconButton(onClick = onRename) {
-            Icon(Icons.Rounded.Edit, contentDescription = "Rename", modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Rounded.Edit,
+                contentDescription = "Rename",
+                tint = if (isActiveParent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
         IconButton(onClick = onDelete) {
-            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete",
+                tint = if (isActiveParent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -1180,7 +1248,7 @@ private fun LibraryTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (isActive || isSelected) (hPad - 6.dp).coerceAtLeast(0.dp) else 0.dp)
+            .padding(horizontal = if (isSelected) (hPad - 6.dp).coerceAtLeast(0.dp) else 0.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(rowBg)
             .activeTrackHighlight(isActive && !selectionMode, RoundedCornerShape(14.dp))
@@ -1189,8 +1257,8 @@ private fun LibraryTrackRow(
                 onLongClick = onLongClick
             )
             .padding(
-                horizontal = if (isActive || isSelected) 8.dp else hPad,
-                vertical = if (isActive || isSelected) 6.dp else 4.dp
+                horizontal = if (isSelected) 8.dp else hPad,
+                vertical = if (isSelected) 6.dp else 4.dp
             )
             .then(
                 when {
@@ -1228,7 +1296,7 @@ private fun LibraryTrackRow(
             Text(
                 text = if (!badge.isNullOrBlank()) "${track.artist} · $badge" else track.artist,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isActive && !selectionMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1239,7 +1307,7 @@ private fun LibraryTrackRow(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Track options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1328,12 +1396,18 @@ private fun YouTubePlaylistDetailView(
                             text = "${tracks.size} songs",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Normal
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Button(onClick = { onPlayTracks(tracks, 0) }) {
+                        Button(
+                            onClick = { onPlayTracks(tracks, 0) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Play all")
+                            Text("Play all", maxLines = 1, softWrap = false)
                         }
                     }
                 }

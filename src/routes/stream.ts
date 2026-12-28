@@ -89,7 +89,7 @@ export function registerStreamRoutes(router: Router) {
         videoId: id,
         error: message,
       }));
-      return errorResponse(message, 502);
+      return errorResponse("Failed to resolve audio stream", 502);
     }
   });
 

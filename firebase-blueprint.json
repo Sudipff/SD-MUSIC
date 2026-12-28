@@ -388,6 +388,9 @@
           "type": "string",
           "enum": ["auto", "lrclib", "ytmusic", "worker"]
         },
+        "skipSilenceEnabled": {
+          "type": "boolean"
+        },
         "displayName": {
           "type": "string"
         },

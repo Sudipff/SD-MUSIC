@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,7 +108,7 @@ fun MixScreen(
         } else {
             86.dp
         }
-        val seedCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 144.dp
+        val seedCardSize = responsive.shelfCardSize
 
         Box(
             modifier = Modifier
@@ -147,7 +148,6 @@ fun MixScreen(
                                         .width(seedCardSize)
                                         .activeTrackHighlight(isSeedActive, RoundedCornerShape(16.dp))
                                         .clickable { onStartRadio(track) }
-                                        .padding(if (isSeedActive) 4.dp else 0.dp)
                                         .then(
                                             if (isSeedActive) Modifier.testTag("active_seed_card_${track.videoId}")
                                             else Modifier
@@ -158,7 +158,7 @@ fun MixScreen(
                                         ArtworkImage(
                                             url = track.thumbnail,
                                             contentDescription = track.title,
-                                            modifier = Modifier.size(if (isSeedActive) seedCardSize - 8.dp else seedCardSize),
+                                            modifier = Modifier.size(seedCardSize),
                                             shape = ArtworkShape.ROUNDED,
                                             decodeSizePx = 360
                                         )
@@ -174,7 +174,7 @@ fun MixScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Sensors,
                                                 contentDescription = "Start radio",
-                                                tint = Color(0xFF8FD3FE),
+                                                tint = if (isSeedActive) MaterialTheme.colorScheme.primary else Color(0xFF8FD3FE),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -231,10 +231,18 @@ fun MixScreen(
                         Text(
                             text = "Curated Mix Queue",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onPlayAllMixes) {
-                            Text("Play all", color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Play all",
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -311,24 +319,53 @@ fun MixScreen(
                 Text(
                     text = "Mix",
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
 
                 GlossyGlassSurface(
+                    modifier = Modifier.height(36.dp),
                     shape = CircleShape,
                     shadowElevation = 10.dp,
                     frostedAlpha = if (isDark) 0.18f else 0.34f,
                     specularStrength = 1.5f
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        IconButton(onClick = onCreatePlaylist) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Create playlist")
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onCreatePlaylist),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = "Create playlist",
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onOpenSettings),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                modifier = Modifier.size(17.dp)
+                            )
                         }
                     }
                 }
@@ -349,12 +386,11 @@ private fun MixQueueTrackRow(
 ) {
     Row(
         modifier = modifier
-            .padding(horizontal = if (isCurrent) (hPad - 4.dp).coerceAtLeast(4.dp) else 0.dp)
             .activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(
-                start = if (isCurrent) 8.dp else hPad,
-                end = if (isCurrent) 4.dp else hPad,
+                start = hPad,
+                end = 4.dp,
                 top = 4.dp,
                 bottom = 4.dp
             ),

@@ -352,7 +352,7 @@ fun ArtistDetailScreen(
                                     ) { _, rel ->
                                         Column(
                                             modifier = Modifier
-                                                .width(104.dp)
+                                                .width(responsive.artistColumnWidth)
                                                 .clickable(enabled = !rel.browseId.isNullOrBlank()) {
                                                     rel.browseId?.let { onOpenArtist(it, rel.title) }
                                                 },
@@ -362,7 +362,7 @@ fun ArtistDetailScreen(
                                             ArtworkImage(
                                                 url = rel.thumbnail,
                                                 contentDescription = rel.title,
-                                                modifier = Modifier.size(88.dp),
+                                                modifier = Modifier.size(responsive.artistCircleSize),
                                                 shape = ArtworkShape.CIRCLE,
                                                 fallbackIconSize = 28.dp,
                                                 decodeSizePx = 224
@@ -451,16 +451,8 @@ private fun ArtistReleaseStrip(
                 Surface(
                     onClick = { release.browseId?.let { onOpenAlbum(it, release.title) } },
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isReleaseActive) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        if (isReleaseActive) 2.dp else 1.dp,
-                        if (isReleaseActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                    ),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
                     modifier = Modifier
                         .width(cardWidth)
                         .activePlaylistHighlight(isReleaseActive, RoundedCornerShape(16.dp))
@@ -519,20 +511,11 @@ private fun ArtistTopSongRow(
     onOpenAlbum: (String, String?) -> Unit
 ) {
     val isCurrent = song.videoId != null && song.videoId == activeVideoId
-    val rowBg = if (isCurrent) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
     Surface(
         onClick = { onItemClick(song, visibleTopSongs) },
         shape = RoundedCornerShape(16.dp),
-        color = rowBg,
-        border = BorderStroke(
-            if (isCurrent) 1.5.dp else 1.dp,
-            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-        ),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
         modifier = Modifier
             .activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
             .then(
@@ -572,7 +555,7 @@ private fun ArtistTopSongRow(
                 Text(
                     text = songSubtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -581,7 +564,7 @@ private fun ArtistTopSongRow(
                 Text(
                     text = song.duration,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             TrackOverflowMenuButton(
@@ -592,7 +575,8 @@ private fun ArtistTopSongRow(
                 onAddToPlaylist = {
                     song.toQueueTrack()?.let(onAddToPlaylist)
                 },
-                onOpenAlbum = onOpenAlbum
+                onOpenAlbum = onOpenAlbum,
+                iconTint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

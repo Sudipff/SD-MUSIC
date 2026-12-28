@@ -32,6 +32,8 @@ import com.sdmusic.app.data.library.DeviceAudioScanner
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
+import com.sdmusic.app.data.library.resolveOfflineDisplayArtwork
+import com.sdmusic.app.data.library.toHomeSearchItem
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.personalization.UserTasteAnalyzer
@@ -428,6 +430,7 @@ class MusicViewModel(
     private var searchUsedContinuation: Boolean = false
     private var searchCatalogPage: Int = 1
     private var searchCatalogExhausted: Boolean = false
+    private var searchRanOfflineOnly: Boolean = false
     private var suggestionJob: Job? = null
     private var detailJob: Job? = null
     private var spotlightMetadataJob: Job? = null
@@ -795,10 +798,12 @@ class MusicViewModel(
             _authState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
                 val updated = authClient.updateDisplayName(trimmed)
+                val editMs = beginLocalPreferencesEdit()
                 firestoreUserDataRepository.savePreferences(
                     userId = updated.id,
                     prefs = preferencesRepository.preferencesFlow.first(),
-                    displayName = updated.displayName
+                    displayName = updated.displayName,
+                    updatedAtMs = editMs
                 )
                 _authState.update {
                     it.copy(
@@ -830,6 +835,7 @@ class MusicViewModel(
                     stopObservingCloudAccount()
                     authClient.signOut()
                     userLibraryRepository.clearAccountDataOnSignOut()
+                    lastLocalPreferencesEditMs = 0L
                     preferencesRepository.resetToDefaults()
                 }
                 searchJob?.cancel()
@@ -880,22 +886,6 @@ class MusicViewModel(
         lastLocalPreferencesEditMs = editMs
         return editMs
     }
-
-    private fun mergeRemotePreferences(
-        currentPrefs: MusicUserPreferences,
-        remoteSettings: CloudUserSettings
-    ): MusicUserPreferences = remoteSettings.prefs.copy(
-        strictPlaylistMatch = if (remoteSettings.hasStrictPlaylistMatch) {
-            remoteSettings.prefs.strictPlaylistMatch
-        } else {
-            currentPrefs.strictPlaylistMatch
-        },
-        keepPlaybackWhenAppClosed = if (remoteSettings.hasKeepPlaybackWhenAppClosed) {
-            remoteSettings.prefs.keepPlaybackWhenAppClosed
-        } else {
-            currentPrefs.keepPlaybackWhenAppClosed
-        }
-    )
 
     private suspend fun persistPreferencesToCloudIfSignedIn(updatedAtMs: Long = System.currentTimeMillis()) {
         lastLocalPreferencesEditMs = maxOf(lastLocalPreferencesEditMs, updatedAtMs)
@@ -996,19 +986,41 @@ class MusicViewModel(
                         if (remoteSettings == null) {
                             if (firstSnapshot) {
                                 val currentPrefs = preferencesRepository.preferencesFlow.first()
+                                val localEditMs = maxOf(
+                                    lastLocalPreferencesEditMs,
+                                    preferencesRepository.getLocalPreferencesUpdatedAtMs()
+                                )
                                 firestoreUserDataRepository.savePreferences(
                                     userId = uid,
                                     prefs = currentPrefs,
-                                    displayName = authClient.currentUser()?.displayName
+                                    displayName = authClient.currentUser()?.displayName,
+                                    updatedAtMs = if (localEditMs > 0L) localEditMs else System.currentTimeMillis()
                                 )
                             }
                         } else {
                             val currentPrefs = preferencesRepository.preferencesFlow.first()
-                            val isStaleSnapshot = lastLocalPreferencesEditMs > 0L &&
-                                remoteSettings.updatedAtMs < lastLocalPreferencesEditMs
+                            val localEditMs = maxOf(
+                                lastLocalPreferencesEditMs,
+                                preferencesRepository.getLocalPreferencesUpdatedAtMs()
+                            )
+                            lastLocalPreferencesEditMs = localEditMs
+                            val isStaleSnapshot = isCloudPreferencesSnapshotStale(
+                                localUpdatedAtMs = localEditMs,
+                                remoteUpdatedAtMs = remoteSettings.updatedAtMs
+                            )
                             val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
                             if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
-                                preferencesRepository.applyCloudPreferences(mergedCloudPrefs)
+                                preferencesRepository.applyCloudPreferences(
+                                    cloud = mergedCloudPrefs,
+                                    cloudUpdatedAtMs = remoteSettings.updatedAtMs
+                                )
+                            } else if (firstSnapshot && localEditMs > remoteSettings.updatedAtMs) {
+                                firestoreUserDataRepository.savePreferences(
+                                    userId = uid,
+                                    prefs = currentPrefs,
+                                    displayName = authClient.currentUser()?.displayName,
+                                    updatedAtMs = localEditMs
+                                )
                             }
                             val cloudName = remoteSettings.displayName
                             val currentUser = authClient.currentUser()
@@ -2263,7 +2275,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                preferencesRepository.setSearchSource(source)
+                preferencesRepository.setSearchSource(source, editedAtMs = editMs)
                 showNotice("Music source switched to ${source.displayName}")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
@@ -2278,7 +2290,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                val next = preferencesRepository.toggleLanguage(langId)
+                val next = preferencesRepository.toggleLanguage(langId, editedAtMs = editMs)
                 val labels = next.map { id ->
                     MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
                 }
@@ -2299,7 +2311,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                preferencesRepository.setSelectedLanguages(emptyList())
+                preferencesRepository.setSelectedLanguages(emptyList(), editedAtMs = editMs)
                 showNotice("Music languages reset to All Languages")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
@@ -2314,7 +2326,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                preferencesRepository.setThemeMode(mode)
+                preferencesRepository.setThemeMode(mode, editedAtMs = editMs)
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
@@ -2459,7 +2471,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             try {
-                preferencesRepository.setAppMode(mode)
+                preferencesRepository.setAppMode(mode, editedAtMs = editMs)
                 showNotice("Switched to ${getAppModeLabel(mode)}")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
@@ -3630,6 +3642,7 @@ class MusicViewModel(
         searchUsedContinuation = false
         searchCatalogPage = 1
         searchCatalogExhausted = false
+        searchRanOfflineOnly = false
         _uiState.update {
             it.copy(
                 isHeaderSearchOpen = false,
@@ -3649,6 +3662,26 @@ class MusicViewModel(
         }
     }
 
+    private fun buildOfflineSearchPool(): List<MusicSearchItem> {
+        val lib = userLibraryRepository.state.value
+        val disliked = lib.dislikedIds
+        val seenVideoIds = HashSet<String>()
+        val items = ArrayList<MusicSearchItem>(lib.offlineTracks.size + _uiState.value.deviceAudioTracks.size)
+        for (offline in lib.offlineTracks) {
+            val vid = offline.track.videoId
+            if (vid.isBlank() || vid in disliked || !seenVideoIds.add(vid)) continue
+            val base = offline.toHomeSearchItem()
+            val art = resolveOfflineDisplayArtwork(offline, offlineDownloadManager.getLocalArtworkFile(vid))
+            items.add(if (art.isNotBlank()) base.copy(thumbnail = art) else base)
+        }
+        for (device in _uiState.value.deviceAudioTracks) {
+            val vid = device.track.videoId
+            if (vid.isBlank() || vid in disliked || !seenVideoIds.add(vid)) continue
+            items.add(device.toHomeSearchItem())
+        }
+        return items
+    }
+
     fun onSearchQueryChanged(query: String) {
         _uiState.update { it.copy(searchQuery = query, showSuggestions = query.trim().length >= 2) }
         val trimmed = query.trim()
@@ -3664,6 +3697,7 @@ class MusicViewModel(
                 searchUsedContinuation = false
                 searchCatalogPage = 1
                 searchCatalogExhausted = false
+                searchRanOfflineOnly = false
                 _uiState.update {
                     it.copy(
                         submittedQuery = "",
@@ -3681,15 +3715,28 @@ class MusicViewModel(
         }
 
         suggestionJob = viewModelScope.launch(vmErrorHandler) {
+            val offlinePool = buildOfflineSearchPool()
+            val localSuggestions = withContext(Dispatchers.Default) {
+                buildOfflineSearchSuggestions(offlinePool, trimmed)
+            }
+            val isOfflineNow = _uiState.value.isOffline || !networkMonitor.checkCurrentConnectivity()
+            if (isOfflineNow) {
+                _uiState.update { it.copy(suggestions = localSuggestions) }
+                return@launch
+            }
+            if (localSuggestions.isNotEmpty()) {
+                _uiState.update { it.copy(suggestions = localSuggestions) }
+            }
             delay(280L)
-            val list = try {
+            val remoteList = try {
                 repository.getSuggestions(trimmed)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            _uiState.update { it.copy(suggestions = list) }
+            val mergedSuggestions = mergeSearchSuggestions(localSuggestions, remoteList)
+            _uiState.update { it.copy(suggestions = mergedSuggestions) }
         }
 
         // Live debounced search
@@ -3745,6 +3792,7 @@ class MusicViewModel(
         searchUsedContinuation = false
         searchCatalogPage = 1
         searchCatalogExhausted = false
+        searchRanOfflineOnly = false
         _uiState.update {
             it.copy(
                 submittedQuery = cleanQ,
@@ -3761,6 +3809,42 @@ class MusicViewModel(
 
         searchJob = viewModelScope.launch(vmErrorHandler) {
             try {
+                val hiddenIds = effectiveHiddenIds()
+                val offlinePool = buildOfflineSearchPool()
+                val offlineMatches = withContext(Dispatchers.Default) {
+                    indexOfflineTracksForSearch(
+                        offlineItems = offlinePool,
+                        query = cleanQ,
+                        filter = filter,
+                        source = source
+                    ).filter { it.videoId == null || it.videoId !in hiddenIds }
+                }
+                val isOfflineNow = _uiState.value.isOffline || !networkMonitor.checkCurrentConnectivity()
+                if (isOfflineNow && (offlinePool.isNotEmpty() || offlineMatches.isNotEmpty())) {
+                    searchRanOfflineOnly = true
+                    val rankedOffline = withContext(Dispatchers.Default) {
+                        rankSearchResults(offlineMatches, cleanQ, filter)
+                    }
+                    val initialPage = rankedOffline.take(SEARCH_PAGE_SIZE)
+                    searchOverflowBuffer = if (rankedOffline.size > SEARCH_PAGE_SIZE) {
+                        rankedOffline.drop(SEARCH_PAGE_SIZE)
+                    } else {
+                        emptyList()
+                    }
+                    _uiState.update {
+                        it.copy(
+                            searchResults = initialPage,
+                            searchLoading = false,
+                            searchLoadingMore = false,
+                            searchHasMore = searchOverflowBuffer.isNotEmpty(),
+                            searchContinuationToken = null,
+                            searchError = null,
+                            searchLoadMoreError = null
+                        )
+                    }
+                    return@launch
+                }
+
                 val isAllYtmFilter = source == MusicSearchSource.YTMUSIC &&
                     (filter.isEmpty() || filter.equals("all", ignoreCase = true))
                 val supportsSongRelated = filter.isEmpty() ||
@@ -3807,16 +3891,43 @@ class MusicViewModel(
                     searchCatalogExhausted = catalogMatches.isEmpty()
                 }
                 if (res == null && songsSupplement == null && catalogMatches.isEmpty()) {
+                    if (offlineMatches.isNotEmpty()) {
+                        searchRanOfflineOnly = true
+                        val rankedOffline = withContext(Dispatchers.Default) {
+                            rankSearchResults(offlineMatches, cleanQ, filter)
+                        }
+                        val initialPage = rankedOffline.take(SEARCH_PAGE_SIZE)
+                        searchOverflowBuffer = if (rankedOffline.size > SEARCH_PAGE_SIZE) {
+                            rankedOffline.drop(SEARCH_PAGE_SIZE)
+                        } else {
+                            emptyList()
+                        }
+                        _uiState.update {
+                            it.copy(
+                                searchResults = initialPage,
+                                searchLoading = false,
+                                searchLoadingMore = false,
+                                searchHasMore = searchOverflowBuffer.isNotEmpty(),
+                                searchContinuationToken = null,
+                                searchError = null,
+                                searchLoadMoreError = null
+                            )
+                        }
+                        return@launch
+                    }
                     throw (primaryError ?: IllegalStateException("Search failed. Please try again."))
                 }
 
-                val hiddenIds = effectiveHiddenIds()
                 val combinedResults = buildList {
                     res?.results?.let(::addAll)
                     songsSupplement?.results?.let(::addAll)
                 }
+                val mergedWithOffline = mergeOnlineAndOfflineSearchResults(
+                    onlineResults = combinedResults,
+                    offlineMatches = offlineMatches
+                )
                 val rankedDirect = withContext(Dispatchers.Default) {
-                    val visible = combinedResults.filter { it.videoId == null || it.videoId !in hiddenIds }
+                    val visible = mergedWithOffline.filter { it.videoId == null || it.videoId !in hiddenIds }
                     rankSearchResults(visible, cleanQ, filter)
                 }
                 val catalogItems = if (supportsSongRelated && catalogMatches.isNotEmpty()) {
@@ -3935,6 +4046,20 @@ class MusicViewModel(
                         }
                     }
                     searchOverflowBuffer = remaining
+                }
+
+                if (searchRanOfflineOnly) {
+                    _uiState.update { current ->
+                        val currentKeys = current.searchResults.mapTo(HashSet()) { searchItemKey(it) }
+                        val safeAppend = collected.filter { currentKeys.add(searchItemKey(it)) }
+                        current.copy(
+                            searchResults = current.searchResults + safeAppend,
+                            searchLoadingMore = false,
+                            searchHasMore = searchOverflowBuffer.isNotEmpty(),
+                            searchLoadMoreError = null
+                        )
+                    }
+                    return@launch
                 }
 
                 // 2. Fetch real continuations / fallback pages if needed
@@ -4512,14 +4637,40 @@ class MusicViewModel(
                 val remoteSettings = snapshot.settings
                 if (remoteSettings == null) {
                     val currentPrefs = preferencesRepository.preferencesFlow.first()
-                    firestoreUserDataRepository.savePreferences(uid, currentPrefs, user.displayName)
+                    val localEditMs = maxOf(
+                        lastLocalPreferencesEditMs,
+                        preferencesRepository.getLocalPreferencesUpdatedAtMs()
+                    )
+                    firestoreUserDataRepository.savePreferences(
+                        uid,
+                        currentPrefs,
+                        user.displayName,
+                        updatedAtMs = if (localEditMs > 0L) localEditMs else System.currentTimeMillis()
+                    )
                 } else {
                     val currentPrefs = preferencesRepository.preferencesFlow.first()
-                    val isStaleSnapshot = lastLocalPreferencesEditMs > 0L &&
-                        remoteSettings.updatedAtMs < lastLocalPreferencesEditMs
+                    val localEditMs = maxOf(
+                        lastLocalPreferencesEditMs,
+                        preferencesRepository.getLocalPreferencesUpdatedAtMs()
+                    )
+                    lastLocalPreferencesEditMs = localEditMs
+                    val isStaleSnapshot = isCloudPreferencesSnapshotStale(
+                        localUpdatedAtMs = localEditMs,
+                        remoteUpdatedAtMs = remoteSettings.updatedAtMs
+                    )
                     val mergedCloudPrefs = mergeRemotePreferences(currentPrefs, remoteSettings)
                     if (!isStaleSnapshot && !currentPrefs.sameSettingsAs(mergedCloudPrefs)) {
-                        preferencesRepository.applyCloudPreferences(mergedCloudPrefs)
+                        preferencesRepository.applyCloudPreferences(
+                            cloud = mergedCloudPrefs,
+                            cloudUpdatedAtMs = remoteSettings.updatedAtMs
+                        )
+                    } else if (localEditMs > remoteSettings.updatedAtMs) {
+                        firestoreUserDataRepository.savePreferences(
+                            uid,
+                            currentPrefs,
+                            user.displayName,
+                            updatedAtMs = localEditMs
+                        )
                     }
                 }
                 startObservingCloudAccount(uid)
@@ -4541,16 +4692,23 @@ class MusicViewModel(
     fun setNowPlayingStyle(style: NowPlayingStyle) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setNowPlayingStyle(style)
+            preferencesRepository.setNowPlayingStyle(style, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
 
     fun setAppIconStyle(style: AppIconStyle) {
+        val appContext = offlineDownloadManager.appContext
+        if (preferences.value.appIconStyle == style &&
+            com.sdmusic.app.core.platform.AppIconSwitcher.isStyleActive(appContext, style)
+        ) {
+            showNotice("App icon is already ${style.label}.")
+            return
+        }
         val editMs = beginLocalPreferencesEdit()
-        com.sdmusic.app.core.platform.AppIconSwitcher.apply(offlineDownloadManager.appContext, style)
+        com.sdmusic.app.core.platform.AppIconSwitcher.apply(appContext, style)
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setAppIconStyle(style)
+            preferencesRepository.setAppIconStyle(style, editedAtMs = editMs)
             showNotice("App icon updated to ${style.label}. Launcher may take a moment to refresh.")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
@@ -4559,7 +4717,7 @@ class MusicViewModel(
     fun setLyricsStyle(style: LyricsStyle) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setLyricsStyle(style)
+            preferencesRepository.setLyricsStyle(style, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4567,7 +4725,7 @@ class MusicViewModel(
     fun setAnimatedLyricsBackground(enabled: Boolean) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setAnimatedLyricsBackground(enabled)
+            preferencesRepository.setAnimatedLyricsBackground(enabled, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4575,7 +4733,7 @@ class MusicViewModel(
     fun setPulseToTheBeat(enabled: Boolean) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setPulseToTheBeat(enabled)
+            preferencesRepository.setPulseToTheBeat(enabled, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4584,7 +4742,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         playerController.setEndlessQueue(enabled)
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setEndlessQueue(enabled)
+            preferencesRepository.setEndlessQueue(enabled, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4593,7 +4751,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         playerController.setSkipSilenceEnabled(enabled)
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setSkipSilenceEnabled(enabled)
+            preferencesRepository.setSkipSilenceEnabled(enabled, editedAtMs = editMs)
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4601,7 +4759,7 @@ class MusicViewModel(
     fun setStrictPlaylistMatch(enabled: Boolean) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setStrictPlaylistMatch(enabled)
+            preferencesRepository.setStrictPlaylistMatch(enabled, editedAtMs = editMs)
             showNotice(
                 if (enabled) "Strict playlist match enabled"
                 else "Strict playlist match turned off"
@@ -4613,7 +4771,7 @@ class MusicViewModel(
     fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setKeepPlaybackWhenAppClosed(enabled)
+            preferencesRepository.setKeepPlaybackWhenAppClosed(enabled, editedAtMs = editMs)
             showNotice(
                 if (enabled) "Background playback on app close enabled"
                 else "Music will stop when app is closed"
@@ -4645,7 +4803,7 @@ class MusicViewModel(
     fun setPreferredAudioQuality(kbps: Int) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setPreferredAudioQuality(kbps)
+            preferencesRepository.setPreferredAudioQuality(kbps, editedAtMs = editMs)
             showNotice("Audio quality set to $kbps kbps")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
@@ -4654,7 +4812,7 @@ class MusicViewModel(
     fun setMainLyricsProvider(provider: LyricsProviderPreference) {
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
-            preferencesRepository.setMainLyricsProvider(provider)
+            preferencesRepository.setMainLyricsProvider(provider, editedAtMs = editMs)
             playerState.value.activeTrack?.videoId?.let { vid ->
                 userLibraryRepository.unmarkLyricsDeleted(vid)
                 activeUid()?.let { uid -> firestoreUserDataRepository.unmarkLyricsDeleted(uid, vid) }
@@ -4741,6 +4899,32 @@ class MusicViewModel(
     companion object {
         internal const val GUEST_STARTUP_ZERO_SEEK_THRESHOLD_MS = ListenTogetherSessionManager.GUEST_STARTUP_ZERO_CLAMP_MS
         private const val SEARCH_PAGE_SIZE = 12
+
+        internal fun isCloudPreferencesSnapshotStale(
+            localUpdatedAtMs: Long,
+            remoteUpdatedAtMs: Long
+        ): Boolean = localUpdatedAtMs > 0L && remoteUpdatedAtMs <= localUpdatedAtMs
+
+        internal fun mergeRemotePreferences(
+            currentPrefs: MusicUserPreferences,
+            remoteSettings: CloudUserSettings
+        ): MusicUserPreferences = remoteSettings.prefs.copy(
+            strictPlaylistMatch = if (remoteSettings.hasStrictPlaylistMatch) {
+                remoteSettings.prefs.strictPlaylistMatch
+            } else {
+                currentPrefs.strictPlaylistMatch
+            },
+            keepPlaybackWhenAppClosed = if (remoteSettings.hasKeepPlaybackWhenAppClosed) {
+                remoteSettings.prefs.keepPlaybackWhenAppClosed
+            } else {
+                currentPrefs.keepPlaybackWhenAppClosed
+            },
+            skipSilenceEnabled = if (remoteSettings.hasSkipSilenceEnabled) {
+                remoteSettings.prefs.skipSilenceEnabled
+            } else {
+                currentPrefs.skipSilenceEnabled
+            }
+        )
 
         internal fun guestStartupInitialPositionMs(targetPosMs: Long): Long =
             ListenTogetherSessionManager.guestStartupInitialPositionMs(targetPosMs)
@@ -4936,11 +5120,12 @@ class MusicViewModel(
                 if (matchesExplicitFilter) score += 5000
             }
 
-            // 2. Title & Artist relevance
+            // 2. Title, Artist & Album relevance
             val titleNorm = normalizeSearchText(item.title)
             val artistList = item.artists.map { normalizeSearchText(it.name) }.filter { it.isNotEmpty() }
             val artistsNorm = artistList.joinToString(" ").ifEmpty { normalizeSearchText(item.subtitle) }
             val subtitleNorm = normalizeSearchText(item.subtitle)
+            val albumNorm = item.album?.name?.let(::normalizeSearchText).orEmpty()
 
             when {
                 titleNorm == queryNorm -> score += 2600
@@ -4955,16 +5140,24 @@ class MusicViewModel(
                     subtitleNorm.contains(queryNorm) -> score += 1500
             }
 
+            if (albumNorm.isNotEmpty()) {
+                when {
+                    albumNorm == queryNorm -> score += 1100
+                    albumNorm.contains(queryNorm) -> score += 700
+                }
+            }
+
             if (queryTokens.isNotEmpty()) {
                 val titleHits = queryTokens.count { titleNorm.contains(it) }
                 val artistHits = queryTokens.count { artistsNorm.contains(it) || subtitleNorm.contains(it) }
+                val albumHits = if (albumNorm.isNotEmpty()) queryTokens.count { albumNorm.contains(it) } else 0
                 val combinedHits = queryTokens.count {
-                    titleNorm.contains(it) || artistsNorm.contains(it) || subtitleNorm.contains(it)
+                    titleNorm.contains(it) || artistsNorm.contains(it) || subtitleNorm.contains(it) || albumNorm.contains(it)
                 }
                 if (combinedHits == queryTokens.size) {
                     score += 900
                 }
-                score += titleHits * 260 + artistHits * 240
+                score += titleHits * 260 + artistHits * 240 + albumHits * 120
                 if (queryTokens.size >= 2 && titleHits > 0 && artistHits > 0) {
                     score += 600
                 }
@@ -4981,6 +5174,127 @@ class MusicViewModel(
             // Subtle tie-breaker keeping provider's relevance order among equal matches
             score += (100 - originalIndex).coerceAtLeast(0)
             return score
+        }
+
+        internal fun indexOfflineTracksForSearch(
+            offlineItems: List<MusicSearchItem>,
+            query: String,
+            filter: String = "",
+            source: MusicSearchSource = MusicSearchSource.YTMUSIC
+        ): List<MusicSearchItem> {
+            if (offlineItems.isEmpty()) return emptyList()
+            val queryNorm = normalizeSearchText(query)
+            if (queryNorm.isEmpty()) return emptyList()
+            val queryTokens = queryNorm.split(' ').filter { it.isNotEmpty() }
+            val cleanFilter = filter.trim().lowercase()
+            val allowsSongs = when (cleanFilter) {
+                "", "all", "songs" -> true
+                "videos" -> source == MusicSearchSource.YOUTUBE
+                else -> false
+            }
+            if (!allowsSongs) return emptyList()
+
+            return offlineItems.filter { item ->
+                if (item.type != MusicItemType.SONG && item.type != MusicItemType.VIDEO) return@filter false
+                val titleNorm = normalizeSearchText(item.title)
+                val artistNames = item.artists.map { normalizeSearchText(it.name) }.filter { it.isNotEmpty() }
+                val artistsNorm = artistNames.joinToString(" ").ifEmpty { normalizeSearchText(item.subtitle) }
+                val subtitleNorm = normalizeSearchText(item.subtitle)
+                val albumNorm = item.album?.name?.let(::normalizeSearchText).orEmpty()
+                val directMatch = titleNorm.contains(queryNorm) ||
+                    artistsNorm.contains(queryNorm) ||
+                    subtitleNorm.contains(queryNorm) ||
+                    (albumNorm.isNotEmpty() && albumNorm.contains(queryNorm))
+                if (directMatch) return@filter true
+                queryTokens.isNotEmpty() && queryTokens.all { token ->
+                    titleNorm.contains(token) ||
+                        artistsNorm.contains(token) ||
+                        subtitleNorm.contains(token) ||
+                        (albumNorm.isNotEmpty() && albumNorm.contains(token))
+                }
+            }
+        }
+
+        internal fun buildOfflineSearchSuggestions(
+            offlineItems: List<MusicSearchItem>,
+            query: String,
+            limit: Int = 6
+        ): List<String> {
+            val queryNorm = normalizeSearchText(query)
+            if (offlineItems.isEmpty() || queryNorm.isEmpty()) return emptyList()
+            val matched = indexOfflineTracksForSearch(offlineItems, query, filter = "")
+            if (matched.isEmpty()) return emptyList()
+            val candidates = LinkedHashMap<String, String>()
+            fun addCandidate(raw: String) {
+                val clean = raw.trim()
+                if (clean.isBlank()) return
+                val norm = normalizeSearchText(clean)
+                if (norm.contains(queryNorm) || queryNorm.split(' ').all { it.isNotEmpty() && norm.contains(it) }) {
+                    candidates.putIfAbsent(clean.lowercase(), clean)
+                }
+            }
+            matched.forEach { item ->
+                addCandidate(item.title)
+                item.artists.forEach { addCandidate(it.name) }
+                addCandidate(item.subtitle)
+                item.album?.name?.let(::addCandidate)
+            }
+            return candidates.values
+                .sortedByDescending { candidate ->
+                    val norm = normalizeSearchText(candidate)
+                    when {
+                        norm == queryNorm -> 3
+                        norm.startsWith(queryNorm) -> 2
+                        else -> 1
+                    }
+                }
+                .take(limit)
+        }
+
+        internal fun mergeSearchSuggestions(
+            localSuggestions: List<String>,
+            remoteSuggestions: List<String>,
+            limit: Int = 8
+        ): List<String> {
+            val seen = HashSet<String>()
+            val merged = ArrayList<String>(limit)
+            for (s in localSuggestions + remoteSuggestions) {
+                val clean = s.trim()
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    merged.add(clean)
+                    if (merged.size >= limit) break
+                }
+            }
+            return merged
+        }
+
+        internal fun mergeOnlineAndOfflineSearchResults(
+            onlineResults: List<MusicSearchItem>,
+            offlineMatches: List<MusicSearchItem>
+        ): List<MusicSearchItem> {
+            if (offlineMatches.isEmpty()) return onlineResults
+            if (onlineResults.isEmpty()) return offlineMatches
+            val offlineByKey = offlineMatches.associateBy { searchItemKey(it) }
+            val merged = ArrayList<MusicSearchItem>(onlineResults.size + offlineMatches.size)
+            val seenKeys = HashSet<String>()
+            for (item in onlineResults) {
+                val key = searchItemKey(item)
+                if (!seenKeys.add(key)) continue
+                val offlineMatch = offlineByKey[key]
+                val enriched = if (offlineMatch != null && item.thumbnail.isBlank() && offlineMatch.thumbnail.isNotBlank()) {
+                    item.copy(thumbnail = offlineMatch.thumbnail)
+                } else {
+                    item
+                }
+                merged.add(enriched)
+            }
+            for (offlineItem in offlineMatches) {
+                val key = searchItemKey(offlineItem)
+                if (seenKeys.add(key)) {
+                    merged.add(offlineItem)
+                }
+            }
+            return merged
         }
     }
 

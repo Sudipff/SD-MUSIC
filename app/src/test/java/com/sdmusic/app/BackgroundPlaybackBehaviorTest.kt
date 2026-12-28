@@ -1968,6 +1968,83 @@ class BackgroundPlaybackBehaviorTest {
         playbackInfoField?.let { /* keep reflection lookup warning-free */ }
     }
 
+    @Test
+    fun onStartCommand_afterTaskRemovalWithNoActivePlayback_doesNotResurrectForegroundService() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true)
+        val service = createTestService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/audio.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+        service.onTaskRemoved(Intent(Intent.ACTION_MAIN))
+        delegate.activeTrack = false
+        delegate.transitioning = false
+
+        val delayedStart = Intent(context, TestablePlaybackService::class.java).apply {
+            action = SdMusicPlaybackService.ACTION_START_FOREGROUND_PLAYBACK
+        }
+        val result = service.onStartCommand(delayedStart, 0, 21)
+
+        assertEquals(android.app.Service.START_NOT_STICKY, result)
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
+        assertFalse(SdMusicPlaybackService.isServiceExplicitlyStarted())
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        assertNull(Shadows.shadowOf(nm).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun keepPlaybackDisabled_persistsTimestampAcrossRestartAndRejectsEqualOrOlderCloudSnapshots() = runBlocking {
+        prefsRepository.setKeepPlaybackWhenAppClosed(true, editedAtMs = 1_000L)
+        assertTrue(prefsRepository.preferencesFlow.first().keepPlaybackWhenAppClosed)
+        assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+
+        prefsRepository.setKeepPlaybackWhenAppClosed(false, editedAtMs = 2_000L)
+        assertFalse(prefsRepository.preferencesFlow.first().keepPlaybackWhenAppClosed)
+        assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+        assertEquals(2_000L, prefsRepository.getLocalPreferencesUpdatedAtMs())
+
+        // Equal or older cloud snapshot (e.g. failed save or legacy fallback echo) must be treated as stale
+        assertTrue(com.sdmusic.app.ui.viewmodel.MusicViewModel.isCloudPreferencesSnapshotStale(2_000L, 1_000L))
+        assertTrue(com.sdmusic.app.ui.viewmodel.MusicViewModel.isCloudPreferencesSnapshotStale(2_000L, 2_000L))
+        assertFalse(com.sdmusic.app.ui.viewmodel.MusicViewModel.isCloudPreferencesSnapshotStale(2_000L, 3_000L))
+        assertFalse(com.sdmusic.app.ui.viewmodel.MusicViewModel.isCloudPreferencesSnapshotStale(0L, 1_000L))
+
+        // Merging a cloud snapshot that omits optional fields keeps local values intact
+        val current = MusicUserPreferences(
+            keepPlaybackWhenAppClosed = false,
+            strictPlaylistMatch = true,
+            skipSilenceEnabled = true
+        )
+        val merged = com.sdmusic.app.ui.viewmodel.MusicViewModel.mergeRemotePreferences(
+            currentPrefs = current,
+            remoteSettings = com.sdmusic.app.data.firestore.CloudUserSettings(
+                prefs = MusicUserPreferences(
+                    keepPlaybackWhenAppClosed = true,
+                    strictPlaylistMatch = false,
+                    skipSilenceEnabled = false
+                ),
+                updatedAtMs = 3_000L,
+                hasStrictPlaylistMatch = false,
+                hasKeepPlaybackWhenAppClosed = false,
+                hasSkipSilenceEnabled = false
+            )
+        )
+        assertFalse(merged.keepPlaybackWhenAppClosed)
+        assertTrue(merged.strictPlaylistMatch)
+        assertTrue(merged.skipSilenceEnabled)
+
+        // Applying a strictly newer cloud preference updates timestamp, and resetToDefaults clears it
+        prefsRepository.applyCloudPreferences(
+            cloud = MusicUserPreferences(keepPlaybackWhenAppClosed = false),
+            cloudUpdatedAtMs = 5_000L
+        )
+        assertEquals(5_000L, prefsRepository.getLocalPreferencesUpdatedAtMs())
+        prefsRepository.resetToDefaults()
+        assertEquals(0L, prefsRepository.getLocalPreferencesUpdatedAtMs())
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -1991,7 +2068,7 @@ class BackgroundPlaybackBehaviorTest {
 
     private class RecordingPlaybackDelegate(
         var transitioning: Boolean,
-        private val activeTrack: Boolean = true,
+        var activeTrack: Boolean = true,
         var autoAdvancingOnEnd: Boolean = false,
         var seekRecovering: Boolean = false,
         var maskSeekBufferingAsPlaying: Boolean = false,

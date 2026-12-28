@@ -3,6 +3,7 @@ package com.sdmusic.app.data.library
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.auth.AuthSession
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.MusicAlbumRef
@@ -256,7 +257,9 @@ class UserLibraryRepository(
         storageMutex.withLock {
             if (!libraryFile.exists()) return@withLock
             runCatching {
-                val rawText = libraryFile.readText()
+                val storedText = libraryFile.readText()
+                val rawText = LocalDataCipher.decryptOrLegacyPlaintext(storedText)
+                    ?: return@withLock
                 lastPersistedJson = rawText
                 val root = JSONObject(rawText)
                 val liked = parseTrackList(root.optJSONArray("likedTracks"))
@@ -330,10 +333,11 @@ class UserLibraryRepository(
                 }
                 val payload = root.toString()
                 if (payload == lastPersistedJson && libraryFile.exists()) return@withLock
+                val encryptedPayload = LocalDataCipher.encrypt(payload)
                 val temp = File(libraryDir, "library_v1.tmp")
-                temp.writeText(payload)
+                temp.writeText(encryptedPayload)
                 if (!temp.renameTo(libraryFile)) {
-                    libraryFile.writeText(payload)
+                    libraryFile.writeText(encryptedPayload)
                     temp.delete()
                 }
                 lastPersistedJson = payload

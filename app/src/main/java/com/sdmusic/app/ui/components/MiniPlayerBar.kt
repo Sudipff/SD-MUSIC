@@ -85,9 +85,18 @@ fun MiniPlayerBar(
             .widthIn(max = 640.dp)
             .fillMaxWidth()
     ) {
+        val isVeryNarrow = maxWidth < 340.dp
         val isNarrow = maxWidth < 360.dp
-        val outerHPad = if (isNarrow) 8.dp else 12.dp
-        val artSize = if (isNarrow) 34.dp else 38.dp
+        val outerHPad = when {
+            isVeryNarrow -> 4.dp
+            isNarrow -> 8.dp
+            else -> 12.dp
+        }
+        val artSize = when {
+            isVeryNarrow -> 32.dp
+            isNarrow -> 34.dp
+            else -> 38.dp
+        }
 
     GlossyGlassSurface(
         modifier = Modifier
@@ -126,7 +135,16 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = if (isNarrow) 8.dp else 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(
+                        start = when {
+                            isVeryNarrow -> 6.dp
+                            isNarrow -> 8.dp
+                            else -> 10.dp
+                        },
+                        end = if (isVeryNarrow) 0.dp else 4.dp,
+                        top = 2.dp,
+                        bottom = 2.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(
@@ -143,7 +161,7 @@ fun MiniPlayerBar(
                     decodeSizePx = 180
                 )
 
-                Spacer(modifier = Modifier.width(if (isNarrow) 8.dp else 10.dp))
+                Spacer(modifier = Modifier.width(if (isVeryNarrow) 6.dp else if (isNarrow) 8.dp else 10.dp))
 
                 val compactLineHeightStyle = remember {
                     LineHeightStyle(

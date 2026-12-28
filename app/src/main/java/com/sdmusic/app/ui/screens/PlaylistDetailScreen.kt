@@ -273,12 +273,12 @@ fun PlaylistDetailScreen(
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .widthIn(min = 140.dp)
+                                                .widthIn(min = 120.dp)
                                                 .heightIn(min = 48.dp)
                                         ) {
                                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Play Playlist", fontWeight = FontWeight.Bold, maxLines = 1)
+                                            Text("Play Playlist", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                         OutlinedButton(
                                             onClick = { onPlayTracks(queueTracks.shuffled(), 0) },
@@ -288,7 +288,7 @@ fun PlaylistDetailScreen(
                                         ) {
                                             Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Shuffle", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            Text("Shuffle", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -467,20 +467,11 @@ private fun PlaylistTrackRow(
         )
     }
 
-    val rowBg = if (isCurrent) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
     Surface(
         onClick = { onPlayTracks(queueTracks, index) },
         shape = RoundedCornerShape(16.dp),
-        color = rowBg,
-        border = BorderStroke(
-            if (isCurrent) 1.5.dp else 1.dp,
-            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-        ),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
         modifier = Modifier
             .activeTrackHighlight(isCurrent, RoundedCornerShape(16.dp))
             .then(if (isCurrent) Modifier.testTag("active_track_row_${track.videoId}") else Modifier)
@@ -512,7 +503,7 @@ private fun PlaylistTrackRow(
                 Text(
                     text = asSearchItem.subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -521,7 +512,7 @@ private fun PlaylistTrackRow(
                 Text(
                     text = track.duration,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (onOpenTrackMenu != null) {
@@ -539,7 +530,7 @@ private fun PlaylistTrackRow(
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "Track options for ${track.title}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
@@ -551,7 +542,8 @@ private fun PlaylistTrackRow(
                     onAddToPlaylist = {
                         asSearchItem.toQueueTrack()?.let(onAddToPlaylist)
                     },
-                    onOpenArtist = onOpenArtist
+                    onOpenArtist = onOpenArtist,
+                    iconTint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

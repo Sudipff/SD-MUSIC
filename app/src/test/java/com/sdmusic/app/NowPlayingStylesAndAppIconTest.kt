@@ -7,11 +7,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.core.platform.AppIconSwitcher
+import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.AppIconStyle
 import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.data.model.QueueTrack
@@ -19,9 +27,11 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.ui.screens.NowPlayingScreen
+import com.sdmusic.app.ui.screens.SettingsScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -174,14 +184,27 @@ class NowPlayingStylesAndAppIconTest {
     }
 
     @Test
-    fun appIconSwitcher_enablesOnlySelectedLauncherAlias() {
+    fun appIconSwitcher_enablesOnlySelectedLauncherAlias_andIsIdempotent() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val pm = context.packageManager
 
         AppIconStyle.entries.forEach { selectedStyle ->
-            AppIconSwitcher.apply(context, selectedStyle)
+            val firstChanged = AppIconSwitcher.apply(context, selectedStyle)
+            assertTrue("Expected initial switch to $selectedStyle to apply changes", firstChanged)
+            assertTrue(AppIconSwitcher.isStyleActive(context, selectedStyle))
+
+            // Re-applying the already active icon style must be a no-op to prevent duplicate shortcuts.
+            val secondChanged = AppIconSwitcher.apply(context, selectedStyle)
+            assertFalse("Re-applying active $selectedStyle must not re-toggle launcher components", secondChanged)
+
+            val enabledCount = AppIconStyle.entries.count { candidate ->
+                val component = AppIconSwitcher.componentNameFor(context, candidate)
+                pm.getComponentEnabledSetting(component) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            }
+            assertEquals("Exactly one launcher alias should be enabled", 1, enabledCount)
+
             AppIconStyle.entries.forEach { candidate ->
-                val component = ComponentName(context.packageName, AppIconSwitcher.aliasNameFor(candidate))
+                val component = AppIconSwitcher.componentNameFor(context, candidate)
                 val expectedState = if (candidate == selectedStyle) {
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 } else {
@@ -194,5 +217,57 @@ class NowPlayingStylesAndAppIconTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun settingsScreen_appIconDialogDisplaysVisualPreviewsNextToEachOption() {
+        var selectedStyle by mutableStateOf(AppIconStyle.LIQUID_GLASS)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                SettingsScreen(
+                    prefs = MusicUserPreferences(appIconStyle = selectedStyle),
+                    authState = AuthUiState(),
+                    libraryState = UserLibraryState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = { selectedStyle = it },
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onRefreshFeed = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_app_icon_row")))
+        composeRule.onNodeWithTag("settings_app_icon_row").performClick()
+        composeRule.waitForIdle()
+
+        AppIconStyle.entries.forEach { style ->
+            composeRule.onNodeWithTag("app_icon_option_${style.value}")
+                .assertIsDisplayed()
+                .assertTextContains(style.label)
+            composeRule.onNodeWithTag("app_icon_preview_${style.value}", useUnmergedTree = true)
+                .assertIsDisplayed()
+        }
+
+        composeRule.onNodeWithTag("app_icon_option_${AppIconStyle.INDIGO_GLOW.value}").performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppIconStyle.INDIGO_GLOW, selectedStyle)
     }
 }

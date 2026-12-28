@@ -1,5 +1,6 @@
 import { CORS_HEADERS, errorResponse, jsonResponse } from "./src/helpers/response.ts";
 import { Router, type WorkerEnv } from "./src/helpers/router.ts";
+import { registerConfigRoutes } from "./src/routes/config.ts";
 import { registerContentRoutes } from "./src/routes/content.ts";
 import { registerDiscoverRoutes } from "./src/routes/discover.ts";
 import { registerInfoRoutes } from "./src/routes/info.ts";
@@ -13,6 +14,7 @@ router.get("/", () =>
     status: "ok",
     service: "SD Music API",
     endpoints: [
+      "/api/config",
       "/api/search?q=<query>&filter=songs|videos|albums|artists|playlists",
       "/api/yt_search?q=<query>",
       "/api/songs/:id",
@@ -31,6 +33,7 @@ router.get("/", () =>
   })
 );
 
+registerConfigRoutes(router);
 registerSearchRoutes(router);
 registerContentRoutes(router);
 registerDiscoverRoutes(router);
@@ -64,7 +67,7 @@ export default {
         pathname,
         error: message,
       }));
-      return errorResponse(message, 500);
+      return errorResponse("Internal server error", 500);
     }
   },
 };

@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -240,9 +241,14 @@ fun HomeDiscoverScreen(
         } else {
             86.dp
         }
-        val artistCircleSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistCircleSize else 92.dp
-        val artistColWidth = if (responsive.isLandscape && responsive.isShortScreen) responsive.artistColumnWidth else 96.dp
-        val shelfCardSize = if (responsive.isLandscape && responsive.isShortScreen) responsive.shelfCardSize else 144.dp
+        val artistCircleSize = responsive.artistCircleSize
+        val artistColWidth = responsive.artistColumnWidth
+        val shelfCardSize = responsive.shelfCardSize
+        val sectionTitleSize = when {
+            responsive.isNarrow -> 20.sp
+            responsive.isExpanded -> 24.sp
+            else -> 23.sp
+        }
 
         PullToRefreshBox(
             isRefreshing = if (uiState.isOffline) uiState.deviceAudioLoading else uiState.isPullRefreshing,
@@ -313,9 +319,11 @@ fun HomeDiscoverScreen(
                         item(key = "offline_downloads_header") {
                             Text(
                                 text = stringResource(R.string.offline_downloads_section_title),
-                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = sectionTitleSize),
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .padding(horizontal = hPad)
                                     .testTag("home_offline_downloads_header")
@@ -363,7 +371,10 @@ fun HomeDiscoverScreen(
                                             text = stringResource(R.string.offline_audio_permission_title),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                     Text(
@@ -595,9 +606,11 @@ fun HomeDiscoverScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Artists to explore",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = sectionTitleSize),
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = hPad)
                             )
                             LazyRow(
@@ -617,7 +630,6 @@ fun HomeDiscoverScreen(
                                             .clickable {
                                                 artist.browseId?.let { onOpenArtist(it, artist.title) }
                                             }
-                                            .padding(if (isArtistActive) 4.dp else 0.dp)
                                             .then(
                                                 if (isArtistActive && artistKey != null) {
                                                     Modifier.testTag("active_parent_card_$artistKey")
@@ -629,7 +641,7 @@ fun HomeDiscoverScreen(
                                         ArtworkImage(
                                             url = artist.thumbnail,
                                             contentDescription = artist.title,
-                                            modifier = Modifier.size(if (isArtistActive) artistCircleSize - 8.dp else artistCircleSize),
+                                            modifier = Modifier.size(artistCircleSize),
                                             shape = ArtworkShape.CIRCLE,
                                             decodeSizePx = 240,
                                             isOffline = uiState.isOffline
@@ -672,9 +684,11 @@ fun HomeDiscoverScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = shelf.title,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                            style = MaterialTheme.typography.headlineSmall.copy(fontSize = sectionTitleSize),
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = hPad)
                         )
                         shelfRows.forEachIndexed { rowIdx, rowItems ->
@@ -754,9 +768,11 @@ fun HomeDiscoverScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = batch.label,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = sectionTitleSize),
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = hPad)
                             )
                             LazyRow(
@@ -1080,10 +1096,13 @@ fun HomeDiscoverScreen(
                             Text(
                                 text = "Spotlight track info unavailable",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = onRetrySpotlightMetadata) {
-                                Text("Retry")
+                                Text("Retry", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1133,8 +1152,8 @@ fun HomeDiscoverScreen(
                     .padding(
                         start = hPad,
                         end = hPad,
-                        top = if (isCompactLandscapeHeader) 3.dp else 6.dp,
-                        bottom = if (isCompactLandscapeHeader) 3.dp else 6.dp
+                        top = if (isCompactLandscapeHeader) 1.dp else 8.dp,
+                        bottom = if (isCompactLandscapeHeader) 1.dp else 6.dp
                     )
             )
         }
@@ -1184,15 +1203,9 @@ private fun HomeFloatingLiquidHeader(
         animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "home_all_pill_text"
     )
-    val allPillScale by animateFloatAsState(
-        targetValue = if (allSelected) 1.03f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
-        label = "home_all_pill_scale"
-    )
-
-    val pillHeight = if (isCompactLandscape) 34.dp else 38.dp
+    val pillHeight = if (isCompactLandscape) 35.dp else 40.dp
     val avatarSize = if (isCompactLandscape) 38.dp else 44.dp
-    val moodChipHeight = if (isCompactLandscape) 28.dp else 32.dp
+    val moodChipHeight = if (isCompactLandscape) 29.dp else 33.dp
     val headerGap = if (isCompactLandscape) 6.dp else 8.dp
 
     Row(
@@ -1231,14 +1244,10 @@ private fun HomeFloatingLiquidHeader(
 
         Spacer(modifier = Modifier.width(headerGap))
 
-        // Smoothly animated "All" pill
+        // Permanently sized "All" filter pill (no size expansion on selection)
         GlossyGlassSurface(
             modifier = Modifier
                 .height(pillHeight)
-                .graphicsLayer {
-                    scaleX = allPillScale
-                    scaleY = allPillScale
-                }
                 .testTag("home_pill_all"),
             shape = CircleShape,
             shadowElevation = 4.dp,
@@ -1252,14 +1261,16 @@ private fun HomeFloatingLiquidHeader(
                     .fillMaxHeight()
                     .background(allPillBg)
                     .clickable(onClick = onSelectAll)
-                    .padding(horizontal = if (allSelected) 15.dp else 13.dp),
+                    .padding(horizontal = if (isCompactLandscape) 12.dp else 15.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "All",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (allSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    color = allPillTextColor
+                    fontWeight = FontWeight.Bold,
+                    color = allPillTextColor,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -1305,12 +1316,6 @@ private fun HomeFloatingLiquidHeader(
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                     label = "home_mood_pill_text"
                 )
-                val moodPillScale by animateFloatAsState(
-                    targetValue = if (hasCategorySelected) 1.03f else 1.0f,
-                    animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
-                    label = "home_mood_pill_scale"
-                )
-
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.CenterStart
@@ -1319,10 +1324,6 @@ private fun HomeFloatingLiquidHeader(
                         modifier = Modifier
                             .height(pillHeight)
                             .widthIn(max = 152.dp)
-                            .graphicsLayer {
-                                scaleX = moodPillScale
-                                scaleY = moodPillScale
-                            }
                             .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f))
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
@@ -1337,7 +1338,7 @@ private fun HomeFloatingLiquidHeader(
                                 .fillMaxHeight()
                                 .background(moodPillBg)
                                 .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = if (hasCategorySelected) 14.dp else 13.dp),
+                                .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             AnimatedContent(
@@ -1351,7 +1352,7 @@ private fun HomeFloatingLiquidHeader(
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (hasCategorySelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = moodPillTextColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1431,31 +1432,22 @@ private fun HomeFloatingLiquidHeader(
                                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                                 label = "mood_chip_text"
                             )
-                            val chipScale by animateFloatAsState(
-                                targetValue = if (active || isPlayingMood) 1.04f else 1.0f,
-                                animationSpec = spring(dampingRatio = 0.74f, stiffness = 460f),
-                                label = "mood_chip_scale"
-                            )
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .height(moodChipHeight)
-                                    .graphicsLayer {
-                                        scaleX = chipScale
-                                        scaleY = chipScale
-                                    }
                                     .clip(CircleShape)
                                     .background(chipBg)
-                                    .border(if (isPlayingMood) 1.6.dp else 0.9.dp, chipBorder, CircleShape)
+                                    .border(1.dp, chipBorder, CircleShape)
                                     .clickable { onSelectMood(mood.id) }
-                                    .padding(horizontal = 11.dp)
+                                    .padding(horizontal = 12.dp)
                                     .testTag("home_mood_chip_${mood.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = if (isPlayingMood) "● ${mood.label}" else mood.label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active || isPlayingMood) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = chipText,
                                     maxLines = 1
                                 )
@@ -1488,11 +1480,13 @@ private fun HomeFloatingLiquidHeader(
                 ) { it / 2 },
             label = "home_right_actions_visibility"
         ) {
+            val actionCapsuleHeight = if (isCompactLandscape) 32.dp else 36.dp
+            val actionButtonSize = if (isCompactLandscape) 30.dp else 34.dp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(modifier = Modifier.width(headerGap))
                 GlossyGlassSurface(
                     modifier = Modifier
-                        .height(48.dp)
+                        .height(actionCapsuleHeight)
                         .testTag("home_right_actions_pill"),
                     shape = CircleShape,
                     shadowElevation = 5.dp,
@@ -1503,29 +1497,46 @@ private fun HomeFloatingLiquidHeader(
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        IconButton(
-                            onClick = onOpenListenTogether,
-                            modifier = Modifier.testTag("home_header_add_button")
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(actionButtonSize)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = onOpenListenTogether
+                                )
+                                .testTag("home_header_add_button"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Listen Together",
                                 tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(23.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("home_header_settings_button")
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(actionButtonSize)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = onOpenSettings
+                                )
+                                .testTag("home_header_settings_button"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
                                 contentDescription = "Settings",
                                 tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
@@ -1616,11 +1627,10 @@ private fun HomeSongMixRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (isCurrent) (hPad - 4.dp).coerceAtLeast(4.dp) else 0.dp)
             .activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(
-                start = if (isCurrent) 8.dp else hPad,
+                start = hPad,
                 end = 4.dp,
                 top = 4.dp,
                 bottom = 4.dp
@@ -1708,7 +1718,6 @@ private fun SquareHomeCard(
                 onClick = onClick,
                 onLongClick = onLongPress
             )
-            .padding(if (isHighlighted) 4.dp else 0.dp)
             .testTag(
                 when {
                     isCurrent -> "active_track_card_${item.videoId ?: item.title}"
@@ -1721,7 +1730,7 @@ private fun SquareHomeCard(
         ArtworkImage(
             url = item.thumbnail,
             contentDescription = item.title,
-            modifier = Modifier.size(if (isHighlighted) cardSize - 8.dp else cardSize),
+            modifier = Modifier.size(cardSize),
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 360,
             fallbackUrl = fallbackPosterUrl,

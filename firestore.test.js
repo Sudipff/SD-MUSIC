@@ -244,8 +244,10 @@ test("Authenticated owner: history, deleted lyrics, and full user preferences sy
       animatedLyricsBackground: true,
       pulseToTheBeat: false,
       endlessQueue: true,
+      strictPlaylistMatch: false,
       keepPlaybackWhenAppClosed: true,
       mainLyricsProvider: "auto",
+      skipSilenceEnabled: false,
       displayName: "Sudip",
       preferencesUpdatedAtMs: 1700000070000,
       createdAt: created,
@@ -260,7 +262,9 @@ test("Authenticated owner: history, deleted lyrics, and full user preferences sy
       themeMode: "light",
       preferredAudioQuality: 320,
       pulseToTheBeat: true,
+      strictPlaylistMatch: true,
       keepPlaybackWhenAppClosed: false,
+      skipSilenceEnabled: true,
       preferencesUpdatedAtMs: 1700000080000,
       updatedAt: new Date(Date.now() - 1000),
     })
@@ -845,6 +849,178 @@ test("Global track health: blocks at exactly 3 distinct users, supports list fil
   );
   await assertSucceeds(
     aliceDb.collection("global_track_health").doc(videoId).collection("votes").doc(ALICE_UID).delete()
+  );
+});
+
+test("Security hardening: rejects non-HTTPS/javascript URLs in tracks, audio status, and Listen Together rooms", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 2000);
+  const aliceRoot = aliceDb.collection("users").doc(ALICE_UID);
+
+  await assertFails(
+    aliceRoot.collection("liked_tracks").doc("badThumbHttp").set({
+      userId: ALICE_UID,
+      videoId: "badThumbHttp",
+      title: "Bad Thumb",
+      artist: "Artist",
+      thumbnail: "http://example.com/thumb.jpg",
+      likedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceRoot.collection("liked_tracks").doc("badThumbJs").set({
+      userId: ALICE_UID,
+      videoId: "badThumbJs",
+      title: "Bad Thumb JS",
+      artist: "Artist",
+      thumbnail: "javascript:alert(1)",
+      likedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceRoot.collection("track_audio_status").doc("badAudioHttp").set({
+      userId: ALICE_UID,
+      videoId: "badAudioHttp",
+      status: "unplayable",
+      audioUrl: "http://example.com/audio.m4a",
+      checkedAtMs: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("listen_together_rooms").doc("SECURL01").set({
+      roomCode: "SECURL01",
+      hostUid: ALICE_UID,
+      hostName: "Sudip",
+      status: "active",
+      playing: true,
+      positionMs: 0,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      trackThumbnail: "http://example.com/thumb.jpg",
+      participantUids: [ALICE_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});
+
+test("Security hardening: rejects Listen Together guest tampering with host entry or malformed participants", async () => {
+  const created = new Date(Date.now() - 3000);
+  const roomCode = "SECHJ001";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("listen_together_rooms").doc(roomCode).set({
+      roomCode,
+      hostUid: ALICE_UID,
+      hostName: "Sudip",
+      status: "active",
+      playing: true,
+      positionMs: 0,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      participantUids: [ALICE_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Guest cannot alter host's participant[0] entry when joining
+  await assertFails(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "HijackedHost", role: "admin", joinedAtMs: 1700000000000 },
+        { uid: BOB_UID, displayName: "Riya", role: "guest", joinedAtMs: 1700000005000 },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Guest cannot inject an extra admin role or mismatched participant uid
+  await assertFails(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+        { uid: BOB_UID, displayName: "Riya", role: "admin", joinedAtMs: 1700000005000 },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("listen_together_rooms").doc(roomCode).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      participants: [
+        { uid: ALICE_UID, displayName: "Sudip", role: "admin", joinedAtMs: 1700000000000 },
+        { uid: "someone_else", displayName: "Riya", role: "guest", joinedAtMs: 1700000005000 },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Security hardening: rejects title/artist tampering on global_track_health vote retraction", async () => {
+  const videoId = "secRetract01";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("global_track_health").doc(videoId).set({
+      videoId,
+      reporterUids: [ALICE_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      title: "Original Title",
+      artist: "Original Artist",
+      lastErrorCode: "UNAVAILABLE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [ALICE_UID, BOB_UID],
+      failureVoteCount: 2,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("global_track_health").doc(videoId).update({
+      reporterUids: [BOB_UID],
+      failureVoteCount: 1,
+      globallyBlocked: false,
+      blockedAtMs: 0,
+      title: "Defaced Title",
+      updatedAt: new Date(Date.now() - 500),
+    })
   );
 });
 

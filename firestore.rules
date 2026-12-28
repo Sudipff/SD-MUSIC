@@ -27,12 +27,16 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHttpsOrEmpty(url, maxLen) {
+      return url is string && url.size() <= maxLen && (url == '' || url.matches('^https://.*'));
+    }
+
     function isValidTrackCommon(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.videoId is string && isValidId(data.videoId) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
              data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 300 &&
-             data.thumbnail is string && data.thumbnail.size() <= 1000 &&
+             isValidHttpsOrEmpty(data.thumbnail, 1000) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              (!('duration' in data) || (data.duration is string && data.duration.size() <= 32)) &&
@@ -103,6 +107,7 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              (!('keepPlaybackWhenAppClosed' in data) || data.keepPlaybackWhenAppClosed is bool) &&
              (!('strictPlaylistMatch' in data) || data.strictPlaylistMatch is bool) &&
+             (!('skipSilenceEnabled' in data) || data.skipSilenceEnabled is bool) &&
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60));
     }
 
@@ -113,7 +118,7 @@ service cloud.firestore {
              data.checkedAtMs is int && data.checkedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
-             (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 2000)) &&
+             (!('audioUrl' in data) || isValidHttpsOrEmpty(data.audioUrl, 2000)) &&
              (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
              (!('errorCode' in data) || (data.errorCode is string && data.errorCode.size() <= 64)) &&
              (!('title' in data) || (data.title is string && data.title.size() <= 300)) &&
@@ -155,6 +160,43 @@ service cloud.firestore {
       return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
     }
 
+    function isValidHostEntry(data) {
+      return data.participants[0] is map &&
+             data.participants[0].size() <= 5 &&
+             data.participants[0].uid == data.hostUid &&
+             data.participants[0].role == 'admin' &&
+             data.participants[0].displayName is string &&
+             data.participants[0].displayName.size() <= 40;
+    }
+
+    function isValidGuestSlot(data, idx) {
+      return data.participants.size() <= idx || (
+        data.participants[idx].uid == data.participantUids[idx] &&
+        data.participants[idx].role == 'guest' &&
+        data.participants[idx].displayName is string &&
+        data.participants[idx].displayName.size() <= 40 &&
+        data.participants[idx].size() <= 5
+      );
+    }
+
+    function isValidListenTogetherParticipants(data) {
+      return data.participantUids is list &&
+             data.participantUids.size() >= 1 &&
+             data.participantUids.size() <= 8 &&
+             data.participantUids.toSet().size() == data.participantUids.size() &&
+             data.participantUids[0] == data.hostUid &&
+             data.participants is list &&
+             data.participants.size() == data.participantUids.size() &&
+             isValidHostEntry(data) &&
+             isValidGuestSlot(data, 1) &&
+             isValidGuestSlot(data, 2) &&
+             isValidGuestSlot(data, 3) &&
+             isValidGuestSlot(data, 4) &&
+             isValidGuestSlot(data, 5) &&
+             isValidGuestSlot(data, 6) &&
+             isValidGuestSlot(data, 7);
+    }
+
     function isValidListenTogetherRoom(data) {
       return isValidRoomCode(data.roomCode) &&
              data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
@@ -170,16 +212,10 @@ service cloud.firestore {
              (!('trackVideoId' in data) || (data.trackVideoId is string && isValidId(data.trackVideoId))) &&
              (!('trackTitle' in data) || (data.trackTitle is string && data.trackTitle.size() >= 1 && data.trackTitle.size() <= 300)) &&
              (!('trackArtist' in data) || (data.trackArtist is string && data.trackArtist.size() >= 1 && data.trackArtist.size() <= 300)) &&
-             (!('trackThumbnail' in data) || (data.trackThumbnail is string && data.trackThumbnail.size() <= 1000)) &&
+             (!('trackThumbnail' in data) || isValidHttpsOrEmpty(data.trackThumbnail, 1000)) &&
              (!('trackDuration' in data) || (data.trackDuration is string && data.trackDuration.size() <= 32)) &&
              (!('trackDurationSeconds' in data) || (data.trackDurationSeconds is int && data.trackDurationSeconds >= 0 && data.trackDurationSeconds <= 86400)) &&
-             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 8 &&
-             data.participantUids.toSet().size() == data.participantUids.size() &&
-             data.participantUids[0] is string &&
-             data.hostUid in data.participantUids &&
-             data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 8 &&
-             data.participantUids.size() == data.participants.size() &&
-             data.participants[0] is map &&
+             isValidListenTogetherParticipants(data) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -398,7 +434,7 @@ service cloud.firestore {
                          'userId', 'searchSource', 'selectedLanguages', 'preferredAudioQuality',
                          'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
                          'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'strictPlaylistMatch',
-                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'displayName',
+                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'skipSilenceEnabled', 'displayName',
                          'preferencesUpdatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserPreferences(incoming());
@@ -412,7 +448,7 @@ service cloud.firestore {
                          'searchSource', 'selectedLanguages', 'preferredAudioQuality',
                          'themeMode', 'appMode', 'nowPlayingStyle', 'appIconStyle', 'lyricsStyle',
                          'animatedLyricsBackground', 'pulseToTheBeat', 'endlessQueue', 'strictPlaylistMatch',
-                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'displayName',
+                         'keepPlaybackWhenAppClosed', 'mainLyricsProvider', 'skipSilenceEnabled', 'displayName',
                          'preferencesUpdatedAtMs', 'updatedAt'
                        ]);
 
@@ -480,31 +516,41 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidRoomCode(roomCode) &&
-                       isValidListenTogetherRoom(incoming()) &&
                        existing().status == 'active' &&
+                       existing().hostUid == request.auth.uid &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().hostUid == existing().hostUid &&
-                       incoming().createdAt == existing().createdAt && (
-                         (existing().hostUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly([
-                            'hostName', 'status', 'playing', 'positionMs', 'syncEpochMs',
-                            'playbackSpeed', 'syncSeq', 'lastAction',
-                            'trackVideoId', 'trackTitle', 'trackArtist', 'trackThumbnail',
-                            'trackDuration', 'trackDurationSeconds',
-                            'participantUids', 'participants', 'updatedAt'
-                          ])) ||
-                         (existing().hostUid != request.auth.uid &&
-                          incoming().status == existing().status &&
-                          (request.auth.uid in incoming().participantUids ||
-                           request.auth.uid in existing().participantUids) &&
-                          incoming().participantUids.toSet().difference([request.auth.uid].toSet()) ==
-                            existing().participantUids.toSet().difference([request.auth.uid].toSet()) &&
-                          ((request.auth.uid in existing().participantUids) ||
-                           existing().participantUids.size() < 8) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly([
-                            'participantUids', 'participants', 'updatedAt'
-                          ]))
-                       );
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'hostName', 'status', 'playing', 'positionMs', 'syncEpochMs',
+                         'playbackSpeed', 'syncSeq', 'lastAction',
+                         'trackVideoId', 'trackTitle', 'trackArtist', 'trackThumbnail',
+                         'trackDuration', 'trackDurationSeconds',
+                         'participantUids', 'participants', 'updatedAt'
+                       ]) &&
+                       isValidListenTogetherRoom(request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       existing().status == 'active' &&
+                       existing().hostUid != request.auth.uid &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'participantUids', 'participants', 'updatedAt'
+                       ]) &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       ((request.auth.uid in existing().participantUids) ||
+                        existing().participantUids.size() < 8) &&
+                       (request.auth.uid in incoming().participantUids ||
+                        request.auth.uid in existing().participantUids) &&
+                       incoming().participants.size() >= 1 &&
+                       incoming().participants[0] == existing().participants[0] &&
+                       incoming().participantUids.toSet().difference([request.auth.uid].toSet()) ==
+                         existing().participantUids.toSet().difference([request.auth.uid].toSet()) &&
+                       isValidListenTogetherParticipants(request.resource.data);
 
       allow delete: if isSignedIn() &&
                        isValidRoomCode(roomCode) &&
@@ -549,12 +595,14 @@ service cloud.firestore {
                           incoming().reporterUids.toSet().difference([request.auth.uid].toSet()) ==
                             existing().reporterUids.toSet() &&
                           (incoming().globallyBlocked ? incoming().blockedAtMs > 0 : incoming().blockedAtMs == existing().blockedAtMs)) ||
-                         // Retract only the caller's own vote (e.g. if track plays successfully later)
+                         // Retract only the caller's own vote (cannot alter track title/artist metadata)
                          ((request.auth.uid in existing().reporterUids) &&
                           !(request.auth.uid in incoming().reporterUids) &&
                           incoming().reporterUids.size() + 1 == existing().reporterUids.size() &&
                           existing().reporterUids.toSet().difference([request.auth.uid].toSet()) ==
                             incoming().reporterUids.toSet() &&
+                          incoming().get('title', null) == existing().get('title', null) &&
+                          incoming().get('artist', null) == existing().get('artist', null) &&
                           (incoming().globallyBlocked ? incoming().blockedAtMs == existing().blockedAtMs : incoming().blockedAtMs == 0))
                        );
 

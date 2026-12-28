@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.model.*
@@ -64,6 +65,7 @@ fun SearchScreen(
     activeParentId: String? = null,
     isPlaying: Boolean = false,
     hasActiveTrack: Boolean,
+    offlineIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
@@ -109,9 +111,10 @@ fun SearchScreen(
         val hPad = responsive.screenPadding
         val navPad = if (useNavRail) navBottom else navBottom + 74.dp
         val bottomClearance = if (isImeVisible) 16.dp else navPad + if (hasActiveTrack) 92.dp else 20.dp
-        val visibleSearchResults = remember(uiState.searchResults, uiState.failedVideoIds) {
-            if (uiState.failedVideoIds.isEmpty()) uiState.searchResults
-            else uiState.searchResults.filter { it.videoId == null || it.videoId !in uiState.failedVideoIds }
+        val visibleSearchResults = remember(uiState.searchResults, uiState.failedVideoIds, offlineIds) {
+            val hiddenFailed = if (offlineIds.isEmpty()) uiState.failedVideoIds else uiState.failedVideoIds - offlineIds
+            if (hiddenFailed.isEmpty()) uiState.searchResults
+            else uiState.searchResults.filter { it.videoId == null || it.videoId !in hiddenFailed }
         }
 
         LazyColumn(
@@ -288,6 +291,39 @@ fun SearchScreen(
                         }
                     }
                 }
+            } else if (uiState.submittedQuery.isNotBlank() && uiState.searchError == null) {
+                item(key = "search_no_results") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp)
+                            .testTag("search_empty_results"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SearchOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = "No matching results",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (uiState.isOffline) {
+                                "No offline downloaded songs match this search or filter."
+                            } else {
+                                "Try a different query or switch the filter above."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             } else if (uiState.submittedQuery.isBlank() && uiState.suggestions.isEmpty()) {
                 item(key = "search_prompt") {
                     Column(
@@ -311,7 +347,8 @@ fun SearchScreen(
                         Text(
                             text = "Search across songs, artists, albums, and playlists.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -430,7 +467,9 @@ fun SearchScreen(
                                 text = filter.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
+                                color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -456,7 +495,6 @@ private fun SearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (isHighlighted) (horizontalPadding - 6.dp).coerceAtLeast(4.dp) else 0.dp)
             .then(
                 if (isParentActive) {
                     Modifier.activePlaylistHighlight(true, RoundedCornerShape(14.dp))
@@ -466,7 +504,7 @@ private fun SearchResultRow(
             )
             .clickable(onClick = onClick)
             .padding(
-                horizontal = if (isHighlighted) 10.dp else horizontalPadding,
+                horizontal = horizontalPadding,
                 vertical = 8.dp
             )
             .then(

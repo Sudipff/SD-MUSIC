@@ -689,9 +689,9 @@ fun LiquidGlassTopHeaderBar(
 ) {
     val isDark = isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
-    val headerTopInsetModifier = Modifier.windowInsetsPadding(
-        WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
-    )
+    val headerTopInsetModifier = Modifier
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        .padding(top = if (compactLandscapeTopPadding) 0.dp else 2.dp)
     val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
     val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp

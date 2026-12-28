@@ -5,7 +5,10 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.sdmusic.app.core.config.RuntimeConfigManager
 import com.sdmusic.app.core.network.NetworkMonitor
+import com.sdmusic.app.core.security.RuntimeSecurityGuard
+import com.sdmusic.app.core.security.SecurityPosture
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
@@ -34,6 +37,12 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         private set
 
     lateinit var networkMonitor: NetworkMonitor
+        private set
+
+    lateinit var securityPosture: SecurityPosture
+        private set
+
+    lateinit var runtimeConfigManager: RuntimeConfigManager
         private set
 
     val authClient: FirebaseAuthClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -84,6 +93,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         MusicRepository(
             api = MusicApiClient(
                 httpClient = apiHttpClient,
+                gaanaApiBaseUrl = runtimeConfigManager.current().gaanaApiBaseUrl,
                 diskCacheStore = discoveryDiskCacheStore
             ),
             appContext = this,
@@ -109,12 +119,17 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
     }
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        AppUpdateManager(sharedHttpClient, appContext = this)
+        AppUpdateManager(
+            baseHttpClient = sharedHttpClient,
+            versionFileUrl = runtimeConfigManager.current().updateUrl,
+            appContext = this
+        )
     }
 
     override fun onCreate() {
         super.onCreate()
 
+        securityPosture = RuntimeSecurityGuard.evaluate(this)
         networkMonitor = NetworkMonitor(this)
 
         val httpDispatcher = Dispatcher().apply {
@@ -130,6 +145,8 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .build()
+        runtimeConfigManager = RuntimeConfigManager(this, sharedHttpClient)
+        runtimeConfigManager.refreshAsync()
         networkMonitor.onConnectionReset = {
             runCatching { sharedHttpClient.connectionPool.evictAll() }
         }

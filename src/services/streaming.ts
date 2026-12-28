@@ -149,15 +149,28 @@ export function buildUpstreamMediaHeaders(
 }
 
 async function probeStreamCandidate(rawUrl: string): Promise<{ ok: boolean; status: number }> {
+  let currentUrl = rawUrl;
   try {
-    const res = await fetch(rawUrl, {
-      method: "GET",
-      headers: buildUpstreamMediaHeaders(rawUrl, "bytes=0-0"),
-      redirect: "follow",
-      signal: AbortSignal.timeout(3_500),
-    });
-    res.body?.cancel().catch(() => {});
-    return { ok: res.ok, status: res.status };
+    for (let hop = 0; hop <= 3; hop++) {
+      if (!isAllowedProxyUrl(currentUrl)) {
+        return { ok: false, status: 403 };
+      }
+      const res = await fetch(currentUrl, {
+        method: "GET",
+        headers: buildUpstreamMediaHeaders(currentUrl, "bytes=0-0"),
+        redirect: "manual",
+        signal: AbortSignal.timeout(3_500),
+      });
+      res.body?.cancel().catch(() => {});
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) return { ok: false, status: res.status };
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+      return { ok: res.ok, status: res.status };
+    }
+    return { ok: false, status: 0 };
   } catch {
     return { ok: false, status: 0 };
   }

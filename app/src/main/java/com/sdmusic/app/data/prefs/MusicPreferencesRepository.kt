@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.first
+import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.model.AppIconStyle
 import com.sdmusic.app.data.model.AppMode
 import com.sdmusic.app.data.model.AppThemeMode
@@ -102,10 +105,14 @@ class MusicPreferencesRepository(private val context: Context) {
         val AUTO_SAVE_SONGS_ENABLED = booleanPreferencesKey("auto_save_songs_enabled_v1")
         val AUTO_SAVE_SONGS_MODE = stringPreferencesKey("auto_save_songs_mode_v1")
         val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled_v1")
+        val PREFS_UPDATED_AT_MS = longPreferencesKey("prefs_updated_at_ms_v1")
     }
 
     @Volatile
     private var lastSyncedKeepPlaybackFlag: Boolean? = null
+
+    @Volatile
+    private var cachedLocalPreferencesUpdatedAtMs: Long = 0L
 
     val preferencesFlow: Flow<MusicUserPreferences> = context.musicPrefsDataStore.data
         .catch { err ->
@@ -161,20 +168,39 @@ class MusicPreferencesRepository(private val context: Context) {
         }
         .flowOn(Dispatchers.Default)
 
-    suspend fun setSearchSource(source: MusicSearchSource) {
+    private fun androidx.datastore.preferences.core.MutablePreferences.touchPreferencesUpdatedAt(
+        editedAtMs: Long
+    ) {
+        val next = maxOf(this[Keys.PREFS_UPDATED_AT_MS] ?: 0L, editedAtMs.coerceAtLeast(0L))
+        this[Keys.PREFS_UPDATED_AT_MS] = next
+        cachedLocalPreferencesUpdatedAtMs = maxOf(cachedLocalPreferencesUpdatedAtMs, next)
+    }
+
+    suspend fun getLocalPreferencesUpdatedAtMs(): Long {
+        val stored = try {
+            context.musicPrefsDataStore.data.first()[Keys.PREFS_UPDATED_AT_MS] ?: 0L
+        } catch (e: IOException) {
+            0L
+        }
+        return maxOf(cachedLocalPreferencesUpdatedAtMs, stored)
+    }
+
+    suspend fun setSearchSource(source: MusicSearchSource, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SEARCH_SOURCE] = source.apiValue
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setSelectedLanguages(languages: List<String>) {
+    suspend fun setSelectedLanguages(languages: List<String>, editedAtMs: Long = System.currentTimeMillis()) {
         val normalized = normalizeMusicLanguages(languages)
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SELECTED_LANGUAGES] = normalized.joinToString(",")
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun toggleLanguage(langId: String): List<String> {
+    suspend fun toggleLanguage(langId: String, editedAtMs: Long = System.currentTimeMillis()): List<String> {
         val cleanId = langId.trim().lowercase()
         var updated: List<String> = emptyList()
         context.musicPrefsDataStore.edit { prefs ->
@@ -191,82 +217,95 @@ class MusicPreferencesRepository(private val context: Context) {
             }
             updated = next
             prefs[Keys.SELECTED_LANGUAGES] = next.joinToString(",")
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
         return updated
     }
 
-    suspend fun setPreferredAudioQuality(kbps: Int) {
+    suspend fun setPreferredAudioQuality(kbps: Int, editedAtMs: Long = System.currentTimeMillis()) {
         val safeQuality = normalizeAudioQuality(kbps)
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.PREFERRED_AUDIO_QUALITY] = safeQuality
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setThemeMode(mode: AppThemeMode) {
+    suspend fun setThemeMode(mode: AppThemeMode, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setAppMode(mode: AppMode) {
+    suspend fun setAppMode(mode: AppMode, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_MODE] = mode.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setNowPlayingStyle(style: NowPlayingStyle) {
+    suspend fun setNowPlayingStyle(style: NowPlayingStyle, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.NOW_PLAYING_STYLE] = style.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setAppIconStyle(style: AppIconStyle) {
+    suspend fun setAppIconStyle(style: AppIconStyle, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.APP_ICON_STYLE] = style.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setLyricsStyle(style: LyricsStyle) {
+    suspend fun setLyricsStyle(style: LyricsStyle, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.LYRICS_STYLE] = style.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setAnimatedLyricsBackground(enabled: Boolean) {
+    suspend fun setAnimatedLyricsBackground(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.ANIMATED_LYRICS_BG] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setPulseToTheBeat(enabled: Boolean) {
+    suspend fun setPulseToTheBeat(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.PULSE_TO_BEAT] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setEndlessQueue(enabled: Boolean) {
+    suspend fun setEndlessQueue(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.ENDLESS_QUEUE] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setStrictPlaylistMatch(enabled: Boolean) {
+    suspend fun setStrictPlaylistMatch(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.STRICT_PLAYLIST_MATCH] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
+    suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         lastSyncedKeepPlaybackFlag = enabled
         setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
-    suspend fun setMainLyricsProvider(provider: LyricsProviderPreference) {
+    suspend fun setMainLyricsProvider(provider: LyricsProviderPreference, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.MAIN_LYRICS_PROVIDER] = provider.value
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
@@ -296,9 +335,10 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setSkipSilenceEnabled(enabled: Boolean) {
+    suspend fun setSkipSilenceEnabled(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.SKIP_SILENCE_ENABLED] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
         }
     }
 
@@ -324,7 +364,10 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun applyCloudPreferences(cloud: MusicUserPreferences) {
+    suspend fun applyCloudPreferences(
+        cloud: MusicUserPreferences,
+        cloudUpdatedAtMs: Long = 0L
+    ) {
         val normalizedLanguages = normalizeMusicLanguages(cloud.selectedLanguages)
         val safeQuality = normalizeAudioQuality(cloud.preferredAudioQuality)
         lastSyncedKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
@@ -345,11 +388,15 @@ class MusicPreferencesRepository(private val context: Context) {
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = cloud.keepPlaybackWhenAppClosed
             prefs[Keys.MAIN_LYRICS_PROVIDER] = cloud.mainLyricsProvider.value
             prefs[Keys.SKIP_SILENCE_ENABLED] = cloud.skipSilenceEnabled
+            if (cloudUpdatedAtMs > 0L) {
+                prefs.touchPreferencesUpdatedAt(cloudUpdatedAtMs)
+            }
         }
     }
 
     suspend fun resetToDefaults() {
         lastSyncedKeepPlaybackFlag = false
+        cachedLocalPreferencesUpdatedAtMs = 0L
         setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
         context.musicPrefsDataStore.edit { prefs ->
             prefs.clear()
@@ -379,8 +426,12 @@ class MusicPreferencesRepository(private val context: Context) {
         private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed_v2"
 
         fun isKeepPlaybackWhenAppClosedSync(context: Context): Boolean {
-            return context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, false)
+            val prefs = context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
+            return when (val raw = prefs.all[KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED]) {
+                is Boolean -> raw
+                is String -> LocalDataCipher.decryptOrLegacyPlaintext(raw)?.toBooleanStrictOrNull() ?: false
+                else -> false
+            }
         }
 
         fun setKeepPlaybackWhenAppClosedSync(
@@ -388,9 +439,10 @@ class MusicPreferencesRepository(private val context: Context) {
             enabled: Boolean,
             commit: Boolean = true
         ) {
+            val encrypted = LocalDataCipher.encrypt(enabled.toString())
             val editor = context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putBoolean(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, enabled)
+                .putString(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, encrypted)
             if (commit) {
                 editor.commit()
             } else {

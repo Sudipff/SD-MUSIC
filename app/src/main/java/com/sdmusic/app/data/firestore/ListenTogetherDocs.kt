@@ -277,7 +277,7 @@ data class ListenTogetherRoomDoc(
             target["trackVideoId"] = track.videoId
             target["trackTitle"] = track.title.trim().ifBlank { "Untitled" }.take(300)
             target["trackArtist"] = track.artist.trim().ifBlank { "Unknown Artist" }.take(300)
-            target["trackThumbnail"] = track.thumbnail.trim().take(1000)
+            target["trackThumbnail"] = FirestoreTrackMapHelper.sanitizeHttpsUrl(track.thumbnail, 1000)
             val cleanDuration = track.duration?.trim()?.takeIf { it.isNotBlank() }?.take(32)
             val cleanDurationSeconds = track.durationSeconds?.takeIf { it in 0..86400 }?.toLong()
             target["trackDuration"] = cleanDuration ?: if (deleteAbsentOptionalFields) FieldValue.delete() else null

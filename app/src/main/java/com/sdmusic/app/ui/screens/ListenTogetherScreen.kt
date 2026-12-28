@@ -615,12 +615,17 @@ private fun LobbyFormContent(
                     text = stringResource(R.string.listen_together_display_name),
                     color = LT_TEXT_PRIMARY,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
                 Text(
                     text = stringResource(R.string.listen_together_required),
                     color = LT_TEXT_MUTED,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
@@ -892,10 +897,10 @@ private fun RoomCodeOtpInput(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(if (isNarrow) 48.dp else 56.dp)
+                        .clip(RoundedCornerShape(if (isNarrow) 10.dp else 14.dp))
                         .background(LT_CODE_BOX_BG)
-                        .border(borderWidth, borderColor, RoundedCornerShape(14.dp))
+                        .border(borderWidth, borderColor, RoundedCornerShape(if (isNarrow) 10.dp else 14.dp))
                         .clickable { focusRequester.requestFocus() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -903,7 +908,7 @@ private fun RoomCodeOtpInput(
                         Text(
                             text = charAt.toString(),
                             color = LT_TEXT_PRIMARY,
-                            fontSize = 18.sp,
+                            fontSize = if (isNarrow) 15.sp else 18.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
@@ -1052,10 +1057,11 @@ private fun ActiveRoomContent(
                         Text(
                             text = formattedCode,
                             color = LT_TEXT_PRIMARY,
-                            fontSize = 30.sp,
+                            fontSize = if (cardPadding <= 14.dp) 24.sp else 30.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            letterSpacing = 3.sp,
+                            letterSpacing = if (cardPadding <= 14.dp) 1.8.sp else 3.sp,
+                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.testTag("listen_together_active_code_text")
                         )
@@ -1083,7 +1089,7 @@ private fun ActiveRoomContent(
                                     .testTag("listen_together_copy_code_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1093,12 +1099,15 @@ private fun ActiveRoomContent(
                                         tint = LT_SKY_ACCENT,
                                         modifier = Modifier.size(17.dp)
                                     )
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "Copy code",
                                         color = LT_TEXT_PRIMARY,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1113,7 +1122,7 @@ private fun ActiveRoomContent(
                                     .testTag("listen_together_share_room_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1123,12 +1132,15 @@ private fun ActiveRoomContent(
                                         tint = LT_SKY_DARK_TEXT,
                                         modifier = Modifier.size(17.dp)
                                     )
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "Share invite",
                                         color = LT_SKY_DARK_TEXT,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1182,7 +1194,10 @@ private fun ActiveRoomContent(
                         },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
                     )
                     if (uiState.isGuest && !isGuestSyncPaused) {
                         Surface(
@@ -1447,7 +1462,9 @@ private fun ActiveRoomContent(
                                     text = "Choose another song to play",
                                     color = LT_SKY_ACCENT,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1652,7 +1669,9 @@ private fun ListenersPopupDialog(
                 Text(
                     text = "Listeners (${participants.size}/${ListenTogetherRoomDoc.MAX_PARTICIPANTS})",
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },

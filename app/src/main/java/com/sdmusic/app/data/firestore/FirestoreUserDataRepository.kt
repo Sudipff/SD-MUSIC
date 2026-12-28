@@ -646,7 +646,8 @@ class FirestoreUserDataRepository(
                                 displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() },
                                 updatedAtMs = it.preferencesUpdatedAtMs,
                                 hasStrictPlaylistMatch = snapshot.contains("strictPlaylistMatch"),
-                                hasKeepPlaybackWhenAppClosed = snapshot.contains("keepPlaybackWhenAppClosed")
+                                hasKeepPlaybackWhenAppClosed = snapshot.contains("keepPlaybackWhenAppClosed"),
+                                hasSkipSilenceEnabled = snapshot.contains("skipSilenceEnabled")
                             )
                         }
                     }
@@ -662,14 +663,26 @@ class FirestoreUserDataRepository(
     ) {
         val attempts = buildList {
             add(payload)
+            if (payload.containsKey("skipSilenceEnabled")) {
+                add(payload - "skipSilenceEnabled")
+            }
             if (payload.containsKey("strictPlaylistMatch")) {
                 add(payload - "strictPlaylistMatch")
+                if (payload.containsKey("skipSilenceEnabled")) {
+                    add(payload - "skipSilenceEnabled" - "strictPlaylistMatch")
+                }
             }
             if (payload.containsKey("keepPlaybackWhenAppClosed")) {
                 add(payload - "keepPlaybackWhenAppClosed")
+                if (payload.containsKey("skipSilenceEnabled")) {
+                    add(payload - "skipSilenceEnabled" - "keepPlaybackWhenAppClosed")
+                }
             }
             if (payload.containsKey("strictPlaylistMatch") || payload.containsKey("keepPlaybackWhenAppClosed")) {
                 add(payload - "strictPlaylistMatch" - "keepPlaybackWhenAppClosed")
+                if (payload.containsKey("skipSilenceEnabled")) {
+                    add(payload - "skipSilenceEnabled" - "strictPlaylistMatch" - "keepPlaybackWhenAppClosed")
+                }
             }
         }.distinct()
 
@@ -801,7 +814,8 @@ class FirestoreUserDataRepository(
                             displayName = it.displayName?.trim()?.takeIf { n -> n.isNotBlank() },
                             updatedAtMs = it.preferencesUpdatedAtMs,
                             hasStrictPlaylistMatch = prefsSnap.contains("strictPlaylistMatch"),
-                            hasKeepPlaybackWhenAppClosed = prefsSnap.contains("keepPlaybackWhenAppClosed")
+                            hasKeepPlaybackWhenAppClosed = prefsSnap.contains("keepPlaybackWhenAppClosed"),
+                            hasSkipSilenceEnabled = prefsSnap.contains("skipSilenceEnabled")
                         )
                     }
                 } else {

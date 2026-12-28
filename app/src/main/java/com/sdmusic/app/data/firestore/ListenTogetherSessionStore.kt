@@ -2,6 +2,7 @@ package com.sdmusic.app.data.firestore
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.sdmusic.app.core.security.LocalDataCipher
 
 data class PersistedListenTogetherSession(
     val roomCode: String,
@@ -27,27 +28,37 @@ class ListenTogetherSessionStore(context: Context) : ListenTogetherSessionStorag
         }
         val cleanName = ListenTogetherRoomDoc.normalizeDisplayName(displayName)
         prefs.edit()
-            .putString(KEY_ROOM_CODE, cleanCode)
-            .putString(KEY_ROLE, role.wireValue)
-            .putString(KEY_DISPLAY_NAME, cleanName)
+            .putString(KEY_ROOM_CODE, LocalDataCipher.encrypt(cleanCode))
+            .putString(KEY_ROLE, LocalDataCipher.encrypt(role.wireValue))
+            .putString(KEY_DISPLAY_NAME, LocalDataCipher.encrypt(cleanName))
             .apply()
     }
 
     override fun load(): PersistedListenTogetherSession? {
-        val rawCode = prefs.getString(KEY_ROOM_CODE, null) ?: return null
+        val storedCode = prefs.getString(KEY_ROOM_CODE, null) ?: return null
+        val rawCode = LocalDataCipher.decryptOrLegacyPlaintext(storedCode) ?: run {
+            clear()
+            return null
+        }
         val cleanCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(rawCode)
         if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) {
             clear()
             return null
         }
-        val role = when (prefs.getString(KEY_ROLE, null)) {
+        val storedRole = prefs.getString(KEY_ROLE, null)
+        val rawRole = LocalDataCipher.decryptOrLegacyPlaintext(storedRole)
+        val role = when (rawRole) {
             ListenTogetherRole.ADMIN.wireValue -> ListenTogetherRole.ADMIN
             ListenTogetherRole.GUEST.wireValue -> ListenTogetherRole.GUEST
             else -> return null
         }
+        val storedName = prefs.getString(KEY_DISPLAY_NAME, "")
         val displayName = ListenTogetherRoomDoc.normalizeDisplayName(
-            prefs.getString(KEY_DISPLAY_NAME, "").orEmpty()
+            LocalDataCipher.decryptOrLegacyPlaintext(storedName).orEmpty()
         )
+        if (!LocalDataCipher.isEncrypted(storedCode) || !LocalDataCipher.isEncrypted(storedRole)) {
+            save(cleanCode, role, displayName)
+        }
         return PersistedListenTogetherSession(
             roomCode = cleanCode,
             role = role,

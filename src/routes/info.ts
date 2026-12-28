@@ -29,24 +29,34 @@ function buildVersionResponse(env: WorkerEnv): Response {
   );
 }
 
+const MAX_PARAM_LENGTH = 200;
+
+function sanitizeParam(raw: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, " ").trim();
+  if (!cleaned || cleaned.length > MAX_PARAM_LENGTH) return null;
+  return cleaned;
+}
+
 export function registerInfoRoutes(router: Router) {
   router.get("/version.json", (_req, _params, _url, env) => buildVersionResponse(env));
   router.get("/api/version", (_req, _params, _url, env) => buildVersionResponse(env));
 
   router.get("/api/lyrics", async (_req, _params, url) => {
-    const track = url.searchParams.get("track")?.trim();
-    const artist = url.searchParams.get("artist")?.trim() ?? "";
-    if (!track) return errorResponse("Missing query parameter 'track'", 400);
+    const track = sanitizeParam(url.searchParams.get("track"));
+    const rawArtist = url.searchParams.get("artist");
+    const artist = rawArtist ? (sanitizeParam(rawArtist) ?? "") : "";
+    if (!track) return errorResponse("Missing or invalid query parameter 'track'", 400);
     const lyrics = await getLyrics(track, artist);
     return jsonResponse(lyrics);
   });
 
   router.get("/api/artist/info", async (_req, _params, url, env) => {
-    const artist = url.searchParams.get("artist")?.trim();
-    if (!artist) return errorResponse("Missing query parameter 'artist'", 400);
+    const artist = sanitizeParam(url.searchParams.get("artist"));
+    if (!artist) return errorResponse("Missing or invalid query parameter 'artist'", 400);
     const apiKey = env.LASTFM_API_KEY;
     if (!apiKey) {
-      return errorResponse("LASTFM_API_KEY secret is not configured", 503);
+      return errorResponse("Artist info service is temporarily unavailable", 503);
     }
 
     const qs = new URLSearchParams({
@@ -60,7 +70,7 @@ export function registerInfoRoutes(router: Router) {
       signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) {
-      return errorResponse(`Last.fm error: ${res.status}`, 502);
+      return errorResponse("Upstream artist info service unavailable", 502);
     }
     return jsonResponse(await res.json());
   });

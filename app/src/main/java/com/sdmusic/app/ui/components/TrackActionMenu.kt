@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import com.sdmusic.app.data.model.MusicSearchItem
 
@@ -19,7 +20,8 @@ fun TrackOverflowMenuButton(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: (() -> Unit)? = null,
     onOpenArtist: ((String, String?) -> Unit)? = null,
-    onOpenAlbum: ((String, String?) -> Unit)? = null
+    onOpenAlbum: ((String, String?) -> Unit)? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -32,7 +34,7 @@ fun TrackOverflowMenuButton(
         Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = "More options for ${item.title}",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            tint = iconTint
         )
         if (expanded) {
             DropdownMenu(

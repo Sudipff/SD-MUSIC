@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -394,7 +395,9 @@ fun SettingsScreen(
                                     text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = libraryState.syncStatusText,
@@ -582,63 +585,12 @@ fun SettingsScreen(
                                     subtitle = prefs.appIconStyle.label,
                                     colors = colors,
                                     trailing = {
-                                        when (prefs.appIconStyle) {
-                                            AppIconStyle.LIQUID_GLASS -> {
-                                                Image(
-                                                    painter = painterResource(id = R.drawable.ic_launcher_art),
-                                                    contentDescription = "Liquid Glass app icon",
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .testTag("settings_app_icon_preview")
-                                                )
-                                            }
-                                            AppIconStyle.CLASSIC_DARK -> {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(Color(0xFF1F232B), Color(0xFF0A0B0F))
-                                                            )
-                                                        )
-                                                        .border(1.dp, Color(0x40E5E7EB), RoundedCornerShape(9.dp))
-                                                        .testTag("settings_app_icon_preview"),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.MusicNote,
-                                                        contentDescription = "Classic Dark app icon",
-                                                        tint = Color(0xFFF3F4F6),
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                            AppIconStyle.INDIGO_GLOW -> {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF6366F1))
-                                                            )
-                                                        )
-                                                        .border(1.dp, Color(0x8067E8F9), RoundedCornerShape(9.dp))
-                                                        .testTag("settings_app_icon_preview"),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.MusicNote,
-                                                        contentDescription = "Indigo Glow app icon",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        AppIconPreviewBadge(
+                                            style = prefs.appIconStyle,
+                                            size = 34.dp,
+                                            cornerRadius = 9.dp,
+                                            testTag = "settings_app_icon_preview"
+                                        )
                                     },
                                     onClick = { showAppIconDialog = true },
                                     testTag = "settings_app_icon_row"
@@ -1352,10 +1304,9 @@ fun SettingsScreen(
     }
 
     if (showAppIconDialog) {
-        SingleChoiceSettingsDialog(
-            title = "App icon",
-            options = AppIconStyle.entries.map { it to it.label },
+        AppIconPickerDialog(
             selected = prefs.appIconStyle,
+            colors = colors,
             onSelect = {
                 onSelectAppIconStyle(it)
                 showAppIconDialog = false
@@ -2430,6 +2381,175 @@ private fun SettingsToggleRow(
             )
         )
     }
+}
+
+@Composable
+private fun AppIconPreviewBadge(
+    style: AppIconStyle,
+    size: Dp = 34.dp,
+    cornerRadius: Dp = 9.dp,
+    testTag: String? = null
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseModifier = Modifier
+        .size(size)
+        .clip(shape)
+        .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    when (style) {
+        AppIconStyle.LIQUID_GLASS -> {
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_art),
+                contentDescription = "${style.label} app icon",
+                contentScale = ContentScale.Crop,
+                modifier = baseModifier
+            )
+        }
+        AppIconStyle.CLASSIC_DARK -> {
+            Box(
+                modifier = baseModifier
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1F232B), Color(0xFF0A0B0F))
+                        )
+                    )
+                    .border(1.dp, Color(0x40E5E7EB), shape),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(size * 0.68f)
+                        .border(1.dp, Color(0x40E5E7EB), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = "${style.label} app icon",
+                        tint = Color(0xFFF3F4F6),
+                        modifier = Modifier.size(size * 0.50f)
+                    )
+                }
+            }
+        }
+        AppIconStyle.INDIGO_GLOW -> {
+            Box(
+                modifier = baseModifier
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF6366F1))
+                        )
+                    )
+                    .border(1.2.dp, Color(0x8067E8F9), shape),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(size * 0.70f)
+                        .clip(CircleShape)
+                        .background(Color(0x1AFFFFFF))
+                        .border(1.2.dp, Color(0x8067E8F9), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = "${style.label} app icon",
+                        tint = Color.White,
+                        modifier = Modifier.size(size * 0.50f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppIconPickerDialog(
+    selected: AppIconStyle,
+    colors: DarkGlassSettingsColors,
+    onSelect: (AppIconStyle) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "App icon",
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppIconStyle.entries.forEach { style ->
+                    val isSelected = style == selected
+                    val subtitle = when (style) {
+                        AppIconStyle.LIQUID_GLASS -> "Frosted glass emblem"
+                        AppIconStyle.CLASSIC_DARK -> "Minimal obsidian finish"
+                        AppIconStyle.INDIGO_GLOW -> "Luminous indigo aura"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSelected) {
+                            colors.skyAccent.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+                        } else {
+                            Color.Transparent
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.2.dp else 0.8.dp,
+                            color = if (isSelected) colors.skyAccent.copy(alpha = 0.75f) else colors.cardBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.RadioButton) { onSelect(style) }
+                            .testTag("app_icon_option_${style.value}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            AppIconPreviewBadge(
+                                style = style,
+                                size = 42.dp,
+                                cornerRadius = 11.dp,
+                                testTag = "app_icon_preview_${style.value}"
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = colors.skyAccent)
+            }
+        }
+    )
 }
 
 @Composable

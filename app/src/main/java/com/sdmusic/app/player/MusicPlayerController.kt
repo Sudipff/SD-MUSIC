@@ -1682,8 +1682,7 @@ class MusicPlayerController(
     override fun stopPlaybackOnTaskRemoved() {
         onTaskRemovedListener?.invoke()
         persistPlaybackSession(commitImmediately = true)
-        stopAndDismissPlayer(clearPersistedSession = false)
-        userPausedPlayback = true
+        stopAndDismissPlayer(clearPersistedSession = false, markPausedForTaskRemoval = true)
         controllerReconnectJob?.cancel()
         controllerReconnectJob = null
         disconnectMediaControllerForTaskRemoval()
@@ -5360,13 +5359,17 @@ class MusicPlayerController(
         }
     }
 
-    fun stopAndDismissPlayer(clearPersistedSession: Boolean = true) {
+    fun stopAndDismissPlayer(
+        clearPersistedSession: Boolean = true,
+        markPausedForTaskRemoval: Boolean = false
+    ) {
         playbackSessionCounter.incrementAndGet()
         trackLoadJob?.cancel()
         lyricsRetryJob?.cancel()
         metadataRetryJob?.cancel()
         prefetchJob?.cancel()
         endlessQueueJob?.cancel()
+        isResolvingEndlessQueue = false
         activePlaylistIntent = null
         sleepTimerJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -5378,7 +5381,7 @@ class MusicPlayerController(
         isPreparingResolvedStream = false
         isAdvancingTrackOnEnd = false
         clearPrequeuedNextTrackFields()
-        userPausedPlayback = false
+        userPausedPlayback = markPausedForTaskRemoval
         expectingAutoPlay = false
         autoPlayRecoveryAttempts = 0
         consecutiveAutoSkipCount = 0

@@ -87,7 +87,7 @@ class AdaptiveLandscapeAndTabletUiTest {
         assertEquals(SdWidthClass.EXPANDED, expandedTablet.widthClass)
         assertTrue(expandedTablet.useNavigationRail)
         assertEquals(3, expandedTablet.trackColumns)
-        assertEquals(1320.dp, expandedTablet.contentMaxWidth)
+        assertEquals(1080.dp, expandedTablet.contentMaxWidth)
     }
 
     @Test

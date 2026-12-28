@@ -462,6 +462,7 @@ fun NowPlayingScreen(
                 trackId = track.videoId,
                 isLyricsMode = activeMode == NowPlayingMode.LYRICS,
                 isPlaying = playerState.isPlaying,
+                artworkUrl = heroArtworkUrl,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -805,6 +806,9 @@ fun NowPlayingScreen(
 
                         Row(
                             modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(horizontal = 6.dp)
+                                .widthIn(max = 192.dp)
                                 .height(48.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.14f))
@@ -816,7 +820,8 @@ fun NowPlayingScreen(
                                 contentDescription = "Listen Together",
                                 selected = false,
                                 tag = "np_mode_listen_together",
-                                onClick = onOpenListenTogether
+                                onClick = onOpenListenTogether,
+                                modifier = Modifier.weight(1f)
                             )
                             Box(
                                 modifier = Modifier
@@ -829,7 +834,8 @@ fun NowPlayingScreen(
                                 contentDescription = "Player",
                                 selected = activeMode == NowPlayingMode.PLAYER,
                                 tag = "np_mode_player",
-                                onClick = { activeModeName = NowPlayingMode.PLAYER.name }
+                                onClick = { activeModeName = NowPlayingMode.PLAYER.name },
+                                modifier = Modifier.weight(1f)
                             )
                             Box(
                                 modifier = Modifier
@@ -845,7 +851,8 @@ fun NowPlayingScreen(
                                 tag = "np_mode_queue",
                                 onClick = {
                                     activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
-                                }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -943,7 +950,7 @@ fun NowPlayingScreen(
             } else {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 580.dp)
+                        .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 640.dp)
                         .fillMaxSize()
                 ) {
                     // Non-player modes pad below drag handle and show compact track header
@@ -1012,32 +1019,34 @@ private fun NowPlayingCompactHeader(
     onToggleLike: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    GlossyGlassSurface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(22.dp),
-        shadowElevation = 10.dp,
-        frostedAlpha = 0.22f,
-        specularStrength = 1.45f,
-        forceDarkGlass = true
-    ) {
-        Row(
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isNarrow = maxWidth < 360.dp
+        GlossyGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = if (isNarrow) 8.dp else 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(22.dp),
+            shadowElevation = 10.dp,
+            frostedAlpha = 0.22f,
+            specularStrength = 1.45f,
+            forceDarkGlass = true
         ) {
-            ArtworkImage(
-                url = artworkUrl,
-                contentDescription = title,
+            Row(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clickable(onClick = onClickArtwork),
-                shape = ArtworkShape.ROUNDED,
-                decodeSizePx = 220
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isNarrow) 8.dp else 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 6.dp else 12.dp)
+            ) {
+                ArtworkImage(
+                    url = artworkUrl,
+                    contentDescription = title,
+                    modifier = Modifier
+                        .size(if (isNarrow) 42.dp else 50.dp)
+                        .clickable(onClick = onClickArtwork),
+                    shape = ArtworkShape.ROUNDED,
+                    decodeSizePx = 220
+                )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -1070,6 +1079,7 @@ private fun NowPlayingCompactHeader(
                 Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, modifier = Modifier.size(23.dp))
             }
         }
+    }
     }
 }
 
@@ -1262,32 +1272,37 @@ private fun ApplePlayerCoverStage(
         }
 
         // Track title, artist, and + / ☆ / ⋮ actions seated over the feathered transition
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = artist,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                    color = Color.White.copy(alpha = 0.74f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            val isNarrow = maxWidth < 360.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isNarrow) 16.dp else 22.dp, vertical = if (isNarrow) 10.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 2.dp else 4.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = if (isNarrow) 20.sp else 23.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = if (isNarrow) 13.5.sp else 15.sp),
+                        color = Color.White.copy(alpha = 0.74f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             IconButton(
                 onClick = onAddToPlaylist,
                 modifier = Modifier.testTag("np_cover_add_playlist")
@@ -1321,6 +1336,7 @@ private fun ApplePlayerCoverStage(
                     modifier = Modifier.size(25.dp)
                 )
             }
+        }
         }
     }
 }
@@ -1418,7 +1434,10 @@ private fun AppleUpNextQueueStage(
                 Text(
                     text = "Endless queue",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.78f)
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Switch(
                     checked = playerState.endlessQueue,
@@ -1661,33 +1680,37 @@ private fun AppleSyncedLyricsStage(
             visible = showOffsetBar,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 18.dp, bottom = 18.dp)
+                .padding(start = 16.dp, end = 74.dp, bottom = 18.dp)
         ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.65f))
                     .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = "-0.5s",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable { onAdjustOffsetMs(-500L) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
                 Text(
                     text = "${if (playerState.lyricsOffsetMs >= 0) "+" else ""}${"%.1f".format(playerState.lyricsOffsetMs / 1000.0)}s",
                     color = Color(0xFF8FD3FE),
                     fontWeight = FontWeight.ExtraBold,
                     style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clickable(onClick = onResetOffset)
@@ -1697,11 +1720,13 @@ private fun AppleSyncedLyricsStage(
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable { onAdjustOffsetMs(500L) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
             }
         }
@@ -1734,12 +1759,13 @@ private fun SyncedLyricsList(
         }
     }
 
-    LaunchedEffect(activeLineIdx) {
+    val scrollOffsetPx = with(LocalDensity.current) { (-64).dp.roundToPx() }
+    LaunchedEffect(activeLineIdx, scrollOffsetPx) {
         if (activeLineIdx >= 0) {
             runCatching {
                 listState.animateScrollToItem(
                     index = activeLineIdx,
-                    scrollOffset = -180
+                    scrollOffset = scrollOffsetPx
                 )
             }
         }
@@ -2106,11 +2132,12 @@ private fun SegmentIconButton(
     contentDescription: String,
     selected: Boolean,
     tag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = Modifier
-            .width(62.dp)
+        modifier = modifier
+            .widthIn(min = 44.dp, max = 62.dp)
             .fillMaxHeight()
             .padding(3.dp)
             .clip(CircleShape)

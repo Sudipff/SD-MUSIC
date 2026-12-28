@@ -3,6 +3,8 @@ package com.sdmusic.app
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -23,6 +25,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.sdmusic.app.player.SdMusicPlaybackService
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
@@ -481,6 +484,173 @@ class SearchAndSpotlightPaginationTest {
         composeRule.onNodeWithTag("home_discover_lazy_column")
             .performScrollToNode(hasText("Newly Loaded Spotlight Track"))
         composeRule.onAllNodesWithText("Newly Loaded Spotlight Track").assertCountEquals(1)
+    }
+
+    @Test
+    fun indexOfflineTracksForSearch_matchesTitleArtistAlbumAndRespectsFilters() {
+        val offlinePool = listOf(
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "off_song_1",
+                title = "Midnight Horizon",
+                subtitle = "Nova Pulse",
+                artists = listOf(MusicArtistRef("Nova Pulse")),
+                album = MusicAlbumRef("Starlight EP")
+            ),
+            MusicSearchItem(
+                type = MusicItemType.SONG,
+                videoId = "off_song_2",
+                title = "Ocean Breeze",
+                subtitle = "Arjun Sen",
+                artists = listOf(MusicArtistRef("Arjun Sen")),
+                album = MusicAlbumRef("Monsoon Notes")
+            )
+        )
+
+        val byTitle = MusicViewModel.indexOfflineTracksForSearch(offlinePool, "horizon", "")
+        assertEquals(listOf("off_song_1"), byTitle.map { it.videoId })
+
+        val byArtist = MusicViewModel.indexOfflineTracksForSearch(offlinePool, "arjun", "songs")
+        assertEquals(listOf("off_song_2"), byArtist.map { it.videoId })
+
+        val byAlbum = MusicViewModel.indexOfflineTracksForSearch(offlinePool, "starlight", "songs")
+        assertEquals(listOf("off_song_1"), byAlbum.map { it.videoId })
+
+        // Albums / Artists / Playlists filters exclude song-only offline entries
+        assertTrue(MusicViewModel.indexOfflineTracksForSearch(offlinePool, "horizon", "albums").isEmpty())
+        assertTrue(MusicViewModel.indexOfflineTracksForSearch(offlinePool, "horizon", "artists").isEmpty())
+        assertTrue(MusicViewModel.indexOfflineTracksForSearch(offlinePool, "horizon", "playlists").isEmpty())
+
+        // YouTube source uses "videos" as its primary track filter
+        assertTrue(
+            MusicViewModel.indexOfflineTracksForSearch(
+                offlinePool,
+                "horizon",
+                "videos",
+                MusicSearchSource.YTMUSIC
+            ).isEmpty()
+        )
+        assertEquals(
+            listOf("off_song_1"),
+            MusicViewModel.indexOfflineTracksForSearch(
+                offlinePool,
+                "horizon",
+                "videos",
+                MusicSearchSource.YOUTUBE
+            ).map { it.videoId }
+        )
+    }
+
+    @Test
+    fun viewModel_searchAndFilterIndexesOfflineDownloadedSongsBothOnlineAndOffline() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(
+            ComponentName(context, SdMusicPlaybackService::class.java),
+            Binder()
+        )
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+
+        // Mark network online initially
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val onlineTrack = ytmListItemJson("online_match_1", "Sunrise Road", "Online Band")
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val json = when {
+                url.contains("music.youtube.com/youtubei/v1/search") -> {
+                    ytmInitialSearchResponseJson(listOf(onlineTrack), nextToken = null)
+                }
+                url.contains("music.youtube.com/youtubei/v1/next") -> """{"contents":{}}"""
+                else -> "{}"
+            }
+            jsonResponse(req, json)
+        }
+
+        val mockHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val api = MusicApiClient(httpClient = mockHttpClient, apiBaseUrl = "")
+        val repository = MusicRepository(api)
+        val prefsRepo = MusicPreferencesRepository(context)
+        prefsRepo.resetToDefaults()
+        val libraryRepo = UserLibraryRepository(context, mockHttpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, mockHttpClient, repository, libraryRepo)
+        val playerController = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+        val auth = FirebaseAuth.getInstance()
+        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+
+        val viewModel = MusicViewModel(
+            authClient = FirebaseAuthClient(context),
+            repository = repository,
+            preferencesRepository = prefsRepo,
+            playerController = playerController,
+            networkMonitor = networkMonitor,
+            appUpdateManager = AppUpdateManager(mockHttpClient, versionFileUrl = ""),
+            userLibraryRepository = libraryRepo,
+            offlineDownloadManager = offlineDownloadManager,
+            firestoreLikedTracksRepository = FirestoreLikedTracksRepository(db, auth),
+            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth),
+            listenTogetherRepository = ListenTogetherRepository(db, auth)
+        )
+
+        waitUntil("initial discovery") { !viewModel.uiState.value.recLoadingInitial }
+
+        libraryRepo.saveOfflineTrack(
+            OfflineTrack(
+                track = QueueTrack(
+                    videoId = "offline_dl_99",
+                    title = "Sunrise Acoustic",
+                    artist = "Offline Singer",
+                    artists = listOf(MusicArtistRef("Offline Singer")),
+                    album = MusicAlbumRef("Quiet Mornings")
+                ),
+                localPath = "/data/user/0/com.sdmusic.app/files/offline_tracks/offline_dl_99.m4a",
+                sizeBytes = 2_000_000L
+            )
+        )
+
+        // 1. Online search includes matching offline downloaded songs alongside online results
+        viewModel.executeSearch("Sunrise")
+        waitUntil("online search with offline match") {
+            !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.isNotEmpty()
+        }
+        val onlineIds = viewModel.uiState.value.searchResults.mapNotNull { it.videoId }
+        assertTrue(onlineIds.contains("online_match_1"))
+        assertTrue(onlineIds.contains("offline_dl_99"))
+
+        // 2. Offline search & filter finds offline downloaded songs by album/artist/title without errors
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, ShadowNetworkCapabilities.newInstance())
+        viewModel.onConnectivityChanged(false)
+        viewModel.confirmConnectivityPrompt()
+        assertTrue(viewModel.uiState.value.isOffline)
+
+        viewModel.onSearchQueryChanged("Quiet Mornings")
+        waitUntil("offline suggestions") { viewModel.uiState.value.suggestions.isNotEmpty() }
+        assertTrue(viewModel.uiState.value.suggestions.any { it.contains("Quiet Mornings", ignoreCase = true) || it.contains("Sunrise Acoustic", ignoreCase = true) })
+
+        viewModel.executeSearch("Quiet Mornings", filterOverride = "songs")
+        waitUntil("offline filtered songs search") { !viewModel.uiState.value.searchLoading }
+        assertEquals(null, viewModel.uiState.value.searchError)
+        assertEquals(listOf("offline_dl_99"), viewModel.uiState.value.searchResults.map { it.videoId })
+
+        // Switching to a non-song filter excludes song items cleanly without failing
+        viewModel.onSearchFilterSelected("albums")
+        waitUntil("offline albums filter") { !viewModel.uiState.value.searchLoading }
+        assertEquals(null, viewModel.uiState.value.searchError)
+        assertTrue(viewModel.uiState.value.searchResults.isEmpty())
+
+        // Switching back to "All" restores the offline downloaded track
+        viewModel.onSearchFilterSelected("")
+        waitUntil("offline all filter") {
+            !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.isNotEmpty()
+        }
+        assertEquals(listOf("offline_dl_99"), viewModel.uiState.value.searchResults.map { it.videoId })
     }
 
     private suspend fun waitUntil(label: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {

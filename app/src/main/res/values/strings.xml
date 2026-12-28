@@ -86,4 +86,7 @@
     <string name="connectivity_continue_online_body">Your internet connection is back. Continue to switch back to Online mode, or Cancel to stay in Offline mode.</string>
     <string name="connectivity_continue_action">Continue</string>
     <string name="connectivity_cancel_action">Cancel</string>
+    <string name="security_blocked_title">Device Security Check Failed</string>
+    <string name="security_blocked_body">For your account and data safety, SD MUSIC release builds cannot run on rooted devices, emulators, or tampered environments.</string>
+    <string name="security_blocked_close_action">Close App</string>
 </resources>

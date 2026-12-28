@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -152,9 +153,9 @@ fun LiquidBottomNavBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = if (isNarrow) 4.dp else 6.dp, vertical = 3.dp)
             ) {
-                val tabGap = 4.dp
+                val tabGap = if (isNarrow) 2.dp else 4.dp
                 val tabWidth = ((maxWidth - (tabGap * 2)) / 3f).coerceAtLeast(0.dp)
                 val stepPx = with(density) { (tabWidth + tabGap).toPx() }
 
@@ -194,6 +195,7 @@ fun LiquidBottomNavBar(
                         selected = activeTab == BottomNavTab.HOME,
                         accent = accent,
                         inactiveColor = inactiveColor,
+                        compact = isNarrow,
                         onClick = onSelectHome,
                         modifier = Modifier
                             .weight(1f)
@@ -205,6 +207,7 @@ fun LiquidBottomNavBar(
                         selected = activeTab == BottomNavTab.MIX,
                         accent = accent,
                         inactiveColor = inactiveColor,
+                        compact = isNarrow,
                         onClick = onSelectMix,
                         modifier = Modifier
                             .weight(1f)
@@ -216,6 +219,7 @@ fun LiquidBottomNavBar(
                         selected = activeTab == BottomNavTab.LIBRARY,
                         accent = accent,
                         inactiveColor = inactiveColor,
+                        compact = isNarrow,
                         onClick = onSelectLibrary,
                         modifier = Modifier
                             .weight(1f)
@@ -293,6 +297,7 @@ private fun LiquidNavTabItem(
     selected: Boolean,
     accent: Color,
     inactiveColor: Color,
+    compact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -318,7 +323,8 @@ private fun LiquidNavTabItem(
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick
-            ),
+            )
+            .padding(horizontal = if (compact) 2.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -327,7 +333,7 @@ private fun LiquidNavTabItem(
             contentDescription = label,
             tint = contentColor,
             modifier = Modifier
-                .size(19.dp)
+                .size(if (compact) 17.dp else 19.dp)
                 .graphicsLayer {
                     scaleX = iconScale
                     scaleY = iconScale
@@ -336,10 +342,15 @@ private fun LiquidNavTabItem(
         Spacer(Modifier.height(1.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 9.5.sp else 10.sp,
+                lineHeight = 12.sp
+            ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -390,6 +401,7 @@ fun LiquidNavigationRail(
             ) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(logoSize)
                         .clip(CircleShape)
                         .background(if (isDark) Color(0xFF141B24) else Color.White)

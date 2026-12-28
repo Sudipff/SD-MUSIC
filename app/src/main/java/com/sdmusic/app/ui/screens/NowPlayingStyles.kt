@@ -1,13 +1,17 @@
 package com.sdmusic.app.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -17,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -45,6 +50,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -63,15 +69,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import coil.size.Precision
 import coil.size.Scale
 import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.player.PlaybackProgressState
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -89,58 +100,175 @@ private fun formatStyleClock(seconds: Double): String {
     return "%02d:%02d".format(mins, secs)
 }
 
+private fun fallbackLyricsPalette(trackId: String): List<Color> {
+    val palettes = listOf(
+        listOf(Color(0xFF6366F1), Color(0xFFEC4899), Color(0xFF06B6D4), Color(0xFF7C3AED)),
+        listOf(Color(0xFFF97316), Color(0xFFEC4899), Color(0xFF7C3AED), Color(0xFF38BDF8)),
+        listOf(Color(0xFF10B981), Color(0xFF3B82F6), Color(0xFF6366F1), Color(0xFF14B8A6)),
+        listOf(Color(0xFFE11D48), Color(0xFFF59E0B), Color(0xFF8B5CF6), Color(0xFFEC4899)),
+        listOf(Color(0xFF2563EB), Color(0xFF8B5CF6), Color(0xFF22D3EE), Color(0xFFF43F5E))
+    )
+    return palettes[abs(trackId.hashCode()) % palettes.size]
+}
+
+private fun tuneChromaticAccent(argb: Int): Color? {
+    val hsv = FloatArray(3)
+    AndroidColor.colorToHSV(argb, hsv)
+    val sat = hsv[1]
+    val value = hsv[2]
+    if (value < 0.08f) return null
+    hsv[1] = if (sat < 0.14f) (sat + 0.12f).coerceAtMost(0.32f) else sat.coerceIn(0.45f, 0.92f)
+    hsv[2] = value.coerceIn(0.36f, 0.86f)
+    return Color(AndroidColor.HSVToColor(hsv))
+}
+
+private fun extractQuadrantPalette(bitmap: Bitmap): List<Color>? {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w < 4 || h < 4) return null
+
+    val quadrants = listOf(
+        0 to w / 2 to (0 to h / 2),
+        w / 2 to w to (0 to h / 2),
+        0 to w / 2 to (h / 2 to h),
+        w / 2 to w to (h / 2 to h)
+    )
+    val picked = ArrayList<Color>(4)
+    for ((xRange, yRange) in quadrants) {
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        var count = 0L
+        val xStep = ((xRange.second - xRange.first) / 6).coerceAtLeast(1)
+        val yStep = ((yRange.second - yRange.first) / 6).coerceAtLeast(1)
+        var y = yRange.first
+        while (y < yRange.second) {
+            var x = xRange.first
+            while (x < xRange.second) {
+                val px = bitmap.getPixel(x, y)
+                if (AndroidColor.alpha(px) > 128) {
+                    rSum += AndroidColor.red(px)
+                    gSum += AndroidColor.green(px)
+                    bSum += AndroidColor.blue(px)
+                    count++
+                }
+                x += xStep
+            }
+            y += yStep
+        }
+        if (count > 0) {
+            val avg = AndroidColor.rgb(
+                (rSum / count).toInt(),
+                (gSum / count).toInt(),
+                (bSum / count).toInt()
+            )
+            tuneChromaticAccent(avg)?.let { picked.add(it) }
+        }
+    }
+    return if (picked.size >= 3) {
+        while (picked.size < 4) {
+            picked.add(picked[picked.size % picked.size])
+        }
+        picked
+    } else {
+        null
+    }
+}
+
 /**
- * Rich, GPU-friendly animated gradient orb layer rendered behind Now Playing & synced lyrics
- * when `animatedLyricsBackground` is enabled. Shifts subtly with each track ID.
+ * Rich, GPU-friendly fluid aurora mesh rendered behind Now Playing & synced lyrics when
+ * `animatedLyricsBackground` is enabled. Adapts to album art tones, crossfades smoothly across
+ * tracks, and decelerates serenely on pause without animation resets.
  */
 @Composable
 internal fun AnimatedLyricsBackdrop(
     trackId: String,
     isLyricsMode: Boolean,
     isPlaying: Boolean,
+    artworkUrl: String = "",
     modifier: Modifier = Modifier
 ) {
-    val palette = remember(trackId) {
-        val palettes = listOf(
-            listOf(Color(0xFF6366F1), Color(0xFFEC4899), Color(0xFF06B6D4), Color(0xFF8B5CF6)),
-            listOf(Color(0xFFF97316), Color(0xFFEC4899), Color(0xFF7C3AED), Color(0xFF38BDF8)),
-            listOf(Color(0xFF10B981), Color(0xFF3B82F6), Color(0xFF6366F1), Color(0xFF14B8A6)),
-            listOf(Color(0xFFEF4444), Color(0xFFF59E0B), Color(0xFF8B5CF6), Color(0xFFEC4899)),
-            listOf(Color(0xFF3B82F6), Color(0xFF8B5CF6), Color(0xFF22D3EE), Color(0xFFF43F5E))
-        )
-        palettes[abs(trackId.hashCode()) % palettes.size]
+    val context = LocalContext.current
+    val fallbackPalette = remember(trackId) { fallbackLyricsPalette(trackId) }
+    var targetPalette by remember(trackId) { mutableStateOf(fallbackPalette) }
+
+    LaunchedEffect(trackId, artworkUrl) {
+        targetPalette = fallbackPalette
+        val cleanUrl = artworkUrl.trim()
+        if (cleanUrl.isEmpty()) return@LaunchedEffect
+        val extracted = withContext(Dispatchers.IO) {
+            try {
+                val request = ImageRequest.Builder(context)
+                    .data(cleanUrl)
+                    .size(48)
+                    .allowHardware(false)
+                    .precision(Precision.INEXACT)
+                    .build()
+                val result = Coil.imageLoader(context).execute(request)
+                if (result is SuccessResult) {
+                    val bmp = result.drawable.toBitmap(width = 48, height = 48, config = Bitmap.Config.ARGB_8888)
+                    extractQuadrantPalette(bmp)
+                } else {
+                    null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (extracted != null) {
+            targetPalette = extracted
+        }
     }
 
-    val transition = rememberInfiniteTransition(label = "animated_lyrics_orbs")
-    val phaseA by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 14_000 else 22_000, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "orb_phase_a"
+    val colorAnimSpec = remember { tween<Color>(durationMillis = 1_100, easing = FastOutSlowInEasing) }
+    val c0 by animateColorAsState(targetPalette[0], animationSpec = colorAnimSpec, label = "lyrics_bg_c0")
+    val c1 by animateColorAsState(targetPalette[1], animationSpec = colorAnimSpec, label = "lyrics_bg_c1")
+    val c2 by animateColorAsState(targetPalette[2], animationSpec = colorAnimSpec, label = "lyrics_bg_c2")
+    val c3 by animateColorAsState(targetPalette[3], animationSpec = colorAnimSpec, label = "lyrics_bg_c3")
+
+    val modeBlend by animateFloatAsState(
+        targetValue = if (isLyricsMode) 1f else 0f,
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        label = "lyrics_mode_blend"
     )
-    val phaseB by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 19_000 else 28_000, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "orb_phase_b"
+    val playVitality by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.42f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "lyrics_play_vitality"
     )
-    val breathe by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 6_000 else 10_000, easing = FastOutSlowInEasing),
-            repeatMode = AnimRepeatMode.Reverse
-        ),
-        label = "orb_breathe"
+    val speedTarget = when {
+        isPlaying && isLyricsMode -> 1.0f
+        isPlaying -> 0.80f
+        else -> 0.42f
+    }
+    val driftAmplitude by animateFloatAsState(
+        targetValue = speedTarget,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "lyrics_drift_amplitude"
     )
 
-    val intensity = if (isLyricsMode) 0.44f else 0.30f
+    // Constant-duration InfiniteTransition prevents jump-resets on Play/Pause and avoids blocking Compose test idling.
+    val meshTransition = rememberInfiniteTransition(label = "lyrics_aurora_mesh")
+    val phaseAState = meshTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 28_000, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "lyrics_phase_a"
+    )
+    val phaseBState = meshTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 38_000, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "lyrics_phase_b"
+    )
 
     Canvas(
         modifier = modifier
@@ -149,63 +277,138 @@ internal fun AnimatedLyricsBackdrop(
     ) {
         val w = size.width
         val h = size.height
-        val baseRadius = max(w, h) * 0.52f
+        if (w <= 0f || h <= 0f) return@Canvas
 
-        val c1 = Offset(
-            x = w * (0.28f + 0.24f * cos(phaseA)),
-            y = h * (0.24f + 0.20f * sin(phaseA * 1.1f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette[0].copy(alpha = intensity), Color.Transparent),
-                center = c1,
-                radius = baseRadius * breathe
-            ),
-            radius = baseRadius * breathe,
-            center = c1
-        )
+        val tA = phaseAState.value
+        val tB = phaseBState.value
+        val amp = driftAmplitude
+        val maxDim = max(w, h)
+        val baseIntensity = (0.28f + 0.22f * modeBlend) * (0.72f + 0.28f * playVitality)
+        val breatheA = 0.92f + 0.14f * amp * sin(tA * 2f)
+        val breatheB = 0.94f + 0.12f * amp * cos(tB * 2f + 1.4f)
 
-        val c2 = Offset(
-            x = w * (0.74f + 0.22f * sin(phaseB + 1.2f)),
-            y = h * (0.36f + 0.22f * cos(phaseA + 0.8f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette[1].copy(alpha = intensity * 0.92f), Color.Transparent),
-                center = c2,
-                radius = baseRadius * (1.06f / breathe.coerceAtLeast(0.75f))
-            ),
-            radius = baseRadius * (1.06f / breathe.coerceAtLeast(0.75f)),
-            center = c2
+        // Subtle shifting deep base wash
+        val washAngleShift = 0.18f * amp * sin(tA)
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    c0.copy(alpha = 0.16f + 0.10f * modeBlend),
+                    c2.copy(alpha = 0.10f + 0.08f * modeBlend),
+                    Color(0xFF070910).copy(alpha = 0.34f)
+                ),
+                start = Offset(w * (0.15f + washAngleShift), 0f),
+                end = Offset(w * (0.85f - washAngleShift), h)
+            )
         )
 
-        val c3 = Offset(
-            x = w * (0.34f + 0.26f * sin(phaseB + 2.4f)),
-            y = h * (0.76f + 0.16f * cos(phaseB))
+        // Lobe 1: Primary upper-left Lissajous fluid field
+        val p1 = Offset(
+            x = w * (0.26f + 0.24f * amp * sin(tA)),
+            y = h * (0.22f + 0.18f * amp * cos(tB * 2f + 0.5f))
         )
+        withTransform({
+            scale(scaleX = 1.28f, scaleY = 0.94f, pivot = p1)
+            rotate(degrees = 18f * sin(tA), pivot = p1)
+        }) {
+            val r1 = maxDim * 0.58f * breatheA
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(c0.copy(alpha = baseIntensity), Color.Transparent),
+                    center = p1,
+                    radius = r1
+                ),
+                radius = r1,
+                center = p1
+            )
+        }
+
+        // Lobe 2: Vibrant upper-right counter-orbiting highlight
+        val p2 = Offset(
+            x = w * (0.76f + 0.20f * amp * cos(tB + 1.2f)),
+            y = h * (0.34f + 0.22f * amp * sin(tA * 2f + 0.8f))
+        )
+        withTransform({
+            scale(scaleX = 0.96f, scaleY = 1.30f, pivot = p2)
+            rotate(degrees = -22f * cos(tB), pivot = p2)
+        }) {
+            val r2 = maxDim * 0.54f * breatheB
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(c1.copy(alpha = baseIntensity * 0.94f), Color.Transparent),
+                    center = p2,
+                    radius = r2
+                ),
+                radius = r2,
+                center = p2
+            )
+        }
+
+        // Lobe 3: Focal lyric-stage luminescence wave drifting gently behind active lyrics
+        val p3 = Offset(
+            x = w * (0.48f + 0.28f * amp * sin(tB + 2.3f)),
+            y = h * (0.50f + 0.14f * amp * sin(tA * 2f + 0.9f))
+        )
+        val r3 = maxDim * (0.50f + 0.10f * modeBlend) * breatheA
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(palette[2].copy(alpha = intensity * 0.88f), Color.Transparent),
-                center = c3,
-                radius = baseRadius * 0.95f * breathe
+                colors = listOf(
+                    c2.copy(alpha = baseIntensity * (0.76f + 0.24f * modeBlend)),
+                    c0.copy(alpha = baseIntensity * 0.22f),
+                    Color.Transparent
+                ),
+                center = p3,
+                radius = r3
             ),
-            radius = baseRadius * 0.95f * breathe,
-            center = c3
+            radius = r3,
+            center = p3
         )
 
-        val c4 = Offset(
-            x = w * (0.78f + 0.18f * cos(phaseA + 3.1f)),
-            y = h * (0.74f + 0.18f * sin(phaseB + 1.7f))
+        // Lobe 4: Lower atmospheric anchor
+        val p4 = Offset(
+            x = w * (0.30f + 0.24f * amp * cos(tA + 2.6f)),
+            y = h * (0.80f + 0.14f * amp * sin(tB * 2f + 1.9f))
         )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette[3].copy(alpha = intensity * 0.80f), Color.Transparent),
-                center = c4,
-                radius = baseRadius * 0.88f
-            ),
-            radius = baseRadius * 0.88f,
-            center = c4
+        withTransform({
+            scale(scaleX = 1.35f, scaleY = 0.88f, pivot = p4)
+        }) {
+            val r4 = maxDim * 0.56f * breatheB
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(c3.copy(alpha = baseIntensity * 0.90f), Color.Transparent),
+                    center = p4,
+                    radius = r4
+                ),
+                radius = r4,
+                center = p4
+            )
+        }
+
+        // Lobe 5: Diagonal aurora ribbon for soft shimmer across lyrics stage
+        val ribbonShift = 0.22f * amp * sin(tA + 0.6f)
+        drawRect(
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Transparent,
+                    (0.35f + ribbonShift * 0.4f).coerceIn(0.15f, 0.48f) to c1.copy(alpha = (0.06f + 0.08f * modeBlend) * playVitality),
+                    (0.65f + ribbonShift * 0.4f).coerceIn(0.52f, 0.85f) to c2.copy(alpha = (0.05f + 0.07f * modeBlend) * playVitality),
+                    1.0f to Color.Transparent
+                ),
+                start = Offset(0f, h * (0.25f - ribbonShift)),
+                end = Offset(w, h * (0.75f + ribbonShift))
+            )
         )
+
+        // Soft top/bottom vignette in Lyrics mode so white active & inactive lyrics remain crisp
+        if (modeBlend > 0.01f) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.24f * modeBlend),
+                    0.26f to Color.Transparent,
+                    0.74f to Color.Transparent,
+                    1.00f to Color.Black.copy(alpha = 0.34f * modeBlend)
+                )
+            )
+        }
     }
 }
 
@@ -335,7 +538,7 @@ internal fun StyledPlayerCoverStage(
                 modifier = modifier
                     .fillMaxSize()
                     .then(swipeModifier)
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = if (compactDeck) 16.dp else 24.dp)
                     .padding(top = if (compactDeck) 28.dp else 44.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -353,7 +556,7 @@ internal fun StyledPlayerCoverStage(
                 Spacer(Modifier.height(if (compactDeck) 14.dp else 22.dp))
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = if (compactDeck) 20.sp else 22.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     textAlign = TextAlign.Center,
@@ -399,7 +602,7 @@ internal fun StyledPlayerCoverStage(
                 modifier = modifier
                     .fillMaxSize()
                     .then(swipeModifier)
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = if (compactDeck) 14.dp else 20.dp)
                     .padding(top = if (compactDeck) 28.dp else 44.dp, bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
@@ -427,14 +630,16 @@ internal fun StyledPlayerCoverStage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                            .padding(start = if (compactDeck) 12.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = if (compactDeck) 19.sp else 22.sp
+                                ),
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 maxLines = 1,
@@ -471,7 +676,7 @@ internal fun StyledPlayerCoverStage(
                 modifier = modifier
                     .fillMaxSize()
                     .then(swipeModifier)
-                    .padding(horizontal = 22.dp)
+                    .padding(horizontal = if (compactDeck) 16.dp else 22.dp)
                     .padding(top = if (compactDeck) 28.dp else 46.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -511,16 +716,19 @@ internal fun StyledPlayerCoverStage(
                         mediaSlot(Modifier.fillMaxSize(), RoundedCornerShape(32.dp))
                     }
                 }
-                Spacer(Modifier.height(if (compactDeck) 16.dp else 24.dp))
+                Spacer(Modifier.height(if (compactDeck) 14.dp else 24.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (compactDeck) 6.dp else 8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp, lineHeight = 30.sp),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = if (compactDeck) 21.sp else 26.sp,
+                                lineHeight = if (compactDeck) 25.sp else 30.sp
+                            ),
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
@@ -544,18 +752,18 @@ internal fun StyledPlayerCoverStage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onAddToPlaylist, modifier = Modifier.testTag("np_cover_add_playlist")) {
-                            Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = onToggleLike, modifier = Modifier.testTag("np_cover_star_like")) {
                             Icon(
                                 imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                 contentDescription = if (isLiked) "Liked" else "Like",
                                 tint = if (isLiked) Color(0xFFFDE047) else Color.White,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         IconButton(onClick = onMoreClick, modifier = Modifier.testTag("np_cover_more_button")) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -594,7 +802,7 @@ internal fun StyledPlayerCoverStage(
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(14.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 68.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Box(
@@ -605,7 +813,9 @@ internal fun StyledPlayerCoverStage(
                         ) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = if (compactDeck) 18.sp else 22.sp
+                                ),
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 maxLines = 1,
@@ -1147,7 +1357,7 @@ internal fun StyledTransportControls(
                 }
                 Box(
                     modifier = Modifier
-                        .size(width = 92.dp, height = playBtnHeight)
+                        .size(width = if (isLandscapeSplit || compactDeck) 80.dp else 92.dp, height = playBtnHeight)
                         .shadow(16.dp, RoundedCornerShape(pillCorner), spotColor = EXPRESSIVE_GLOW_END)
                         .clip(RoundedCornerShape(pillCorner))
                         .background(Brush.horizontalGradient(listOf(EXPRESSIVE_GLOW_START, EXPRESSIVE_GLOW_END)))

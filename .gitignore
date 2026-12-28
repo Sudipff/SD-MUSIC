@@ -12,5 +12,14 @@
 *.keystore
 *.p12
 *.pem
+*.p8
+*.mobileprovision
 release-keystore.jks
 *-debug.log
+.env
+.env.*
+!.env.example
+*service-account*.json
+*firebase-adminsdk*.json
+*.apk
+*.aab

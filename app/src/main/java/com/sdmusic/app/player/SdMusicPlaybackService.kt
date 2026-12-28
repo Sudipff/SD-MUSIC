@@ -670,6 +670,18 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val hasActiveRoom = playbackDelegate()?.hasActiveListenTogetherRoom() == true
         val shouldStick = keepAlive || hasActiveRoom
         val hasPlayback = hasActiveOrPendingPlayback()
+        if (stoppedForTaskRemoval && !hasPlayback) {
+            isServiceExplicitlyStarted = false
+            clearPendingNotificationWork()
+            cancelKeepAliveTick()
+            releaseBackgroundLocksSafe()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(PLAYBACK_NOTIFICATION_ID)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent == null && !shouldStick) {
             stoppedForTaskRemoval = true
             isServiceExplicitlyStarted = false
@@ -1355,6 +1367,12 @@ open class SdMusicPlaybackService : MediaSessionService() {
             val appCtx = context.applicationContext
             val existingService = activeService
             if (existingService != null &&
+                existingService.stoppedForTaskRemoval &&
+                !existingService.hasActiveOrPendingPlayback()
+            ) {
+                return
+            }
+            if (existingService != null &&
                 !existingService.stoppedForTaskRemoval &&
                 existingService.isServiceExplicitlyStarted &&
                 !pendingForegroundRecovery &&
@@ -1435,6 +1453,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
         ) {
             val appCtx = context.applicationContext
             val service = activeService
+            if (service != null && service.stoppedForTaskRemoval && !service.hasActiveOrPendingPlayback()) {
+                return
+            }
             val notificationActive = hasActivePlaybackNotification(appCtx)
             if (service != null && !service.stoppedForTaskRemoval) {
                 if (title.isNotBlank()) service.lastLoadingTitle = title

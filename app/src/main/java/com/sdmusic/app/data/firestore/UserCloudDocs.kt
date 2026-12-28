@@ -60,10 +60,25 @@ internal object FirestoreTrackMapHelper {
         )
     }
 
+    fun sanitizeHttpsUrl(raw: String?, maxLen: Int = 1000): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val upgraded = if (trimmed.startsWith("http://", ignoreCase = true)) {
+            "https://${trimmed.substring(7)}"
+        } else {
+            trimmed
+        }
+        return if (upgraded.startsWith("https://", ignoreCase = true)) {
+            upgraded.take(maxLen)
+        } else {
+            ""
+        }
+    }
+
     fun baseTrackFields(track: QueueTrack): MutableMap<String, Any?> {
         val cleanTitle = track.title.trim().ifBlank { "Untitled" }.take(300)
         val cleanArtist = track.artist.trim().ifBlank { "Unknown Artist" }.take(300)
-        val cleanThumbnail = track.thumbnail.trim().take(1000)
+        val cleanThumbnail = sanitizeHttpsUrl(track.thumbnail, 1000)
         val cleanDuration = track.duration?.trim()?.takeIf { it.isNotBlank() }?.take(32)
         val cleanDurationSec = track.durationSeconds?.takeIf { it in 0..86400 }?.toLong()
         val cleanAlbumName = track.album?.name?.trim()?.takeIf { it.isNotBlank() }?.take(200)
@@ -573,7 +588,8 @@ data class CloudUserSettings(
     val displayName: String? = null,
     val updatedAtMs: Long = 0L,
     val hasStrictPlaylistMatch: Boolean = true,
-    val hasKeepPlaybackWhenAppClosed: Boolean = true
+    val hasKeepPlaybackWhenAppClosed: Boolean = true,
+    val hasSkipSilenceEnabled: Boolean = true
 )
 
 data class CloudAccountSnapshot(
