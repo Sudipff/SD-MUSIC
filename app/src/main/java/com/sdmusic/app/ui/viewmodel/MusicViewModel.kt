@@ -2336,8 +2336,12 @@ class MusicViewModel(
         }
     }
 
+    private var liquidGlassIntensityPersistJob: Job? = null
+    private var liquidGlassOpacityPersistJob: Job? = null
+
     fun setLiquidGlassIntensity(intensity: Float) {
-        viewModelScope.launch(vmErrorHandler) {
+        liquidGlassIntensityPersistJob?.cancel()
+        liquidGlassIntensityPersistJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setLiquidGlassIntensity(intensity)
             } catch (e: CancellationException) {
@@ -2349,7 +2353,8 @@ class MusicViewModel(
     }
 
     fun setLiquidGlassOpacity(opacity: Float) {
-        viewModelScope.launch(vmErrorHandler) {
+        liquidGlassOpacityPersistJob?.cancel()
+        liquidGlassOpacityPersistJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setLiquidGlassOpacity(opacity)
             } catch (e: CancellationException) {

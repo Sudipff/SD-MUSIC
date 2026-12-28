@@ -1,6 +1,7 @@
 package com.sdmusic.app.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -268,10 +269,20 @@ fun SdMusicTheme(
     } else {
         MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
     }
+    val animatedGlassIntensity by animateFloatAsState(
+        targetValue = clampedGlassIntensity,
+        animationSpec = tween(durationMillis = 160),
+        label = "global_liquid_glass_intensity"
+    )
+    val animatedGlassOpacity by animateFloatAsState(
+        targetValue = clampedGlassOpacity,
+        animationSpec = tween(durationMillis = 160),
+        label = "global_liquid_glass_opacity"
+    )
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
-        LocalLiquidGlassIntensity provides clampedGlassIntensity,
-        LocalLiquidGlassOpacity provides clampedGlassOpacity
+        LocalLiquidGlassIntensity provides animatedGlassIntensity,
+        LocalLiquidGlassOpacity provides animatedGlassOpacity
     ) {
         MaterialTheme(
             colorScheme = animatedColorScheme(targetScheme),

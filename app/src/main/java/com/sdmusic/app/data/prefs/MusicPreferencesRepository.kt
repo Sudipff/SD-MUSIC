@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -55,7 +57,7 @@ data class MusicUserPreferences(
     val animatedLyricsBackground: Boolean = true,
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
-    val strictPlaylistMatch: Boolean = false,
+    val strictPlaylistMatch: Boolean = true,
     val keepPlaybackWhenAppClosed: Boolean = false,
     val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
@@ -145,7 +147,7 @@ class MusicPreferencesRepository(private val context: Context) {
                 animatedLyricsBackground = prefs[Keys.ANIMATED_LYRICS_BG] ?: true,
                 pulseToTheBeat = prefs[Keys.PULSE_TO_BEAT] ?: false,
                 endlessQueue = prefs[Keys.ENDLESS_QUEUE] ?: true,
-                strictPlaylistMatch = prefs[Keys.STRICT_PLAYLIST_MATCH] ?: false,
+                strictPlaylistMatch = prefs[Keys.STRICT_PLAYLIST_MATCH] ?: true,
                 keepPlaybackWhenAppClosed = keepPlayback,
                 mainLyricsProvider = LyricsProviderPreference.fromValue(prefs[Keys.MAIN_LYRICS_PROVIDER]),
                 liquidGlassIntensity = normalizeLiquidGlassIntensity(
@@ -163,7 +165,7 @@ class MusicPreferencesRepository(private val context: Context) {
         .onEach { mapped ->
             if (lastSyncedKeepPlaybackFlag != mapped.keepPlaybackWhenAppClosed) {
                 lastSyncedKeepPlaybackFlag = mapped.keepPlaybackWhenAppClosed
-                setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = false)
+                setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = true)
             }
         }
         .flowOn(Dispatchers.Default)
@@ -426,12 +428,29 @@ class MusicPreferencesRepository(private val context: Context) {
         private const val KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED = "keep_playback_when_app_closed_v2"
 
         fun isKeepPlaybackWhenAppClosedSync(context: Context): Boolean {
-            val prefs = context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
-            return when (val raw = prefs.all[KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED]) {
-                is Boolean -> raw
-                is String -> LocalDataCipher.decryptOrLegacyPlaintext(raw)?.toBooleanStrictOrNull() ?: false
-                else -> false
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
+            when (val raw = prefs.all[KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED]) {
+                is Boolean -> return raw
+                is String -> {
+                    val decoded = LocalDataCipher.decryptOrLegacyPlaintext(raw)?.toBooleanStrictOrNull()
+                    if (decoded != null) return decoded
+                }
             }
+            // If the mirrored SharedPreferences entry is missing or undecryptable (e.g., after
+            // Keystore key invalidation or upgrade), consult the authoritative DataStore value
+            // and repair the mirror so Recents removal respects the user's enabled toggle.
+            val fallback = runCatching {
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(300L) {
+                        appCtx.musicPrefsDataStore.data.first()[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED]
+                    }
+                }
+            }.getOrNull() ?: false
+            if (fallback || prefs.contains(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED)) {
+                setKeepPlaybackWhenAppClosedSync(appCtx, fallback, commit = true)
+            }
+            return fallback
         }
 
         fun setKeepPlaybackWhenAppClosedSync(
@@ -439,14 +458,17 @@ class MusicPreferencesRepository(private val context: Context) {
             enabled: Boolean,
             commit: Boolean = true
         ) {
-            val encrypted = LocalDataCipher.encrypt(enabled.toString())
-            val editor = context.getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, encrypted)
-            if (commit) {
-                editor.commit()
-            } else {
-                editor.apply()
+            runCatching {
+                val encrypted = LocalDataCipher.encrypt(enabled.toString())
+                val editor = context.applicationContext
+                    .getSharedPreferences(SERVICE_FLAGS_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED, encrypted)
+                if (commit) {
+                    editor.commit()
+                } else {
+                    editor.apply()
+                }
             }
         }
     }

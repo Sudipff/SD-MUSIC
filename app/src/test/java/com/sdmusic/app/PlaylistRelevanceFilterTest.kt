@@ -109,15 +109,34 @@ class PlaylistRelevanceFilterTest {
     }
 
     @Test
-    fun preferences_defaultStrictPlaylistMatchAndKeepPlaybackClosedToFalse() {
+    fun romanticPlaylist_rejectsSadPartyWorkoutAndDevotionalTracks() {
+        val details = MusicPlaylistDetails(
+            playlistId = "pl_rom",
+            browseId = "VLpl_rom",
+            title = "Bengali Romantic Songs",
+            tracks = listOf(
+                MusicAlbumTrack(videoId = "1", title = "Premer Gaan", artists = listOf(MusicArtistRef("Anupam Roy"))),
+                MusicAlbumTrack(videoId = "2", title = "Heartbreak Breakup Sad Version"),
+                MusicAlbumTrack(videoId = "3", title = "Club DJ Party Remix"),
+                MusicAlbumTrack(videoId = "4", title = "Hindi Love Song", artists = listOf(MusicArtistRef("Karan Aujla"))),
+                MusicAlbumTrack(videoId = "5", title = "Tumi Amar")
+            )
+        )
+
+        val filtered = PlaylistRelevanceFilter.filterTracks(details, details.tracks)
+        assertEquals(listOf("1", "5"), filtered.map { it.videoId })
+    }
+
+    @Test
+    fun preferences_defaultStrictPlaylistMatchToTrueAndKeepPlaybackClosedToFalse() {
         val prefs = MusicUserPreferences()
         val doc = UserPreferencesDoc()
 
-        assertFalse(prefs.strictPlaylistMatch)
+        assertTrue(prefs.strictPlaylistMatch)
         assertFalse(prefs.keepPlaybackWhenAppClosed)
-        assertFalse(doc.strictPlaylistMatch)
+        assertTrue(doc.strictPlaylistMatch)
         assertFalse(doc.keepPlaybackWhenAppClosed)
-        assertFalse(doc.toMusicUserPreferences().strictPlaylistMatch)
+        assertTrue(doc.toMusicUserPreferences().strictPlaylistMatch)
         assertFalse(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
     }
 }

@@ -350,6 +350,7 @@ private class BackdropBlurTargetNode(
 
     private var targetOriginInWindow: Offset = Offset.Unspecified
     private var lastEffectRadiusPx: Float = -1f
+    private var lastAppliedAlpha: Float = -1f
     private var lastBlurredVersion: Long = -1L
     private var lastBlurredDx: Float = Float.NaN
     private var lastBlurredDy: Float = Float.NaN
@@ -381,6 +382,7 @@ private class BackdropBlurTargetNode(
         if (targetLayer !== newTargetLayer) {
             targetLayer = newTargetLayer
             lastEffectRadiusPx = -1f
+            lastAppliedAlpha = -1f
             lastBlurredVersion = -1L
             needsInvalidate = true
         }
@@ -429,33 +431,44 @@ private class BackdropBlurTargetNode(
             tgtOrigin.isSpecified &&
             size.width > 1f &&
             size.height > 1f &&
-            blurRadius > 0.dp
+            blurRadius > 0.05.dp
         ) {
             val radiusPx = blurRadius.toPx().coerceAtLeast(1f)
             val downsample = 0.5f
-            val dx = srcOrigin.x - tgtOrigin.x
-            val dy = srcOrigin.y - tgtOrigin.y
+            // Align origin deltas to whole pixels to prevent sub-pixel shimmer during drags.
+            val dx = (srcOrigin.x - tgtOrigin.x).roundToInt().toFloat()
+            val dy = (srcOrigin.y - tgtOrigin.y).roundToInt().toFloat()
 
-            val maxPad = (radiusPx * 1.15f).coerceAtMost(96f)
-            val padLeft = maxPad.coerceAtMost(maxOf(0f, -dx))
-            val padTop = maxPad.coerceAtMost(maxOf(0f, -dy))
-            val padRight = maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.width + dx) - size.width))
-            val padBottom = maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.height + dy) - size.height))
+            // Keep blur padding constant and even-pixel aligned so the downsampled GraphicsLayer
+            // texture never resizes, reallocates, or shifts by half a pixel while dragging.
+            val maxPad = 96f
+            fun evenFloor(v: Float): Float = ((v.coerceAtLeast(0f).toInt()) and 1.inv()).toFloat()
+            val padLeft = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dx)))
+            val padTop = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dy)))
+            val padRight = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.width + dx) - size.width)))
+            val padBottom = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.height + dy) - size.height)))
 
             val scaledW = ((size.width + padLeft + padRight) * downsample).roundToInt().coerceAtLeast(1)
             val scaledH = ((size.height + padTop + padBottom) * downsample).roundToInt().coerceAtLeast(1)
-            val effectRadiusPx = (radiusPx * downsample).coerceIn(1f, 80f)
+            // Quantize to 1px steps in downsampled space to reduce RenderEffect churn.
+            val effectRadiusPx = (radiusPx * downsample).roundToInt().toFloat().coerceIn(1f, 80f)
+            // Smoothly fade the blur layer across 0..2.5dp instead of popping on/off at 0.5dp.
+            val blurAlpha = (blurRadius.value / 2.5f).coerceIn(0f, 1f)
 
-            val effectChanged = effectRadiusPx != lastEffectRadiusPx
-            if (effectChanged) {
+            if (effectRadiusPx != lastEffectRadiusPx) {
                 targetLayer.renderEffect = BlurEffect(effectRadiusPx, effectRadiusPx, TileMode.Clamp)
                 targetLayer.clip = true
                 lastEffectRadiusPx = effectRadiusPx
             }
+            if (blurAlpha != lastAppliedAlpha) {
+                targetLayer.alpha = blurAlpha
+                lastAppliedAlpha = blurAlpha
+            }
 
+            // BlurEffect is applied when drawing targetLayer, so radius-only changes do not
+            // need to re-record the cached backdrop display list.
             val currentVersion = state.sourceVersion
-            val needsRecord = effectChanged ||
-                currentVersion != lastBlurredVersion ||
+            val needsRecord = currentVersion != lastBlurredVersion ||
                 dx != lastBlurredDx ||
                 dy != lastBlurredDy ||
                 scaledW != lastBlurredScaledW ||
@@ -481,10 +494,12 @@ private class BackdropBlurTargetNode(
                 lastBlurredFallbackColor = fallbackBackgroundColor
             }
 
-            clipRect {
-                translate(left = -padLeft, top = -padTop) {
-                    scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
-                        drawLayer(targetLayer)
+            if (blurAlpha > 0.001f) {
+                clipRect {
+                    translate(left = -padLeft, top = -padTop) {
+                        scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
+                            drawLayer(targetLayer)
+                        }
                     }
                 }
             }
@@ -544,19 +559,23 @@ fun GlossyGlassSurface(
     val glassBackground = if (forceDarkGlass) Color(0xFF0A0E18) else scheme.background
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
     val effectiveSpecular = (specularStrength * glassIntensity).coerceIn(0f, 1.8f)
-    val useLiveBlur = backdropBlurState != null && effectiveBlurRadius > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val liveBlurBlend = if (backdropBlurState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (effectiveBlurRadius.value / 2.5f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val baseFrostedAlpha = resolveGlassFillAlpha(
         baseAlpha = frostedAlpha,
         opacitySetting = glassOpacity,
         isDark = isDark
     )
+    // Smoothly blend the non-blur fill boost across 0..2.5dp to prevent a sudden brightness jump.
     val effectiveFrostedAlpha = if (
         glassIntensity > 0.001f &&
         backdropBlurState != null &&
-        !useLiveBlur &&
         glassOpacity > 0.02f
     ) {
-        (baseFrostedAlpha + 0.08f).coerceAtMost(0.95f)
+        (baseFrostedAlpha + 0.08f * (1f - liveBlurBlend)).coerceAtMost(0.95f)
     } else {
         baseFrostedAlpha
     }
@@ -640,9 +659,9 @@ fun GlossyGlassSurface(
             )
             .clip(shape)
             .then(
-                if (useLiveBlur) {
+                if (backdropBlurState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Modifier.backdropBlurTarget(
-                        state = backdropBlurState!!,
+                        state = backdropBlurState,
                         blurRadius = effectiveBlurRadius,
                         fallbackBackgroundColor = scheme.background
                     )
@@ -695,52 +714,43 @@ fun LiquidGlassTopHeaderBar(
     val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
     val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
-    val useLiveBlur = effectiveBlurRadius > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val liveBlurBlend = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (effectiveBlurRadius.value / 2.5f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
-    val glassTintBrush = remember(isDark, useLiveBlur, scheme.surface, fallbackBackgroundColor, glassOpacity) {
+    val glassTintBrush = remember(isDark, liveBlurBlend, scheme.surface, fallbackBackgroundColor, glassOpacity) {
         val baseColor = if (fallbackBackgroundColor != Color.Unspecified) {
             fallbackBackgroundColor
         } else {
             scheme.background
         }
+        fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         if (isDark) {
-            if (useLiveBlur) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = resolveGlassFillAlpha(0.08f, glassOpacity, isDark = true)),
-                        0.56f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.04f, glassOpacity, isDark = true)),
-                        0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.02f, glassOpacity, isDark = true)),
-                        1.00f to Color.Transparent
-                    )
+            val topBase = lerp(0.42f, 0.08f, liveBlurBlend)
+            val midBase = lerp(0.22f, 0.04f, liveBlurBlend)
+            val lowBase = lerp(0.08f, 0.02f, liveBlurBlend)
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to baseColor.copy(alpha = resolveGlassFillAlpha(topBase, glassOpacity, isDark = true)),
+                    0.56f to scheme.surface.copy(alpha = resolveGlassFillAlpha(midBase, glassOpacity, isDark = true)),
+                    0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(lowBase, glassOpacity, isDark = true)),
+                    1.00f to Color.Transparent
                 )
-            } else {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to baseColor.copy(alpha = resolveGlassFillAlpha(0.42f, glassOpacity, isDark = true)),
-                        0.68f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.22f, glassOpacity, isDark = true)),
-                        1.00f to Color.Transparent
-                    )
-                )
-            }
+            )
         } else {
-            if (useLiveBlur) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = resolveGlassFillAlpha(0.12f, glassOpacity, isDark = false)),
-                        0.56f to Color.White.copy(alpha = resolveGlassFillAlpha(0.07f, glassOpacity, isDark = false)),
-                        0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.03f, glassOpacity, isDark = false)),
-                        1.00f to Color.Transparent
-                    )
+            val topBase = lerp(0.44f, 0.12f, liveBlurBlend)
+            val midBase = lerp(0.26f, 0.07f, liveBlurBlend)
+            val lowBase = lerp(0.10f, 0.03f, liveBlurBlend)
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color.White.copy(alpha = resolveGlassFillAlpha(topBase, glassOpacity, isDark = false)),
+                    0.56f to Color.White.copy(alpha = resolveGlassFillAlpha(midBase, glassOpacity, isDark = false)),
+                    0.86f to scheme.surface.copy(alpha = resolveGlassFillAlpha(lowBase, glassOpacity, isDark = false)),
+                    1.00f to Color.Transparent
                 )
-            } else {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = resolveGlassFillAlpha(0.44f, glassOpacity, isDark = false)),
-                        0.68f to scheme.surface.copy(alpha = resolveGlassFillAlpha(0.26f, glassOpacity, isDark = false)),
-                        1.00f to Color.Transparent
-                    )
-                )
-            }
+            )
         }
     }
 
@@ -781,7 +791,7 @@ fun LiquidGlassTopHeaderBar(
             )
             .clipToBounds()
             .then(
-                if (useLiveBlur) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Modifier.backdropBlurTarget(
                         state = backdropBlurState,
                         blurRadius = effectiveBlurRadius,

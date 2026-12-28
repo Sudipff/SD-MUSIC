@@ -362,12 +362,12 @@ class MusicApiClient(
         private val HOME_REFRESH_COMMUNITY_MODIFIERS = listOf(
             "",
             "2026",
-            "discover",
-            "weekend mix",
-            "fresh finds",
+            "official",
+            "hits",
+            "top",
             "curated",
-            "top picks",
-            "chill"
+            "best",
+            "essential"
         )
 
         private val SPOTLIGHT_DESCRIPTIONS = mapOf(
@@ -5512,15 +5512,16 @@ class MusicApiClient(
                 append(if (moodKey != "all") "${moodCfg.label} " else "trending ")
                 append("music playlists")
             }.trim()
-            val communityTertiaryQuery = "${moodCfg.communityQuery} curated mixes"
+            val communityTertiaryQuery = "${moodCfg.communityQuery} official curated playlists"
             val communityQuaternaryQuery = buildString {
                 if (leadLangLabel.isNotEmpty()) append("$leadLangLabel ")
                 append(if (moodKey != "all") "${moodCfg.label} " else "popular ")
                 append("best playlists")
             }.trim()
             val communityQuinaryQuery = buildString {
+                if (leadLangLabel.isNotEmpty()) append("$leadLangLabel ")
                 if (moodKey != "all") append("${moodCfg.label} ") else append("top ")
-                append("fan made playlists")
+                append("official playlists")
             }.trim()
 
             val speedDialDef = async { runSearch(speedDialQuery) }
@@ -6287,15 +6288,16 @@ class MusicApiClient(
             append("music playlists")
             if (communityMod2.isNotBlank()) append(" $communityMod2")
         }.trim()
-        val communityQuery3 = "${moodCfg.communityQuery} curated mixes"
+        val communityQuery3 = "${moodCfg.communityQuery} official curated playlists"
         val communityQuery4 = buildString {
             if (leadLangLabel.isNotEmpty()) append("$leadLangLabel ")
             append(if (moodKey != "all") "${moodCfg.label} " else "popular ")
             append("best playlists")
         }.trim()
         val communityQuery5 = buildString {
+            if (leadLangLabel.isNotEmpty()) append("$leadLangLabel ")
             if (moodKey != "all") append("${moodCfg.label} ") else append("top ")
-            append("fan made playlists")
+            append("official playlists")
         }.trim()
         val communityRaw = coroutineScope {
             val batch1 = async { runExpandedSearch(communityQuery, "playlists", targetCount = 60, maxPages = 3) }

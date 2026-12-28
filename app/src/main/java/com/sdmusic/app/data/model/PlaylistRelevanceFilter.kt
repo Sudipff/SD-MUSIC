@@ -93,16 +93,26 @@ object PlaylistRelevanceFilter {
         "all mix",
         "mix tape all",
         "my random",
-        "all type"
+        "all type",
+        "nonstop mix",
+        "jukebox mix",
+        "mashup mix",
+        "multi language",
+        "all languages",
+        "hindi bengali",
+        "bengali hindi",
+        "random playlist",
+        "fan made"
     )
 
     private val MOOD_KEYWORDS: Map<PlaylistMood, List<String>> = mapOf(
         PlaylistMood.SAD to listOf(
-            "sad", "heartbreak", "broken heart", "breakup", "break up", "dard", "bewafa",
-            "judai", "tanha", "akela", "rona", "aansu", "biraha", "biroho", "koster",
-            "mon kharap", "dukher", "ekla", "bedona", "emotional", "melancholy", "crying",
-            "lonely", "miss you", "yaad", "dukho", "বিচ্ছেদ", "কষ্টের", "দুঃখের", "বিরহ",
-            "মন খারাপ", "একলা", "दर्द", "जुदाई", "बेवफा", "तन्हा", "आंसू", "सैड"
+            "sad", "heartbreak", "heartbroken", "broken heart", "breakup", "break up", "dard",
+            "bewafa", "judai", "tanha", "akela", "rona", "aansu", "biraha", "biroho", "koster",
+            "koster gaan", "biraher gaan", "dukher gaan", "mon kharap", "dukher", "ekla",
+            "bedona", "emotional", "melancholy", "crying", "lonely", "miss you", "yaad", "dukho",
+            "sad version", "বিচ্ছেদ", "কষ্টের", "দুঃখের", "বিরহ", "মন খারাপ", "একলা",
+            "दर्द", "जुदाई", "बेवफा", "तन्हा", "आंसू", "सैड"
         ),
         PlaylistMood.DEVOTIONAL to listOf(
             "devotional", "bhajan", "aarti", "arti", "mantra", "chalisa", "stotram", "kirtan",
@@ -117,18 +127,18 @@ object PlaylistRelevanceFilter {
         ),
         PlaylistMood.ROMANTIC to listOf(
             "romantic", "romance", "love song", "love songs", "pyaar", "pyar", "ishq",
-            "mohabbat", "prem", "bhalobasha", "valobasha", "mon", "couple", "valentine",
-            "crush", "heart", "sweet love", "প্রেমের", "ভালোবাসার", "রোমান্টিক", "प्यार",
-            "इश्क", "मोहब्बत", "रोमांटिक"
+            "mohabbat", "prem", "premer gaan", "bhalobasha", "valobasha", "bhalobashar",
+            "couple", "valentine", "crush", "sweet love", "প্রেমের", "ভালোবাসার", "রোমান্টিক",
+            "प्यार", "इश्क", "मोहब्बत", "रोमांटिक"
         ),
         PlaylistMood.WORKOUT to listOf(
             "workout", "work out", "gym", "fitness", "cardio", "running", "beast mode",
             "pump", "training", "lifting", "bodybuilding", "hiit", "pre workout"
         ),
         PlaylistMood.PARTY to listOf(
-            "party", "dance", "club", "dj", "remix", "banger", "edm", "item song",
-            "item number", "shaadi", "wedding dance", "bhangra", "nach", "dhamaka",
-            "basanti", "turn up", "festival", "rave", "house music"
+            "party", "dance", "club", "club mix", "dj", "dj remix", "remix", "banger", "edm",
+            "item song", "item number", "shaadi", "wedding dance", "bhangra", "nach", "dhamaka",
+            "basanti", "turn up", "festival", "rave", "house music", "bass boosted"
         ),
         PlaylistMood.CHILL to listOf(
             "chill", "lofi", "lo-fi", "relax", "calm", "mellow", "acoustic", "unplugged",
@@ -150,17 +160,36 @@ object PlaylistRelevanceFilter {
 
     private val LANGUAGE_KEYWORDS: Map<PlaylistLanguage, List<String>> = mapOf(
         PlaylistLanguage.HINDI to listOf("hindi", "bollywood", "desi", "हिन्दी", "हिंदी"),
-        PlaylistLanguage.BENGALI to listOf("bengali", "bangla", "tollywood", "kolkata", "বাংলা"),
+        PlaylistLanguage.BENGALI to listOf(
+            "bengali", "bangla", "bangla gaan", "bangla natok", "dhallywood",
+            "kolkata", "svf", "hoichoi", "বাংলা"
+        ),
         PlaylistLanguage.ENGLISH to listOf("english", "hollywood", "uk top", "us top", "billboard"),
         PlaylistLanguage.PUNJABI to listOf("punjabi", "pollywood", "bhangra", "ਪੰਜਾਬੀ"),
         PlaylistLanguage.TAMIL to listOf("tamil", "kollywood", "தமிழ்"),
         PlaylistLanguage.TELUGU to listOf("telugu", "tollywood telugu", "తెలుగు")
     )
 
+    // Conservative single-language artist hints to catch Romanized track metadata
+    private val ARTIST_LANGUAGE_HINTS: Map<PlaylistLanguage, List<String>> = mapOf(
+        PlaylistLanguage.BENGALI to listOf(
+            "anupam roy", "rupam islam", "fossils", "nachiketa", "anjan dutt", "kabir suman",
+            "subhamita", "lopamudra", "habib wahid", "tahsan", "minar rahman", "nagar baul",
+            "ayub bachchu", "lrb", "artcell", "shironamhin", "arnob", "bappa mazumder",
+            "pritom hasan", "tanveer evan", "somlata", "iman chakraborty", "srikanta acharya",
+            "bhoomi", "cactus", "chandrabindoo", "moheener ghoraguli"
+        ),
+        PlaylistLanguage.PUNJABI to listOf(
+            "karan aujla", "sidhu moose wala", "ap dhillon", "shubh", "ammy virk",
+            "jass manak", "harrdy sandhu", "hardy sandhu", "gippy grewal", "babbu maan",
+            "amrinder gill", "satinder sartaj", "gurdas maan"
+        )
+    )
+
     private val CONFLICTING_MOODS: Map<PlaylistMood, Set<PlaylistMood>> = mapOf(
         PlaylistMood.SAD to setOf(PlaylistMood.PARTY, PlaylistMood.WORKOUT, PlaylistMood.DEVOTIONAL, PlaylistMood.RAP_HIPHOP),
-        PlaylistMood.DEVOTIONAL to setOf(PlaylistMood.PARTY, PlaylistMood.WORKOUT, PlaylistMood.RAP_HIPHOP, PlaylistMood.SAD),
-        PlaylistMood.ROMANTIC to setOf(PlaylistMood.WORKOUT, PlaylistMood.DEVOTIONAL, PlaylistMood.RAP_HIPHOP),
+        PlaylistMood.DEVOTIONAL to setOf(PlaylistMood.PARTY, PlaylistMood.WORKOUT, PlaylistMood.RAP_HIPHOP, PlaylistMood.SAD, PlaylistMood.ROMANTIC),
+        PlaylistMood.ROMANTIC to setOf(PlaylistMood.WORKOUT, PlaylistMood.DEVOTIONAL, PlaylistMood.RAP_HIPHOP, PlaylistMood.SAD, PlaylistMood.PARTY),
         PlaylistMood.WORKOUT to setOf(PlaylistMood.SAD, PlaylistMood.SLEEP, PlaylistMood.DEVOTIONAL, PlaylistMood.FOCUS),
         PlaylistMood.PARTY to setOf(PlaylistMood.SAD, PlaylistMood.SLEEP, PlaylistMood.DEVOTIONAL, PlaylistMood.FOCUS),
         PlaylistMood.CHILL to setOf(PlaylistMood.WORKOUT, PlaylistMood.PARTY, PlaylistMood.RAP_HIPHOP),
@@ -200,7 +229,7 @@ object PlaylistRelevanceFilter {
             if (detectedScripts.isNotEmpty() && allowedScripts.isNotEmpty() && detectedScripts.none { it in allowedScripts }) {
                 return false
             }
-            val explicitTrackLangs = detectLanguages(trackText)
+            val explicitTrackLangs = detectLanguages(trackText) + detectArtistLanguageHints(normalizeForMatch(trackArtist))
             if (explicitTrackLangs.isNotEmpty() && explicitTrackLangs.none { it in intent.languages }) {
                 return false
             }
@@ -282,15 +311,27 @@ object PlaylistRelevanceFilter {
         }
 
         val intent = detectIntent(item.title, item.subtitle)
-        if (intent.languages.size == 1) score += 8
-        if (intent.moods.size == 1) score += 10
-        if (intent.moods.size > 2) score -= 8
+        if (intent.languages.size == 1) score += 10
+        if (intent.languages.size > 1) score -= 14
+        if (intent.moods.size == 1) score += 12
+        if (intent.moods.size > 2) score -= 12
 
         if (VAGUE_MIX_TITLE_PATTERNS.any { titleNorm.contains(it) }) {
-            score -= 22
+            score -= 26
         }
 
         return score
+    }
+
+    private fun detectArtistLanguageHints(normalizedArtist: String): Set<PlaylistLanguage> {
+        if (normalizedArtist.isBlank()) return emptySet()
+        val found = mutableSetOf<PlaylistLanguage>()
+        for ((lang, artists) in ARTIST_LANGUAGE_HINTS) {
+            if (artists.any { containsKeyword(normalizedArtist, it) }) {
+                found.add(lang)
+            }
+        }
+        return found
     }
 
     private fun detectMoods(normalizedText: String): Set<PlaylistMood> {

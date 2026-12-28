@@ -80,6 +80,7 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val AUDIO_QUALITY_CHOICES = listOf(64, 128, 192, 256, 320)
@@ -1775,22 +1776,36 @@ private fun SettingsLiquidGlassRow(
 
     var localIntensity by remember { mutableFloatStateOf(intensity.coerceIn(0f, 1.5f)) }
     var isDraggingIntensity by remember { mutableStateOf(false) }
-    LaunchedEffect(intensity, isDraggingIntensity) {
-        if (!isDraggingIntensity) {
+    var pendingIntensity by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(intensity) {
+        if (isDraggingIntensity) return@LaunchedEffect
+        val pending = pendingIntensity
+        if (pending == null || abs(intensity - pending) < 0.005f) {
+            pendingIntensity = null
             localIntensity = intensity.coerceIn(0f, 1.5f)
         }
     }
 
     var localOpacity by remember { mutableFloatStateOf(opacity.coerceIn(0f, 1f)) }
     var isDraggingOpacity by remember { mutableStateOf(false) }
-    LaunchedEffect(opacity, isDraggingOpacity) {
-        if (!isDraggingOpacity) {
+    var pendingOpacity by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(opacity) {
+        if (isDraggingOpacity) return@LaunchedEffect
+        val pending = pendingOpacity
+        if (pending == null || abs(opacity - pending) < 0.005f) {
+            pendingOpacity = null
             localOpacity = opacity.coerceIn(0f, 1f)
         }
     }
 
-    val blurPercent = (localIntensity * 100f).roundToInt().coerceIn(0, 150)
-    val opacityPercent = (localOpacity * 100f).roundToInt().coerceIn(0, 100)
+    val blurPercent by remember {
+        derivedStateOf { (localIntensity * 100f).roundToInt().coerceIn(0, 150) }
+    }
+    val opacityPercent by remember {
+        derivedStateOf { (localOpacity * 100f).roundToInt().coerceIn(0, 100) }
+    }
+    val previewIntensity = blurPercent / 100f
+    val previewOpacity = opacityPercent / 100f
     val presetLabel = when {
         blurPercent == 0 -> "Off"
         blurPercent < 75 -> "Light"
@@ -1803,7 +1818,6 @@ private fun SettingsLiquidGlassRow(
         opacityPercent <= 55 -> "Frosted"
         else -> "Dense"
     }
-    val previewBlurState = rememberBackdropBlurState()
     val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
     var expanded by rememberSaveable { mutableStateOf(false) }
     val dropdownRotation by animateFloatAsState(
@@ -1854,6 +1868,8 @@ private fun SettingsLiquidGlassRow(
                         .clickable {
                             isDraggingIntensity = false
                             isDraggingOpacity = false
+                            pendingIntensity = defaultIntensity
+                            pendingOpacity = defaultOpacity
                             localIntensity = defaultIntensity
                             localOpacity = defaultOpacity
                             onIntensityChange(defaultIntensity)
@@ -1891,240 +1907,273 @@ private fun SettingsLiquidGlassRow(
                     .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Live interactive Liquid Glass preview card over vibrant artwork-style shapes
+                LiquidGlassPreviewCard(
+                    previewIntensity = previewIntensity,
+                    previewOpacity = previewOpacity,
+                    presetLabel = presetLabel,
+                    opacityPercent = opacityPercent,
+                    colors = colors
+                )
+
+                LiquidGlassSliderSection(
+                    title = "Blur & shine ($presetLabel)",
+                    valueLabel = "$blurPercent%",
+                    value = localIntensity,
+                    valueRange = 0f..1.5f,
+                    startLegend = "Off",
+                    centerLegend = "${(defaultIntensity * 100f).roundToInt()}% default",
+                    endLegend = "150%",
+                    accent = accent,
+                    colors = colors,
+                    valueTestTag = "settings_liquid_glass_value",
+                    sliderTestTag = "settings_liquid_glass_slider",
+                    onValueChange = { updated ->
+                        isDraggingIntensity = true
+                        pendingIntensity = null
+                        localIntensity = updated.coerceIn(0f, 1.5f)
+                    },
+                    onValueChangeFinished = {
+                        val snapped = ((localIntensity * 100f).roundToInt().coerceIn(0, 150)) / 100f
+                        pendingIntensity = snapped
+                        localIntensity = snapped
+                        isDraggingIntensity = false
+                        onIntensityChange(snapped)
+                    }
+                )
+
+                LiquidGlassSliderSection(
+                    title = "Glass opacity ($opacityLabel)",
+                    valueLabel = "$opacityPercent%",
+                    value = localOpacity,
+                    valueRange = 0f..1f,
+                    startLegend = "Clear 0%",
+                    centerLegend = "$defaultOpacityPercent% default",
+                    endLegend = "Solid 100%",
+                    accent = accent,
+                    colors = colors,
+                    valueTestTag = "settings_liquid_glass_opacity_value",
+                    sliderTestTag = "settings_liquid_glass_opacity_slider",
+                    onValueChange = { updated ->
+                        isDraggingOpacity = true
+                        pendingOpacity = null
+                        localOpacity = updated.coerceIn(0f, 1f)
+                    },
+                    onValueChangeFinished = {
+                        val snapped = ((localOpacity * 100f).roundToInt().coerceIn(0, 100)) / 100f
+                        pendingOpacity = snapped
+                        localOpacity = snapped
+                        isDraggingOpacity = false
+                        onOpacityChange(snapped)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassPreviewCard(
+    previewIntensity: Float,
+    previewOpacity: Float,
+    presetLabel: String,
+    opacityPercent: Int,
+    colors: DarkGlassSettingsColors
+) {
+    val previewBlurState = rememberBackdropBlurState()
+    val backdropBrush = remember(colors.isDark) {
+        Brush.linearGradient(
+            colors = if (colors.isDark) {
+                listOf(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0xFFEC4899))
+            } else {
+                listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFF472B6))
+            }
+        )
+    }
+    val animatedPreviewIntensity by animateFloatAsState(
+        targetValue = previewIntensity,
+        animationSpec = tween(durationMillis = 60),
+        label = "liquid_glass_preview_intensity"
+    )
+    val animatedPreviewOpacity by animateFloatAsState(
+        targetValue = previewOpacity,
+        animationSpec = tween(durationMillis = 60),
+        label = "liquid_glass_preview_opacity"
+    )
+    val previewBaseColor = if (colors.isDark) Color(0xFF0EA5E9) else Color(0xFF38BDF8)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(74.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(0.8.dp, colors.cardBorder, RoundedCornerShape(16.dp)),
+        contentAlignment = Alignment.Center
+    ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(74.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .border(0.8.dp, colors.cardBorder, RoundedCornerShape(16.dp)),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .backdropBlurSource(previewBlurState, backgroundColor = previewBaseColor)
+                .background(backdropBrush)
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .backdropBlurSource(previewBlurState)
-                    .background(
-                        Brush.linearGradient(
-                            colors = if (colors.isDark) {
-                                listOf(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0xFFEC4899))
-                            } else {
-                                listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFF472B6))
-                            }
-                        )
-                    )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .align(Alignment.TopStart)
-                        .offset(x = 18.dp, y = (-10).dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFFDE047).copy(alpha = 0.65f))
-                )
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (-12).dp, y = 18.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2DD4BF).copy(alpha = 0.72f))
-                )
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .align(Alignment.Center)
-                        .offset(x = (-42).dp, y = 12.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.45f))
-                )
-            }
+                    .size(56.dp)
+                    .align(Alignment.TopStart)
+                    .offset(x = 18.dp, y = (-10).dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFDE047).copy(alpha = 0.65f))
+            )
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-12).dp, y = 18.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF2DD4BF).copy(alpha = 0.72f))
+            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .align(Alignment.Center)
+                    .offset(x = (-42).dp, y = 12.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.45f))
+            )
+        }
 
-            CompositionLocalProvider(
-                LocalLiquidGlassIntensity provides localIntensity,
-                LocalLiquidGlassOpacity provides localOpacity
+        CompositionLocalProvider(
+            LocalLiquidGlassIntensity provides animatedPreviewIntensity,
+            LocalLiquidGlassOpacity provides animatedPreviewOpacity
+        ) {
+            GlossyGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .height(44.dp)
+                    .testTag("settings_liquid_glass_preview"),
+                shape = CircleShape,
+                shadowElevation = 4.dp,
+                frostedAlpha = if (colors.isDark) 0.14f else 0.26f,
+                specularStrength = 0.90f,
+                backdropBlurState = previewBlurState,
+                blurRadius = 36.dp
             ) {
-                GlossyGlassSurface(
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .height(44.dp)
-                        .testTag("settings_liquid_glass_preview"),
-                    shape = CircleShape,
-                    shadowElevation = 4.dp,
-                    frostedAlpha = if (colors.isDark) 0.14f else 0.26f,
-                    specularStrength = 0.90f,
-                    backdropBlurState = previewBlurState,
-                    blurRadius = 36.dp
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (colors.isDark) Color.White else Color(0xFF0F172A),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Live Glass Preview",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (colors.isDark) Color.White else Color(0xFF0F172A),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "$presetLabel · $opacityPercent%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (colors.isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Live Glass Preview",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$presetLabel · $opacityPercent%",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1,
+                        color = if (colors.isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
+                    )
                 }
             }
         }
+    }
+}
 
-        // Slider 1: Blur, shine & luminous rim intensity
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Blur & shine ($presetLabel)",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "$blurPercent%",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    modifier = Modifier.testTag("settings_liquid_glass_value")
-                )
-            }
-            Slider(
-                value = localIntensity,
-                onValueChange = { updated ->
-                    isDraggingIntensity = true
-                    localIntensity = updated.coerceIn(0f, 1.5f)
-                },
-                onValueChangeFinished = {
-                    isDraggingIntensity = false
-                    val snapped = ((localIntensity * 100f).roundToInt().coerceIn(0, 150)) / 100f
-                    localIntensity = snapped
-                    onIntensityChange(snapped)
-                },
-                valueRange = 0f..1.5f,
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_liquid_glass_slider")
+@Composable
+private fun LiquidGlassSliderSection(
+    title: String,
+    valueLabel: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    startLegend: String,
+    centerLegend: String,
+    endLegend: String,
+    accent: Color,
+    colors: DarkGlassSettingsColors,
+    valueTestTag: String,
+    sliderTestTag: String,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = accent,
+        activeTrackColor = accent,
+        inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Off",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-                Text(
-                    text = "${(defaultIntensity * 100f).roundToInt()}% default",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-                Text(
-                    text = "150%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-            }
-        }
-
-        // Slider 2: Background fill opacity (independent of blur/shine)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Glass opacity ($opacityLabel)",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "$opacityPercent%",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    modifier = Modifier.testTag("settings_liquid_glass_opacity_value")
-                )
-            }
-            Slider(
-                value = localOpacity,
-                onValueChange = { updated ->
-                    isDraggingOpacity = true
-                    localOpacity = updated.coerceIn(0f, 1f)
-                },
-                onValueChangeFinished = {
-                    isDraggingOpacity = false
-                    val snapped = ((localOpacity * 100f).roundToInt().coerceIn(0, 100)) / 100f
-                    localOpacity = snapped
-                    onOpacityChange(snapped)
-                },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum"
                 ),
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                textAlign = TextAlign.End,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_liquid_glass_opacity_slider")
+                    .widthIn(min = 42.dp)
+                    .testTag(valueTestTag)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Clear 0%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-                Text(
-                    text = "$defaultOpacityPercent% default",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-                Text(
-                    text = "Solid 100%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-            }
         }
-            }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = valueRange,
+            colors = sliderColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(sliderTestTag)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = startLegend,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+            Text(
+                text = centerLegend,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+            Text(
+                text = endLegend,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
         }
     }
 }
