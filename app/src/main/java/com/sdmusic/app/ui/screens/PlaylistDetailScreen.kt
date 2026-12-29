@@ -42,6 +42,7 @@ import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +78,8 @@ fun PlaylistDetailScreen(
     onCancelPlaylistDownload: ((playlistId: String) -> Unit)? = null
 ) {
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val isDark = isSdDarkTheme()
     val baseBgColor = MaterialTheme.colorScheme.background
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -246,7 +249,6 @@ fun PlaylistDetailScreen(
                                 .widthIn(max = responsive.detailMaxWidth)
                                 .fillMaxSize()
                         ) {
-                            val listState = rememberLazyListState()
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
@@ -422,6 +424,9 @@ fun PlaylistDetailScreen(
                 if (!isSearchOpen) searchQuery = ""
             },
             onSearchQueryChange = { searchQuery = it },
+            fallbackBackgroundColor = screenBgColor,
+            scrollFraction = if (stateKey == 2) headerScrollFraction else 0f,
+            maxContentWidth = responsive.detailMaxWidth,
             showSearchAction = playlistDetails != null,
             primaryActionIcon = if (playlistDetails != null) {
                 {
@@ -542,9 +547,7 @@ fun PlaylistDetailScreen(
                     }
                 }
             } else null,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.detailMaxWidth)
+            modifier = Modifier.align(Alignment.TopCenter)
         )
 
         if (showConfirmCancelPlaylistDl) {

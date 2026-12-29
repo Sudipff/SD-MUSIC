@@ -1,6 +1,7 @@
 package com.sdmusic.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -202,5 +203,57 @@ class PlaylistSaveAndAddToPlaylistTest {
 
         composeRule.onNodeWithTag("playlist_track_menu_vid_pl_9999").assertIsDisplayed().performClick()
         assertEquals("vid_pl_9999", menuTrackId)
+    }
+
+    @Test
+    fun playlistDetailScreen_rendersTopHeaderAboveHeroPoster() {
+        val track = MusicAlbumTrack(
+            videoId = "vid_hdr_1",
+            title = "Midnight Drive",
+            artists = listOf(MusicArtistRef(name = "Nova")),
+            duration = "3:20",
+            durationSeconds = 200,
+            thumbnail = ""
+        )
+        val details = MusicPlaylistDetails(
+            playlistId = "PL_HDR_TEST",
+            browseId = "VLPL_HDR_TEST",
+            title = "Chill Waves",
+            author = "Curator",
+            description = "Evening tracks",
+            thumbnail = "",
+            tracks = listOf(track)
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                PlaylistDetailScreen(
+                    titleHint = "Chill Waves",
+                    playlistDetails = details,
+                    isLoading = false,
+                    isPullRefreshing = false,
+                    error = null,
+                    activeVideoId = null,
+                    onBack = {},
+                    onRetry = {},
+                    onRefreshPrepend = {},
+                    onPlayTracks = { _, _ -> },
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onOpenArtist = { _, _ -> }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("playlist_top_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_top_header_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_hero_poster").assertIsDisplayed()
+
+        val headerBounds = composeRule.onNodeWithTag("playlist_top_header").getUnclippedBoundsInRoot()
+        val posterBounds = composeRule.onNodeWithTag("playlist_hero_poster").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Playlist poster should extend underneath the top header (headerTop=${headerBounds.top}, headerBottom=${headerBounds.bottom}, posterTop=${posterBounds.top}, posterBottom=${posterBounds.bottom})",
+            posterBounds.top <= headerBounds.top && posterBounds.bottom > headerBounds.bottom
+        )
     }
 }

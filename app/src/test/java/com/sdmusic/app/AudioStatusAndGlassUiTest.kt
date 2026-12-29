@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -900,10 +901,10 @@ class AudioStatusAndGlassUiTest {
         val miniBounds = composeRule.onNodeWithTag("mini_player_glass_bar").getUnclippedBoundsInRoot()
         val miniWidthDp = (miniBounds.right - miniBounds.left).value
         val miniHeightDp = (miniBounds.bottom - miniBounds.top).value
-        // 400.dp container minus 2 * 24.dp outer horizontal padding = 352.dp
-        assertTrue("MiniPlayer width should be slightly narrower (~352dp) on a 400dp screen (was $miniWidthDp)", miniWidthDp in 348f..356f)
-        // Sleek height matching reference screenshot (min 58dp, ~60dp on device; taller under Robolectric stub line metrics)
-        assertTrue("MiniPlayer height should be >= 58dp (was $miniHeightDp)", miniHeightDp >= 58f)
+        // 400.dp container minus 2 * 14.dp restored outer horizontal padding = 372.dp
+        assertTrue("MiniPlayer width should match restored wider width (~372dp) on a 400dp screen (was $miniWidthDp)", miniWidthDp in 368f..376f)
+        // More compact height (min 50dp, ~54dp on device; taller under Robolectric stub line metrics)
+        assertTrue("MiniPlayer height should be >= 50dp (was $miniHeightDp)", miniHeightDp >= 50f)
 
         val navPillBounds = composeRule.onNodeWithTag("liquid_bottom_nav_pill").getUnclippedBoundsInRoot()
         val searchCircleBounds = composeRule.onNodeWithTag("bottom_nav_search_circle").getUnclippedBoundsInRoot()
@@ -1017,5 +1018,64 @@ class AudioStatusAndGlassUiTest {
         composeRule.waitForIdle()
         assertEquals("all", selectedMood)
         composeRule.onNodeWithText("Mood").assertIsDisplayed()
+    }
+
+    @Test
+    fun liquidBottomNavBar_whenScrollDocked_showsLeftHomeCircleBesideMiniPlayerAndHidesOtherTabsAndSearch() {
+        val sampleTrack = QueueTrack(
+            videoId = "dockTrack01",
+            title = "Scroll Docked Track",
+            artist = "Test Artist"
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState())
+        var homeClicked = false
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(
+                    modifier = Modifier.size(width = 400.dp, height = 100.dp),
+                    contentAlignment = androidx.compose.ui.Alignment.BottomCenter
+                ) {
+                    LiquidBottomNavBar(
+                        activeTab = BottomNavTab.MIX,
+                        onSelectHome = { homeClicked = true },
+                        onSelectMix = {},
+                        onSelectAnalytics = {},
+                        onSelectLibrary = {},
+                        onSelectSearch = {},
+                        navPillHideProgress = 1f
+                    )
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(activeTrack = sampleTrack, isPlaying = false),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        onDismiss = {},
+                        dockedStartPadding = 66.dp,
+                        modifier = Modifier.padding(bottom = 13.dp)
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("liquid_bottom_nav_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_search_circle").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_docked_home_circle").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_glass_bar").assertIsDisplayed()
+
+        val homeBounds = composeRule.onNodeWithTag("bottom_nav_docked_home_circle").getUnclippedBoundsInRoot()
+        val miniBounds = composeRule.onNodeWithTag("mini_player_glass_bar").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Docked MiniPlayer should sit to the right of left Home circle without overlapping (homeRight=${homeBounds.right}, miniLeft=${miniBounds.left})",
+            miniBounds.left >= homeBounds.right + 8.dp
+        )
+
+        composeRule.onNodeWithTag("bottom_nav_docked_home_circle").performClick()
+        assertTrue(homeClicked)
     }
 }

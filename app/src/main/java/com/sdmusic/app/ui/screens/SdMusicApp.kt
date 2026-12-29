@@ -272,16 +272,15 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         }
     }
 
+    val allowScrollDock = showBottomChrome && hasActiveTrack && currentScreen !is MusicScreen.Home
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
-    LaunchedEffect(currentScreen, isPlaying) {
-        if (!isPlaying) {
-            isBottomNavHiddenByScroll = false
-        }
+    LaunchedEffect(currentScreen, allowScrollDock) {
+        isBottomNavHiddenByScroll = false
     }
 
     val hideThresholdPx = with(density) { 26.dp.toPx() }
     val showThresholdPx = with(density) { 18.dp.toPx() }
-    val bottomChromeScrollConnection = remember(showBottomChrome, isPlaying, hideThresholdPx, showThresholdPx) {
+    val bottomChromeScrollConnection = remember(allowScrollDock, hideThresholdPx, showThresholdPx) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -289,7 +288,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (!showBottomChrome || !isPlaying) return Offset.Zero
+                if (!allowScrollDock) return Offset.Zero
                 val dy = consumed.y
                 val validInput = source == NestedScrollSource.UserInput ||
                     (source == NestedScrollSource.SideEffect && abs(dy) > 2.5f)
@@ -1321,8 +1320,12 @@ private fun BottomOverlayHost(
     }
 
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
-    val restingBottomAlignOffsetPx = with(density) { 7.dp.toPx() }
-    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll && showBottomNav && !(isLandscapeCompact && showMiniPlayer)
+    val restingBottomAlignOffsetPx = with(density) { 11.dp.toPx() }
+    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll &&
+        showBottomNav &&
+        hasActiveTrack &&
+        currentScreen !is MusicScreen.Home &&
+        !(isLandscapeCompact && showMiniPlayer)
     val navHideProgress by animateFloatAsState(
         targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
         animationSpec = spring(
@@ -1472,11 +1475,11 @@ private fun BottomOverlayHost(
                 contentAlignment = Alignment.BottomCenter
             ) {
                 val isNarrowBar = maxWidth < 360.dp
-                // Matches LiquidBottomNavBar's Search circle + outer padding + gap (accounting for MiniPlayerBar's own outerHPad).
-                val dockedTargetEndPadding = if (isNarrowBar) 56.dp else 66.dp
-                val dockedEndPaddingDp = dockedTargetEndPadding * dockHorizontalProgress
+                // Matches LiquidBottomNavBar's docked left Home circle + outer padding + gap (accounting for MiniPlayerBar's own outerHPad).
+                val dockedTargetStartPadding = if (isNarrowBar) 60.dp else 66.dp
+                val dockedStartPaddingDp = dockedTargetStartPadding * dockHorizontalProgress
 
-                // Bottom Layer: Liquid Bottom Nav Bar (only 4-tab pill hides on scroll; Search circle stays in place)
+                // Bottom Layer: Liquid Bottom Nav Bar (hides 4-tab pill & Search circle on scroll, keeping circular Home icon on left)
                 AnimatedVisibility(
                     visible = showBottomNav,
                     enter = slideInVertically(
@@ -1557,7 +1560,7 @@ private fun BottomOverlayHost(
                         MiniPlayerOverlaySlot(
                             viewModel = viewModel,
                             appBackdropBlurState = appBackdropBlurState,
-                            dockedEndPadding = if (showBottomNav) dockedEndPaddingDp else 0.dp
+                            dockedStartPadding = if (showBottomNav) dockedStartPaddingDp else 0.dp
                         )
                     }
                 }
@@ -1570,6 +1573,7 @@ private fun BottomOverlayHost(
 private fun MiniPlayerOverlaySlot(
     viewModel: MusicViewModel,
     appBackdropBlurState: BackdropBlurState,
+    dockedStartPadding: androidx.compose.ui.unit.Dp = 0.dp,
     dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp,
     maxWidthDp: androidx.compose.ui.unit.Dp = 640.dp,
     modifier: Modifier = Modifier
@@ -1613,10 +1617,11 @@ private fun MiniPlayerOverlaySlot(
             onPrevious = onPrevious,
             onDismiss = onDismiss,
             backdropBlurState = appBackdropBlurState,
+            dockedStartPadding = dockedStartPadding,
+            dockedEndPadding = dockedEndPadding,
             modifier = Modifier
                 .widthIn(max = maxWidthDp)
                 .fillMaxWidth()
-                .padding(end = dockedEndPadding)
         )
     }
 }

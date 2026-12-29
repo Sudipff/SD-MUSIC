@@ -70,7 +70,9 @@ fun MiniPlayerBar(
     onPrevious: () -> Unit,
     onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
-    backdropBlurState: BackdropBlurState? = null
+    backdropBlurState: BackdropBlurState? = null,
+    dockedStartPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val track = playerState.activeTrack ?: return
     val cardInteraction = remember { MutableInteractionSource() }
@@ -84,26 +86,29 @@ fun MiniPlayerBar(
 
     BoxWithConstraints(
         modifier = modifier
-            .widthIn(max = 560.dp)
+            .widthIn(max = 640.dp)
             .fillMaxWidth()
     ) {
         val isVeryNarrow = maxWidth < 340.dp
         val isNarrow = maxWidth < 360.dp
         val outerHPad = when {
-            isVeryNarrow -> 14.dp
-            isNarrow -> 18.dp
-            else -> 24.dp
+            isVeryNarrow -> 8.dp
+            isNarrow -> 10.dp
+            else -> 14.dp
         }
         val artSize = when {
-            isVeryNarrow -> 38.dp
-            isNarrow -> 40.dp
-            else -> 42.dp
+            isVeryNarrow -> 32.dp
+            isNarrow -> 34.dp
+            else -> 36.dp
         }
 
         GlossyGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = outerHPad)
+                .padding(
+                    start = outerHPad + dockedStartPadding,
+                    end = outerHPad + dockedEndPadding
+                )
                 .pressScale(cardInteraction, pressedScale = 0.985f)
                 .pointerInput(track.videoId) {
                     detectDragGestures(
@@ -133,7 +138,7 @@ fun MiniPlayerBar(
                     )
                 }
                 .testTag("mini_player_glass_bar"),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(15.dp),
             shadowElevation = 13.dp,
             frostedAlpha = if (isDark) 0.16f else 0.26f,
             specularStrength = 1.26f,
@@ -152,12 +157,12 @@ fun MiniPlayerBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 58.dp)
+                        .heightIn(min = 50.dp)
                         .padding(
                             start = if (isNarrow) 8.dp else 10.dp,
                             end = if (isNarrow) 2.dp else 6.dp,
-                            top = 7.dp,
-                            bottom = 7.dp
+                            top = 2.dp,
+                            bottom = 2.dp
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -180,7 +185,7 @@ fun MiniPlayerBar(
                             )
                     )
 
-                    Spacer(modifier = Modifier.width(if (isVeryNarrow) 8.dp else 12.dp))
+                    Spacer(modifier = Modifier.width(if (isVeryNarrow) 8.dp else 10.dp))
 
                     val compactLineHeightStyle = remember {
                         LineHeightStyle(
@@ -190,13 +195,13 @@ fun MiniPlayerBar(
                     }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Text(
                             text = displayTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = if (isVeryNarrow) 14.5.sp else 15.5.sp,
-                                lineHeight = 19.sp,
+                                fontSize = if (isVeryNarrow) 13.5.sp else 14.5.sp,
+                                lineHeight = 17.sp,
                                 lineHeightStyle = compactLineHeightStyle
                             ),
                             fontWeight = FontWeight.SemiBold,
@@ -207,8 +212,8 @@ fun MiniPlayerBar(
                         Text(
                             text = track.artist,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = if (isVeryNarrow) 12.sp else 13.sp,
-                                lineHeight = 16.sp,
+                                fontSize = if (isVeryNarrow) 11.5.sp else 12.sp,
+                                lineHeight = 14.sp,
                                 lineHeightStyle = compactLineHeightStyle
                             ),
                             color = secondaryTextColor,
@@ -236,7 +241,7 @@ fun MiniPlayerBar(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = if (isLiked) "Remove from liked" else "Like song",
                                 tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
@@ -264,20 +269,20 @@ fun MiniPlayerBar(
                                 when (state) {
                                     0 -> CircularProgressIndicator(
                                         color = primaryTextColor,
-                                        modifier = Modifier.size(21.dp),
+                                        modifier = Modifier.size(19.dp),
                                         strokeWidth = 2.dp
                                     )
                                     1 -> Icon(
                                         imageVector = Icons.Rounded.Pause,
                                         contentDescription = "Pause",
                                         tint = primaryTextColor,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                     else -> Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = "Play",
                                         tint = primaryTextColor,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
@@ -295,7 +300,7 @@ fun MiniPlayerBar(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Close player",
                                 tint = primaryTextColor.copy(alpha = 0.84f),
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

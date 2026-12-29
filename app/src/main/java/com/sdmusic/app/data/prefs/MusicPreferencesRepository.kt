@@ -558,11 +558,11 @@ class MusicPreferencesRepository(private val context: Context) {
     companion object {
         const val MIN_LIQUID_GLASS_INTENSITY = 0.0f
         const val MAX_LIQUID_GLASS_INTENSITY = 1.5f
-        const val DEFAULT_LIQUID_GLASS_INTENSITY = 1.35f
+        const val DEFAULT_LIQUID_GLASS_INTENSITY = 0.27f
 
         const val MIN_LIQUID_GLASS_OPACITY = 0.0f
         const val MAX_LIQUID_GLASS_OPACITY = 1.0f
-        const val DEFAULT_LIQUID_GLASS_OPACITY = 0.32f
+        const val DEFAULT_LIQUID_GLASS_OPACITY = 0.12f
 
         fun normalizeLiquidGlassIntensity(value: Float): Float {
             if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_INTENSITY

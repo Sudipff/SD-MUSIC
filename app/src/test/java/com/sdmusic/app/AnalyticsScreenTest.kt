@@ -1,6 +1,7 @@
 package com.sdmusic.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -243,6 +244,14 @@ class AnalyticsScreenTest {
         }
 
         composeRule.onNodeWithTag("analytics_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_top_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_hero_poster").assertIsDisplayed()
+        val headerBounds = composeRule.onNodeWithTag("analytics_top_header").getUnclippedBoundsInRoot()
+        val posterBounds = composeRule.onNodeWithTag("analytics_hero_poster").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Top song poster should extend underneath the top header (headerTop=${headerBounds.top}, headerBottom=${headerBounds.bottom}, posterTop=${posterBounds.top}, posterBottom=${posterBounds.bottom})",
+            posterBounds.top <= headerBounds.top && posterBounds.bottom > headerBounds.bottom
+        )
         composeRule.onNodeWithText("Top song").assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_total_plays").assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_period_prev").performClick()

@@ -1,6 +1,8 @@
 package com.sdmusic.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.AuthUser
@@ -293,5 +296,65 @@ class LibraryMixAndConfirmationsTest {
         composeRule.onNodeWithContentDescription("Remove from playlist").performClick()
         composeRule.onNodeWithTag("confirm_remove_from_playlist_button").performClick()
         assertEquals("pl_1" to "t1", removed)
+    }
+
+    @Test
+    fun libraryScreen_filterChipsStayStickyInTopHeaderWhenScrolling() {
+        val downloads = (1..25).map { idx ->
+            OfflineTrack(
+                track = QueueTrack(
+                    videoId = "dl_$idx",
+                    title = "Downloaded Song $idx",
+                    artist = "Artist $idx"
+                ),
+                localPath = "/tmp/dl_$idx.m4a",
+                sizeBytes = 2_000_000L
+            )
+        }
+
+        composeRule.setContent {
+            SdMusicTheme {
+                LibraryScreen(
+                    libraryState = UserLibraryState(offlineTracks = downloads),
+                    downloadProgress = emptyMap(),
+                    authState = AuthUiState(),
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onPlayTracks = { _, _ -> },
+                    onOpenTrackMenu = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onRemoveFromPlaylist = { _, _ -> },
+                    onDeleteDownload = {},
+                    onUndoDislike = {},
+                    onClearHistory = {},
+                    onSyncNow = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library_filter_downloads").performClick()
+        composeRule.waitForIdle()
+
+        val headerBoundsBefore = composeRule.onNodeWithTag("library_top_header").getUnclippedBoundsInRoot()
+        val chipsBoundsBefore = composeRule.onNodeWithTag("library_filters_row").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Filter chips row should sit inside the Library top header",
+            chipsBoundsBefore.top >= headerBoundsBefore.top && chipsBoundsBefore.bottom <= headerBoundsBefore.bottom
+        )
+
+        composeRule.onNodeWithTag("library_lazy_column")
+            .performScrollToNode(hasText("Downloaded Song 25"))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("library_filter_playlists").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_filter_liked").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_filter_downloads").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_filter_history").assertIsDisplayed()
+
+        val chipsBoundsAfter = composeRule.onNodeWithTag("library_filters_row").getUnclippedBoundsInRoot()
+        assertEquals(chipsBoundsBefore.top, chipsBoundsAfter.top)
     }
 }

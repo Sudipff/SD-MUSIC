@@ -54,6 +54,7 @@ import com.sdmusic.app.data.model.PlaylistDownloadState
 import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -243,6 +244,7 @@ fun ImmersivePlaylistHeroHeader(
                 .fillMaxWidth()
                 .height(heroHeight)
                 .background(surfaceColor)
+                .testTag("playlist_hero_poster")
         ) {
             // 2×2 Collage (or single cover / empty placeholder)
             when {
@@ -285,21 +287,7 @@ fun ImmersivePlaylistHeroHeader(
                 }
             }
 
-            // Soft top vignette so status bar icons & glass buttons pop cleanly
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = if (isDark) 0.42f else 0.24f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
+            // Top header bar provides the translucent dark glass veil above the poster
 
             // Smooth bottom fade blending collage seamlessly into dominant tinted background
             Box(
@@ -624,6 +612,10 @@ fun PlaylistFloatingGlassTopBar(
     isSearchOpen: Boolean,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    title: String = "Playlist",
+    fallbackBackgroundColor: Color = Color.Unspecified,
+    scrollFraction: Float = 0f,
+    maxContentWidth: Dp = Dp.Unspecified,
     primaryActionIcon: (@Composable () -> Unit)? = null,
     moreActionSlot: (@Composable () -> Unit)? = null,
     showSearchAction: Boolean = true,
@@ -645,86 +637,113 @@ fun PlaylistFloatingGlassTopBar(
         onToggleSearch()
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    LiquidGlassTopHeaderBar(
+        backdropBlurState = backdropBlurState,
+        fallbackBackgroundColor = fallbackBackgroundColor,
+        blurRadius = 18.dp,
+        scrollFraction = scrollFraction,
+        modifier = modifier.testTag("playlist_top_header")
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .then(
+                    if (maxContentWidth != Dp.Unspecified) Modifier.widthIn(max = maxContentWidth)
+                    else Modifier
+                )
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Left: Circular Liquid Glass Back button (48.dp)
-            GlossyGlassSurface(
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag(backButtonTestTag),
-                shape = CircleShape,
-                shadowElevation = 8.dp,
-                frostedAlpha = if (isDark) 0.14f else 0.24f,
-                specularStrength = 1.05f,
-                backdropBlurState = backdropBlurState,
-                blurRadius = 16.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(role = Role.Button, onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = iconColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            // Right: Pill-shaped Liquid Glass 3-icon capsule (48.dp height)
-            if (primaryActionIcon != null || showSearchAction || moreActionSlot != null) {
+                // Left: Circular Liquid Glass Back button (48.dp)
                 GlossyGlassSurface(
                     modifier = Modifier
-                        .height(48.dp)
-                        .testTag("playlist_detail_actions_pill"),
+                        .size(48.dp)
+                        .testTag(backButtonTestTag),
                     shape = CircleShape,
-                    shadowElevation = 8.dp,
-                    frostedAlpha = if (isDark) 0.14f else 0.24f,
+                    shadowElevation = 6.dp,
+                    frostedAlpha = if (isDark) 0.16f else 0.24f,
+                    forceDarkGlass = isDark,
                     specularStrength = 1.05f,
                     backdropBlurState = backdropBlurState,
-                    blurRadius = 16.dp
+                    blurRadius = 18.dp
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(0.dp)
+                            .fillMaxSize()
+                            .clickable(role = Role.Button, onClick = onBack),
+                        contentAlignment = Alignment.Center
                     ) {
-                        primaryActionIcon?.invoke()
-                        if (showSearchAction) {
-                            IconButton(
-                                onClick = onToggleSearch,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag(searchButtonTestTag)
-                            ) {
-                                Icon(
-                                    imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = if (isSearchOpen) "Close search" else "Search in playlist",
-                                    tint = iconColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = iconColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Header Title matching AnalyticsTopHeaderBar
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = iconColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("playlist_top_header_title")
+                )
+
+                // Right: Pill-shaped Liquid Glass 3-icon capsule (48.dp height)
+                if (primaryActionIcon != null || showSearchAction || moreActionSlot != null) {
+                    GlossyGlassSurface(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("playlist_detail_actions_pill"),
+                        shape = CircleShape,
+                        shadowElevation = 6.dp,
+                        frostedAlpha = if (isDark) 0.16f else 0.24f,
+                        forceDarkGlass = isDark,
+                        specularStrength = 1.05f,
+                        backdropBlurState = backdropBlurState,
+                        blurRadius = 18.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            primaryActionIcon?.invoke()
+                            if (showSearchAction) {
+                                IconButton(
+                                    onClick = onToggleSearch,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag(searchButtonTestTag)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = if (isSearchOpen) "Close search" else "Search in playlist",
+                                        tint = iconColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
+                            moreActionSlot?.invoke()
                         }
-                        moreActionSlot?.invoke()
                     }
                 }
             }
-        }
 
         AnimatedVisibility(
             visible = isSearchOpen,
@@ -792,6 +811,7 @@ fun PlaylistFloatingGlassTopBar(
                     }
                 }
             }
+        }
         }
     }
 }

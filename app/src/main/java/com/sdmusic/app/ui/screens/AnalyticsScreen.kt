@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,7 +37,12 @@ import com.sdmusic.app.data.model.AnalyticsTimeRange
 import com.sdmusic.app.data.model.ListeningAnalyticsSnapshot
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.ui.components.*
+import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 
 /**
  * Full Listening Analytics screen closely matching the user's reference screenshot:
@@ -96,6 +102,10 @@ fun AnalyticsScreen(
         }
     }
 
+    val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -108,31 +118,29 @@ fun AnalyticsScreen(
             )
             .testTag("analytics_screen")
     ) {
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp)
-                .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(bottom = 176.dp)
+                .backdropBlurSource(headerBlurState, backgroundColor = screenBaseColor)
         ) {
-            // 1. Edge-to-edge Top Song Hero Header
-            item(key = "hero") {
-                AnalyticsHeroHeader(
-                    snapshot = snapshot,
-                    tintColor = midTintColor,
-                    rangeMenuExpanded = rangeMenuExpanded,
-                    onToggleRangeMenu = { rangeMenuExpanded = it },
-                    onBack = onBack,
-                    onOpenReceipt = { showReceiptDialog = true },
-                    onSelectRange = { range ->
-                        rangeMenuExpanded = false
-                        onSelectRange(range)
-                    },
-                    onHeroClick = {
-                        snapshot.topTrack?.track?.let(onPlayTrack)
-                    }
-                )
-            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+                    .align(Alignment.TopCenter),
+                contentPadding = PaddingValues(bottom = 176.dp)
+            ) {
+                // 1. Edge-to-edge Top Song Poster extending underneath the top header
+                item(key = "hero") {
+                    AnalyticsHeroPoster(
+                        snapshot = snapshot,
+                        tintColor = midTintColor,
+                        onHeroClick = {
+                            snapshot.topTrack?.track?.let(onPlayTrack)
+                        }
+                    )
+                }
 
             // 2. Period Paginator + Headline Plays Metric
             item(key = "period_headline") {
@@ -422,6 +430,25 @@ fun AnalyticsScreen(
                 }
             }
         }
+        }
+
+        // Scroll-aware Liquid Glass Top Header above the Top Song poster
+        AnalyticsTopHeaderBar(
+            snapshot = snapshot,
+            headerBlurState = headerBlurState,
+            fallbackBackgroundColor = screenBaseColor,
+            scrollFraction = headerScrollFraction,
+            rangeMenuExpanded = rangeMenuExpanded,
+            onToggleRangeMenu = { rangeMenuExpanded = it },
+            onBack = onBack,
+            onOpenReceipt = { showReceiptDialog = true },
+            onSelectRange = { range ->
+                rangeMenuExpanded = false
+                onSelectRange(range)
+            },
+            onHeightChanged = {},
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 
     if (showReceiptDialog) {
@@ -466,14 +493,159 @@ fun AnalyticsScreen(
 }
 
 @Composable
-private fun AnalyticsHeroHeader(
+private fun AnalyticsTopHeaderBar(
     snapshot: ListeningAnalyticsSnapshot,
-    tintColor: Color,
+    headerBlurState: BackdropBlurState,
+    fallbackBackgroundColor: Color,
+    scrollFraction: Float,
     rangeMenuExpanded: Boolean,
     onToggleRangeMenu: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOpenReceipt: () -> Unit,
     onSelectRange: (AnalyticsTimeRange) -> Unit,
+    onHeightChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LiquidGlassTopHeaderBar(
+        backdropBlurState = headerBlurState,
+        fallbackBackgroundColor = fallbackBackgroundColor,
+        blurRadius = 18.dp,
+        scrollFraction = scrollFraction,
+        onHeightChanged = onHeightChanged,
+        modifier = modifier.testTag("analytics_top_header")
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            GlossyGlassSurface(
+                shape = CircleShape,
+                shadowElevation = 6.dp,
+                frostedAlpha = 0.16f,
+                forceDarkGlass = true,
+                backdropBlurState = headerBlurState,
+                blurRadius = 18.dp,
+                modifier = Modifier.size(48.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("analytics_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Analytics",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            GlossyGlassSurface(
+                shape = CircleShape,
+                shadowElevation = 6.dp,
+                frostedAlpha = 0.16f,
+                forceDarkGlass = true,
+                backdropBlurState = headerBlurState,
+                blurRadius = 18.dp,
+                modifier = Modifier.size(48.dp)
+            ) {
+                IconButton(
+                    onClick = onOpenReceipt,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("analytics_header_receipt_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ReceiptLong,
+                        contentDescription = "Listening receipt",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
+            Box {
+                GlossyGlassSurface(
+                    shape = CircleShape,
+                    shadowElevation = 6.dp,
+                    frostedAlpha = 0.18f,
+                    forceDarkGlass = true,
+                    backdropBlurState = headerBlurState,
+                    blurRadius = 18.dp,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("analytics_range_dropdown")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clickable { onToggleRangeMenu(true) }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = snapshot.range.label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Select time range",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = rangeMenuExpanded,
+                    onDismissRequest = { onToggleRangeMenu(false) },
+                    containerColor = Color(0xFF1F1618)
+                ) {
+                    AnalyticsTimeRange.entries.forEach { range ->
+                        val selected = range == snapshot.range
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = range.label,
+                                    color = if (selected) AnalyticsSky else Color.White,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = { onSelectRange(range) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsHeroPoster(
+    snapshot: ListeningAnalyticsSnapshot,
+    tintColor: Color,
     onHeroClick: () -> Unit
 ) {
     val top = snapshot.topTrack
@@ -482,6 +654,7 @@ private fun AnalyticsHeroHeader(
             .fillMaxWidth()
             .height(296.dp)
             .clickable(enabled = top != null, onClick = onHeroClick)
+            .testTag("analytics_hero_poster")
     ) {
         if (top != null && top.track.thumbnail.isNotBlank()) {
             AsyncImage(
@@ -502,131 +675,19 @@ private fun AnalyticsHeroHeader(
             )
         }
 
-        // Smooth edge fade into dominant screen tint
+        // Smooth edge fade into dominant screen tint (top header provides top dark glass veil)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.42f),
-                        0.20f to Color.Black.copy(alpha = 0.20f),
+                        0.00f to Color.Transparent,
                         0.45f to Color.Transparent,
                         0.72f to tintColor.copy(alpha = 0.72f),
                         1.00f to tintColor
                     )
                 )
         )
-
-        // Floating glass header controls
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            GlossyGlassSurface(
-                shape = CircleShape,
-                shadowElevation = 6.dp,
-                frostedAlpha = 0.16f,
-                modifier = Modifier.size(48.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("analytics_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                GlossyGlassSurface(
-                    shape = CircleShape,
-                    shadowElevation = 6.dp,
-                    frostedAlpha = 0.16f,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    IconButton(
-                        onClick = onOpenReceipt,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("analytics_header_receipt_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ReceiptLong,
-                            contentDescription = "Listening receipt",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-
-                Box {
-                    GlossyGlassSurface(
-                        shape = CircleShape,
-                        shadowElevation = 6.dp,
-                        frostedAlpha = 0.18f,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("analytics_range_dropdown")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .clickable { onToggleRangeMenu(true) }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = snapshot.range.label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Select time range",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = rangeMenuExpanded,
-                        onDismissRequest = { onToggleRangeMenu(false) },
-                        containerColor = Color(0xFF1F1618)
-                    ) {
-                        AnalyticsTimeRange.entries.forEach { range ->
-                            val selected = range == snapshot.range
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = range.label,
-                                        color = if (selected) AnalyticsSky else Color.White,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = { onSelectRange(range) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
         // Bottom overlay: Top song title, artist & listened time
         Column(

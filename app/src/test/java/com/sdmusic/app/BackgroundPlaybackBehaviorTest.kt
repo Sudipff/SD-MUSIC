@@ -283,8 +283,8 @@ class BackgroundPlaybackBehaviorTest {
 
     @Test
     fun liquidGlassIntensity_defaultsToFrostedStrongNormalizesAndPersistsLocallyWithoutCloudOverwrite() = runBlocking {
-        assertEquals(1.35f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
-        assertEquals(1.35f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(Float.NaN), 0.001f)
+        assertEquals(0.27f, prefsRepository.preferencesFlow.first().liquidGlassIntensity, 0.001f)
+        assertEquals(0.27f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(Float.NaN), 0.001f)
         assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(-0.5f), 0.001f)
         assertEquals(1.5f, MusicPreferencesRepository.normalizeLiquidGlassIntensity(2.4f), 0.001f)
 
@@ -298,8 +298,8 @@ class BackgroundPlaybackBehaviorTest {
 
     @Test
     fun liquidGlassOpacity_defaultsNormalizesPersistsLocallyAndMapsFillAlphaIndependently() = runBlocking {
-        assertEquals(0.32f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
-        assertEquals(0.32f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(Float.NaN), 0.001f)
+        assertEquals(0.12f, prefsRepository.preferencesFlow.first().liquidGlassOpacity, 0.001f)
+        assertEquals(0.12f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(Float.NaN), 0.001f)
         assertEquals(0.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(-0.3f), 0.001f)
         assertEquals(1.0f, MusicPreferencesRepository.normalizeLiquidGlassOpacity(1.8f), 0.001f)
 

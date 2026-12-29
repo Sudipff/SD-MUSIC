@@ -1,6 +1,9 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,7 +67,6 @@ import com.sdmusic.app.ui.components.formatBytesCompact
 import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
 import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
 import androidx.compose.foundation.lazy.rememberLazyListState
-import com.sdmusic.app.ui.theme.GlassFilterChip
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -74,6 +76,9 @@ import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import java.util.Locale
+
+private val LIBRARY_SKY_PILL = Color(0xFF8FD3FE)
+private val LIBRARY_SKY_TEXT = Color(0xFF0A1622)
 
 private enum class LibraryFilter(val label: String) {
     PLAYLISTS("Playlists"),
@@ -339,7 +344,7 @@ fun LibraryScreen(
             val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             var headerHeightPx by remember { mutableIntStateOf(0) }
             val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 54.dp)
+            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 98.dp)
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
             val libraryListState = rememberLazyListState()
@@ -364,32 +369,6 @@ fun LibraryScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
-                // Filter chips row
-                item(key = "library_filters") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = hPad),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(LibraryFilter.entries, key = { it.name }) { filter ->
-                            val selected = selectedFilter == filter
-                            GlassFilterChip(
-                                selected = selected,
-                                onClick = { selectedFilterName = filter.name },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("library_filter_${filter.name.lowercase()}")
-                            ) {
-                                Text(
-                                    text = filter.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Custom Playlists Section
                 if (selectedFilter == LibraryFilter.PLAYLISTS) {
                     item(key = "sec_playlists_header") {
@@ -966,77 +945,163 @@ fun LibraryScreen(
             }
             }
 
-            // Floating scroll-aware Liquid Glass Top Header
+            // Floating scroll-aware Liquid Glass Top Header with sticky Home-style filter chips
             LiquidGlassTopHeaderBar(
                 backdropBlurState = headerBlurState,
                 fallbackBackgroundColor = bgColor,
                 blurRadius = 18.dp,
                 scrollFraction = headerScrollFraction,
                 onHeightChanged = { headerHeightPx = it },
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .testTag("library_top_header")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                         .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxWidth()
-                        .padding(horizontal = hPad, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Library",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-
-                    GlossyGlassSurface(
-                        modifier = Modifier.height(44.dp),
-                        shape = CircleShape,
-                        shadowElevation = 8.dp,
-                        frostedAlpha = if (isDark) 0.16f else 0.24f,
-                        specularStrength = 1.0f,
-                        backdropBlurState = headerBlurState,
-                        blurRadius = 18.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = hPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        Text(
+                            text = "Library",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+
+                        GlossyGlassSurface(
+                            modifier = Modifier.height(44.dp),
+                            shape = CircleShape,
+                            shadowElevation = 8.dp,
+                            frostedAlpha = if (isDark) 0.16f else 0.24f,
+                            specularStrength = 1.0f,
+                            backdropBlurState = headerBlurState,
+                            blurRadius = 18.dp
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { showCreateDialog = true },
-                                contentAlignment = Alignment.Center
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "Create playlist",
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { showCreateDialog = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "Create playlist",
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenSettings),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Settings,
+                                        contentDescription = "Settings",
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button, onClick = onOpenSettings),
-                                contentAlignment = Alignment.Center
+                        }
+                    }
+
+                    // Sticky HomeScreen-style Liquid Glass filter chips row
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("library_filters_row"),
+                        contentPadding = PaddingValues(horizontal = hPad),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(LibraryFilter.entries, key = { it.name }) { filter ->
+                            val selected = selectedFilter == filter
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) {
+                                    LIBRARY_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                label = "library_chip_bg_${filter.name}"
+                            )
+                            val pillBorder by animateColorAsState(
+                                targetValue = if (selected) {
+                                    LIBRARY_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                label = "library_chip_border_${filter.name}"
+                            )
+                            val pillTextColor by animateColorAsState(
+                                targetValue = when {
+                                    selected && isDark -> LIBRARY_SKY_PILL
+                                    selected -> LIBRARY_SKY_TEXT
+                                    isDark -> Color.White
+                                    else -> Color(0xFF0F172A)
+                                },
+                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                label = "library_chip_text_${filter.name}"
+                            )
+                            GlossyGlassSurface(
+                                modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 31.dp else 35.dp),
+                                shape = CircleShape,
+                                shadowElevation = if (selected) 3.dp else 6.dp,
+                                frostedAlpha = if (selected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+                                specularStrength = if (selected) 0.45f else 1.15f,
+                                backdropBlurState = headerBlurState,
+                                blurRadius = 18.dp
                             ) {
-                                Icon(
-                                    Icons.Rounded.Settings,
-                                    contentDescription = "Settings",
-                                    modifier = Modifier.size(21.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(pillBg)
+                                        .border(
+                                            width = if (selected) 1.2.dp else 0.dp,
+                                            color = pillBorder,
+                                            shape = CircleShape
+                                        )
+                                        .clickable(role = Role.Tab) { selectedFilterName = filter.name }
+                                        .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp)
+                                        .testTag("library_filter_${filter.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = filter.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pillTextColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -1385,8 +1450,11 @@ private fun OfflineDownloadedPlaylistDetailView(
             (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
         }
         val trackCountText = "${offlineTracks.size}/${playlist.trackIds.size} offline"
+        val listState = rememberLazyListState()
+        val headerScrollFraction = rememberHeaderScrollFraction(listState)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .widthIn(max = responsive.detailMaxWidth)
@@ -1470,6 +1538,9 @@ private fun OfflineDownloadedPlaylistDetailView(
                 if (!isSearchOpen) searchQuery = ""
             },
             onSearchQueryChange = { searchQuery = it },
+            fallbackBackgroundColor = screenBg,
+            scrollFraction = headerScrollFraction,
+            maxContentWidth = responsive.detailMaxWidth,
             moreActionSlot = {
                 var menuExpanded by remember { mutableStateOf(false) }
                 Box {
@@ -1511,9 +1582,7 @@ private fun OfflineDownloadedPlaylistDetailView(
                     }
                 }
             },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.detailMaxWidth)
+            modifier = Modifier.align(Alignment.TopCenter)
         )
     }
 }
@@ -1589,8 +1658,11 @@ private fun UserPlaylistDetailView(
             (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
         }
         val trackCountText = "${playlist.tracks.size} ${if (playlist.tracks.size == 1) "track" else "tracks"}"
+        val listState = rememberLazyListState()
+        val headerScrollFraction = rememberHeaderScrollFraction(listState)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .widthIn(max = responsive.detailMaxWidth)
@@ -1706,6 +1778,9 @@ private fun UserPlaylistDetailView(
                 if (!isSearchOpen) searchQuery = ""
             },
             onSearchQueryChange = { searchQuery = it },
+            fallbackBackgroundColor = screenBg,
+            scrollFraction = headerScrollFraction,
+            maxContentWidth = responsive.detailMaxWidth,
             primaryActionIcon = {
                 IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {
                     Icon(
@@ -1797,9 +1872,7 @@ private fun UserPlaylistDetailView(
                     }
                 }
             },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.detailMaxWidth)
+            modifier = Modifier.align(Alignment.TopCenter)
         )
     }
 }
@@ -2066,8 +2139,11 @@ private fun YouTubePlaylistDetailView(
             (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
         }
         val trackCountText = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
+        val listState = rememberLazyListState()
+        val headerScrollFraction = rememberHeaderScrollFraction(listState)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .widthIn(max = responsive.detailMaxWidth)
@@ -2177,6 +2253,9 @@ private fun YouTubePlaylistDetailView(
                 if (!isSearchOpen) searchQuery = ""
             },
             onSearchQueryChange = { searchQuery = it },
+            fallbackBackgroundColor = screenBg,
+            scrollFraction = headerScrollFraction,
+            maxContentWidth = responsive.detailMaxWidth,
             moreActionSlot = if (tracks.isNotEmpty()) {
                 {
                     var menuExpanded by remember { mutableStateOf(false) }
@@ -2246,9 +2325,7 @@ private fun YouTubePlaylistDetailView(
                     }
                 }
             } else null,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.detailMaxWidth)
+            modifier = Modifier.align(Alignment.TopCenter)
         )
     }
 }
