@@ -186,7 +186,7 @@ fun LiquidBottomNavBar(
     ) {
         val isNarrow = maxWidth < 360.dp
         val barHeight = if (isNarrow) 58.dp else 64.dp
-        val searchButtonSize = if (isNarrow) 58.dp else 64.dp
+        val searchButtonSize = if (isNarrow) 52.dp else 56.dp
         val barHPad = if (isNarrow) 10.dp else 14.dp
         val barGap = if (isNarrow) 8.dp else 10.dp
 
@@ -439,7 +439,7 @@ fun LiquidBottomNavBar(
                     contentDescription = "Search",
                     tint = searchTint,
                     modifier = Modifier
-                        .size(if (isNarrow) 23.dp else 26.dp)
+                        .size(if (isNarrow) 20.dp else 22.dp)
                         .graphicsLayer {
                             scaleX = searchIconScale
                             scaleY = searchIconScale

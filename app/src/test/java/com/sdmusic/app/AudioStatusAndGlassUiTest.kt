@@ -900,8 +900,8 @@ class AudioStatusAndGlassUiTest {
         val miniBounds = composeRule.onNodeWithTag("mini_player_glass_bar").getUnclippedBoundsInRoot()
         val miniWidthDp = (miniBounds.right - miniBounds.left).value
         val miniHeightDp = (miniBounds.bottom - miniBounds.top).value
-        // 400.dp container minus 2 * 14.dp outer horizontal padding = 372.dp matching reference screenshot
-        assertTrue("MiniPlayer should fill width >= 370dp on a 400dp screen (was $miniWidthDp)", miniWidthDp >= 370f)
+        // 400.dp container minus 2 * 24.dp outer horizontal padding = 352.dp
+        assertTrue("MiniPlayer width should be slightly narrower (~352dp) on a 400dp screen (was $miniWidthDp)", miniWidthDp in 348f..356f)
         // Sleek height matching reference screenshot (min 58dp, ~60dp on device; taller under Robolectric stub line metrics)
         assertTrue("MiniPlayer height should be >= 58dp (was $miniHeightDp)", miniHeightDp >= 58f)
 
@@ -910,7 +910,7 @@ class AudioStatusAndGlassUiTest {
         val navHeightDp = (navPillBounds.bottom - navPillBounds.top).value
         val searchSizeDp = (searchCircleBounds.right - searchCircleBounds.left).value
         assertEquals("Nav pill height should match screenshot 64dp", 64f, navHeightDp, 1f)
-        assertEquals("Search circle diameter should match nav pill height 64dp", 64f, searchSizeDp, 1f)
+        assertEquals("Search circle diameter should be slightly smaller 56dp", 56f, searchSizeDp, 1f)
     }
 
     @Test

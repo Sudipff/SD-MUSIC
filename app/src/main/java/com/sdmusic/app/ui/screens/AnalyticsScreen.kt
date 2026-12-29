@@ -508,7 +508,8 @@ private fun AnalyticsHeroHeader(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.25f),
+                        0.00f to Color.Black.copy(alpha = 0.42f),
+                        0.20f to Color.Black.copy(alpha = 0.20f),
                         0.45f to Color.Transparent,
                         0.72f to tintColor.copy(alpha = 0.72f),
                         1.00f to tintColor

@@ -1473,7 +1473,7 @@ private fun BottomOverlayHost(
             ) {
                 val isNarrowBar = maxWidth < 360.dp
                 // Matches LiquidBottomNavBar's Search circle + outer padding + gap (accounting for MiniPlayerBar's own outerHPad).
-                val dockedTargetEndPadding = if (isNarrowBar) 68.dp else 80.dp
+                val dockedTargetEndPadding = if (isNarrowBar) 56.dp else 66.dp
                 val dockedEndPaddingDp = dockedTargetEndPadding * dockHorizontalProgress
 
                 // Bottom Layer: Liquid Bottom Nav Bar (only 4-tab pill hides on scroll; Search circle stays in place)

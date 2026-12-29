@@ -84,15 +84,15 @@ fun MiniPlayerBar(
 
     BoxWithConstraints(
         modifier = modifier
-            .widthIn(max = 640.dp)
+            .widthIn(max = 560.dp)
             .fillMaxWidth()
     ) {
         val isVeryNarrow = maxWidth < 340.dp
         val isNarrow = maxWidth < 360.dp
         val outerHPad = when {
-            isVeryNarrow -> 8.dp
-            isNarrow -> 10.dp
-            else -> 14.dp
+            isVeryNarrow -> 14.dp
+            isNarrow -> 18.dp
+            else -> 24.dp
         }
         val artSize = when {
             isVeryNarrow -> 38.dp
