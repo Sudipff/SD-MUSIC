@@ -26,12 +26,21 @@ import com.sdmusic.app.data.model.MusicLyricsResponse
 import com.sdmusic.app.data.model.NowPlayingStyle
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.SyncedLyricLine
+import com.sdmusic.app.data.model.MusicArtistMetadataCard
+import com.sdmusic.app.data.model.MusicHomeShelf
+import com.sdmusic.app.data.model.MusicHomeShelfId
+import com.sdmusic.app.data.model.MusicItemType
+import com.sdmusic.app.data.model.MusicSearchItem
+import com.sdmusic.app.data.model.MusicTrackMetadataCard
+import com.sdmusic.app.data.model.MusicTrackMetadataResponse
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PlaybackProgressState
+import com.sdmusic.app.ui.screens.HomeDiscoverScreen
 import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.screens.SettingsScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
+import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,12 +147,13 @@ class NowPlayingStylesAndAppIconTest {
     fun nowPlayingScreen_animatedLyricsBackgroundToggleControlsBackdropLayer() {
         val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 20.0, durationSec = 200.0))
         var animatedEnabled by mutableStateOf(true)
+        var isPlayingNow by mutableStateOf(true)
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             SdMusicTheme {
                 NowPlayingScreen(
-                    playerState = samplePlayerState(),
+                    playerState = samplePlayerState().copy(isPlaying = isPlayingNow),
                     progressStateFlow = progressFlow,
                     prefs = MusicUserPreferences(
                         animatedLyricsBackground = animatedEnabled,
@@ -181,8 +191,28 @@ class NowPlayingStylesAndAppIconTest {
                 .isEmpty()
         )
 
-        // Switch to Lyrics mode — animated lyrics background should appear
+        // Switch to Lyrics mode while playing — animated lyrics background should appear
         composeRule.onNodeWithTag("np_mode_lyrics").performClick()
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithTag("now_playing_animated_lyrics_backdrop").assertExists()
+
+        // Pause playback — animated lyrics background must disappear while paused
+        composeRule.runOnUiThread { isPlayingNow = false }
+        composeRule.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        composeRule.mainClock.advanceTimeBy(16L)
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.mainClock.advanceTimeByFrame()
+        assertTrue(
+            composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+
+        // Resume playback — animated lyrics background reappears
+        composeRule.runOnUiThread { isPlayingNow = true }
+        composeRule.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
         composeRule.mainClock.advanceTimeBy(16L)
         composeRule.mainClock.advanceTimeBy(450L)
         composeRule.mainClock.advanceTimeByFrame()
@@ -217,6 +247,128 @@ class NowPlayingStylesAndAppIconTest {
             composeRule.onAllNodesWithTag("now_playing_animated_lyrics_backdrop")
                 .fetchSemanticsNodes()
                 .isEmpty()
+        )
+    }
+
+    @Test
+    fun nowPlayingScreen_lyricsHeaderCard_clicksOpenSourcePlaylist() {
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0))
+        var openedSourceCount = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                NowPlayingScreen(
+                    playerState = samplePlayerState().copy(
+                        isPlaying = true,
+                        activeParentId = "upl:my_list_1"
+                    ),
+                    progressStateFlow = progressFlow,
+                    prefs = MusicUserPreferences(animatedLyricsBackground = false, pulseToTheBeat = false),
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenTrackMenu = {},
+                    onOpenAddToPlaylist = {},
+                    onBack = {},
+                    onSeek = {},
+                    onTogglePlayPause = {},
+                    onNext = {},
+                    onPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleEndlessQueue = {},
+                    onSetVolume = {},
+                    onToggleMute = {},
+                    onRetry = {},
+                    onPlayQueueIndex = {},
+                    onPlayMetadataTrack = { _, _ -> },
+                    onQueueMetadataTrack = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> },
+                    onOpenSourcePlaylist = { openedSourceCount++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("np_mode_lyrics").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_lyrics_source_card").assertIsDisplayed().performClick()
+        assertEquals(1, openedSourceCount)
+    }
+
+    @Test
+    fun homeDiscoverScreen_removesNowPlayingAndArtistInformationCards() {
+        val activeSong = MusicSearchItem(
+            type = MusicItemType.SONG,
+            videoId = sampleTrack.videoId,
+            title = sampleTrack.title,
+            subtitle = sampleTrack.artist,
+            thumbnail = ""
+        )
+        val uiState = MusicBrowserUiState(
+            recLoadingInitial = false,
+            songMixes = listOf(activeSong),
+            homeSections = listOf(
+                MusicHomeShelf(
+                    id = MusicHomeShelfId.SPEED_DIAL,
+                    title = "Speed dial",
+                    items = listOf(activeSong)
+                )
+            )
+        )
+        val richMetadata = MusicTrackMetadataResponse(
+            videoId = sampleTrack.videoId,
+            track = MusicTrackMetadataCard(
+                videoId = sampleTrack.videoId,
+                title = sampleTrack.title,
+                subtitle = sampleTrack.artist
+            ),
+            artist = MusicArtistMetadataCard(
+                browseId = "UC_TEST_ARTIST",
+                name = sampleTrack.artist,
+                description = "A detailed artist biography that should not show on Home."
+            )
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                HomeDiscoverScreen(
+                    uiState = uiState,
+                    libraryState = UserLibraryState(),
+                    authUser = null,
+                    activeVideoId = sampleTrack.videoId,
+                    activeParentId = null,
+                    isPlaying = true,
+                    activeTrackMetadata = richMetadata,
+                    activeTrackMetadataLoading = false,
+                    prefs = MusicUserPreferences(),
+                    onSelectMood = {},
+                    onRefreshPrepend = {},
+                    onRetryDiscovery = {},
+                    onLoadMore = {},
+                    onLoadMoreSpotlight = {},
+                    onItemClick = { _, _ -> },
+                    onPlayAllMixes = {},
+                    onAddToQueue = {},
+                    onOpenTrackMenu = {},
+                    onOpenArtist = { _, _ -> },
+                    onOpenAlbum = { _, _ -> },
+                    onOpenAccount = {},
+                    onOpenListenTogether = {},
+                    onOpenSettings = {},
+                    onRetrySpotlightMetadata = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("home_spotlight_track_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("Artist Information", substring = true))
+                .fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("NOW PLAYING"))
+                .fetchSemanticsNodes().isEmpty()
         )
     }
 

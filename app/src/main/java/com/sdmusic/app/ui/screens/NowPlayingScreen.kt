@@ -203,7 +203,8 @@ fun NowPlayingScreen(
     onOpenArtist: (String, String?) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
     onOpenListenTogether: () -> Unit = {},
-    onCyclePlaybackOrderMode: () -> Unit = {}
+    onCyclePlaybackOrderMode: () -> Unit = {},
+    onOpenSourcePlaylist: () -> Unit = {}
 ) {
     val track = playerState.activeTrack ?: return
     val context = LocalContext.current
@@ -241,11 +242,7 @@ fun NowPlayingScreen(
             lyrics != null && lyrics.lines.isNotEmpty() -> lyrics.lines.joinToString("\n") { it.text }
             lyrics != null && lyrics.plainLyrics.isNotBlank() -> lyrics.plainLyrics
             else -> {
-                val shareLink = com.sdmusic.app.data.deeplink.DeepLinkParser.buildTrackLink(
-                    videoId = track.videoId,
-                    title = displayTitle,
-                    artist = displayArtist
-                )
+                val shareLink = "https://music.youtube.com/watch?v=${track.videoId}"
                 "$displayTitle — $displayArtist\n$shareLink"
             }
         }
@@ -257,7 +254,9 @@ fun NowPlayingScreen(
         runCatching { context.startActivity(Intent.createChooser(intent, "Share lyrics")) }
     }
 
-    val showAnimatedLyricsBg = prefs.animatedLyricsBackground && activeMode == NowPlayingMode.LYRICS
+    val showAnimatedLyricsBg = prefs.animatedLyricsBackground &&
+        activeMode == NowPlayingMode.LYRICS &&
+        playerState.isPlaying
 
     // Animated warm album-art backdrop + drifting motion strictly on the Lyrics page when enabled
     val ambientScale: Float
@@ -946,6 +945,7 @@ fun NowPlayingScreen(
                                     title = displayTitle,
                                     artist = displayArtist,
                                     isLiked = isLiked,
+                                    onClickHeader = if (activeMode == NowPlayingMode.LYRICS) onOpenSourcePlaylist else null,
                                     onClickArtwork = { activeModeName = NowPlayingMode.PLAYER.name },
                                     onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                     onToggleLike = { onToggleLike(track) },
@@ -986,6 +986,7 @@ fun NowPlayingScreen(
                                 title = displayTitle,
                                 artist = displayArtist,
                                 isLiked = isLiked,
+                                onClickHeader = if (activeMode == NowPlayingMode.LYRICS) onOpenSourcePlaylist else null,
                                 onClickArtwork = { activeModeName = NowPlayingMode.PLAYER.name },
                                 onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                 onToggleLike = { onToggleLike(track) },
@@ -1038,6 +1039,7 @@ private fun NowPlayingCompactHeader(
     title: String,
     artist: String,
     isLiked: Boolean,
+    onClickHeader: (() -> Unit)? = null,
     onClickArtwork: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleLike: () -> Unit,
@@ -1060,34 +1062,58 @@ private fun NowPlayingCompactHeader(
                     .fillMaxWidth()
                     .padding(horizontal = if (isNarrow) 8.dp else 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 6.dp else 12.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 8.dp)
             ) {
-                ArtworkImage(
-                    url = artworkUrl,
-                    contentDescription = title,
+                Row(
                     modifier = Modifier
-                        .size(if (isNarrow) 42.dp else 50.dp)
-                        .clickable(onClick = onClickArtwork),
-                    shape = ArtworkShape.ROUNDED,
-                    decodeSizePx = 220
-                )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.74f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .then(
+                            if (onClickHeader != null) {
+                                Modifier
+                                    .clickable(onClick = onClickHeader)
+                                    .testTag("np_lyrics_source_card")
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 6.dp else 12.dp)
+                ) {
+                    ArtworkImage(
+                        url = artworkUrl,
+                        contentDescription = title,
+                        modifier = Modifier
+                            .size(if (isNarrow) 42.dp else 50.dp)
+                            .then(
+                                if (onClickHeader == null) {
+                                    Modifier.clickable(onClick = onClickArtwork)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        shape = ArtworkShape.ROUNDED,
+                        decodeSizePx = 220
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.74f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             IconButton(onClick = onAddToPlaylist, modifier = Modifier.testTag("np_header_add_playlist")) {
                 Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
             }

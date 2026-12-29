@@ -587,7 +587,11 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() &&
                        isValidRoomCode(roomCode) &&
-                       existing().hostUid == request.auth.uid;
+                       (
+                         existing().hostUid == request.auth.uid ||
+                         (request.auth.uid in existing().participantUids &&
+                          existing().participantUids.size() <= 1)
+                       );
     }
 
     match /global_track_health/{videoId} {

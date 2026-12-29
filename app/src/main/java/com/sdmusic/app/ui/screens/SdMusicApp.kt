@@ -272,7 +272,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         }
     }
 
-    val allowScrollDock = showBottomChrome && hasActiveTrack && currentScreen !is MusicScreen.Home
+    val allowScrollDock = showBottomChrome
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
     LaunchedEffect(currentScreen, allowScrollDock) {
         isBottomNavHiddenByScroll = false
@@ -280,7 +280,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
 
     val hideThresholdPx = with(density) { 26.dp.toPx() }
     val showThresholdPx = with(density) { 18.dp.toPx() }
-    val bottomChromeScrollConnection = remember(allowScrollDock, hideThresholdPx, showThresholdPx) {
+    val bottomChromeScrollConnection = remember(currentScreen, allowScrollDock, hideThresholdPx, showThresholdPx) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -571,6 +571,8 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
             )
         }
     }
+    val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
+
     HomeDiscoverScreen(
         uiState = uiState,
         libraryState = libraryState,
@@ -604,7 +606,8 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onRefreshDeviceAudio = onRefreshDeviceAudio,
         onRequestDeviceAudioPermission = onRequestDeviceAudioPermission,
         onOfflineItemClick = onOfflineItemClick,
-        resolveLocalArtworkUri = viewModel::localArtworkUri
+        resolveLocalArtworkUri = viewModel::localArtworkUri,
+        scrollToActiveTrackToken = scrollToActiveTrackToken
     )
 }
 
@@ -762,6 +765,7 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
     }
 
     val openDownloadsToken by viewModel.openDownloadsToken.collectAsStateWithLifecycle()
+    val libraryFocusTarget by viewModel.libraryFocusTarget.collectAsStateWithLifecycle()
 
     LibraryScreen(
         libraryState = libraryState,
@@ -804,7 +808,8 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         onClearHistory = viewModel::clearHistory,
         onSyncNow = viewModel::syncLibraryWithCloud,
         onOpenSettings = viewModel::openSettings,
-        openDownloadsToken = openDownloadsToken
+        openDownloadsToken = openDownloadsToken,
+        libraryFocusTarget = libraryFocusTarget
     )
 }
 
@@ -934,7 +939,8 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         onOpenArtist = viewModel::openArtist,
         onOpenAlbum = viewModel::openAlbum,
         onOpenListenTogether = viewModel::openListenTogether,
-        onCyclePlaybackOrderMode = onCyclePlaybackOrderMode
+        onCyclePlaybackOrderMode = onCyclePlaybackOrderMode,
+        onOpenSourcePlaylist = viewModel::openPlayingTrackSourcePlaylist
     )
 }
 
@@ -965,6 +971,8 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         }
     }
 
+    val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
+
     AlbumDetailScreen(
         titleHint = screen.titleHint,
         albumDetails = uiState.albumDetails,
@@ -980,7 +988,8 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         onPlayNext = viewModel::playNext,
         onAddToQueue = viewModel::addToQueue,
         onOpenArtist = viewModel::openArtist,
-        onAddToPlaylist = viewModel::openPlaylistPicker
+        onAddToPlaylist = viewModel::openPlaylistPicker,
+        scrollToActiveTrackToken = scrollToActiveTrackToken
     )
 }
 
@@ -1021,6 +1030,8 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         }
     }
 
+    val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
+
     ArtistDetailScreen(
         nameHint = screen.nameHint,
         artistDetails = uiState.artistDetails,
@@ -1038,7 +1049,8 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         onAddToQueue = viewModel::addToQueue,
         onOpenAlbum = viewModel::openAlbum,
         onOpenArtist = viewModel::openArtist,
-        onAddToPlaylist = viewModel::openPlaylistPicker
+        onAddToPlaylist = viewModel::openPlaylistPicker,
+        scrollToActiveTrackToken = scrollToActiveTrackToken
     )
 }
 
@@ -1091,6 +1103,8 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         t.isNotBlank() && t in savedPlaylistNames
     }
 
+    val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
+
     PlaylistDetailScreen(
         titleHint = screen.titleHint,
         playlistDetails = uiState.playlistDetails,
@@ -1125,7 +1139,8 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         onDownloadPlaylist = viewModel::downloadPlaylist,
         onPausePlaylistDownload = viewModel::pausePlaylistDownload,
         onResumePlaylistDownload = viewModel::resumePlaylistDownload,
-        onCancelPlaylistDownload = viewModel::cancelPlaylistDownload
+        onCancelPlaylistDownload = viewModel::cancelPlaylistDownload,
+        scrollToActiveTrackToken = scrollToActiveTrackToken
     )
 }
 
@@ -1321,10 +1336,9 @@ private fun BottomOverlayHost(
 
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
     val restingBottomAlignOffsetPx = with(density) { 11.dp.toPx() }
+    val keepSearchOnScrollDock = currentScreen is MusicScreen.Home
     val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll &&
         showBottomNav &&
-        hasActiveTrack &&
-        currentScreen !is MusicScreen.Home &&
         !(isLandscapeCompact && showMiniPlayer)
     val navHideProgress by animateFloatAsState(
         targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
@@ -1475,11 +1489,12 @@ private fun BottomOverlayHost(
                 contentAlignment = Alignment.BottomCenter
             ) {
                 val isNarrowBar = maxWidth < 360.dp
-                // Matches LiquidBottomNavBar's docked left Home circle + outer padding + gap (accounting for MiniPlayerBar's own outerHPad).
-                val dockedTargetStartPadding = if (isNarrowBar) 60.dp else 66.dp
-                val dockedStartPaddingDp = dockedTargetStartPadding * dockHorizontalProgress
+                // Matches LiquidBottomNavBar's docked circle + outer padding + gap (accounting for MiniPlayerBar's own outerHPad).
+                val dockedTargetSidePadding = if (isNarrowBar) 60.dp else 66.dp
+                val dockedStartPaddingDp = if (keepSearchOnScrollDock) 0.dp else dockedTargetSidePadding * dockHorizontalProgress
+                val dockedEndPaddingDp = if (keepSearchOnScrollDock) dockedTargetSidePadding * dockHorizontalProgress else 0.dp
 
-                // Bottom Layer: Liquid Bottom Nav Bar (hides 4-tab pill & Search circle on scroll, keeping circular Home icon on left)
+                // Bottom Layer: Liquid Bottom Nav Bar
                 AnimatedVisibility(
                     visible = showBottomNav,
                     enter = slideInVertically(
@@ -1501,6 +1516,7 @@ private fun BottomOverlayHost(
                         onSelectAnalytics = viewModel::openAnalyticsTab,
                         backdropBlurState = appBackdropBlurState,
                         navPillHideProgress = navHideProgress,
+                        keepSearchOnScrollDock = keepSearchOnScrollDock,
                         modifier = Modifier.onSizeChanged {
                             if (it.height > 0) navBarHeightPx = it.height.toFloat()
                         }
@@ -1560,7 +1576,8 @@ private fun BottomOverlayHost(
                         MiniPlayerOverlaySlot(
                             viewModel = viewModel,
                             appBackdropBlurState = appBackdropBlurState,
-                            dockedStartPadding = if (showBottomNav) dockedStartPaddingDp else 0.dp
+                            dockedStartPadding = if (showBottomNav) dockedStartPaddingDp else 0.dp,
+                            dockedEndPadding = if (showBottomNav) dockedEndPaddingDp else 0.dp
                         )
                     }
                 }

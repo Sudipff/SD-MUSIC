@@ -143,29 +143,28 @@ fun LiquidBottomNavBar(
     onSelectAnalytics: () -> Unit = {},
     backdropBlurState: BackdropBlurState? = null,
     navPillHideProgress: Float = 0f,
+    keepSearchOnScrollDock: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
     val rawOpacity = LocalLiquidGlassOpacity.current
-    val glassOpacity = if (rawOpacity.isFinite()) rawOpacity.coerceIn(0f, 1f) else 0.12f
-    val lowOpacityBoost = (1f - (glassOpacity / 0.36f)).coerceIn(0f, 1f)
-    val legibilityBackdropBrush = remember(isDark, lowOpacityBoost) {
-        if (lowOpacityBoost <= 0.01f) {
-            null
-        } else if (isDark) {
+    val glassOpacity = if (rawOpacity.isFinite()) rawOpacity.coerceIn(0f, 1f) else 0.14f
+    val scrimFactor = (1f - (glassOpacity / 0.85f)).coerceIn(0.30f, 1f)
+    val legibilityBackdropBrush = remember(isDark, scrimFactor) {
+        if (isDark) {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to Color(0xFF070A12).copy(alpha = 0.20f * lowOpacityBoost),
-                    0.50f to Color(0xFF070A12).copy(alpha = 0.30f * lowOpacityBoost),
-                    1.00f to Color(0xFF070A12).copy(alpha = 0.22f * lowOpacityBoost)
+                    0.00f to Color(0xFF070A12).copy(alpha = (0.48f * scrimFactor).coerceIn(0.18f, 0.52f)),
+                    0.50f to Color(0xFF080C17).copy(alpha = (0.60f * scrimFactor).coerceIn(0.24f, 0.62f)),
+                    1.00f to Color(0xFF050810).copy(alpha = (0.52f * scrimFactor).coerceIn(0.20f, 0.56f))
                 )
             )
         } else {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to Color(0xFFF8FAFC).copy(alpha = 0.24f * lowOpacityBoost),
-                    0.50f to Color(0xFFF8FAFC).copy(alpha = 0.34f * lowOpacityBoost),
-                    1.00f to Color(0xFFF8FAFC).copy(alpha = 0.26f * lowOpacityBoost)
+                    0.00f to Color(0xFFF8FAFC).copy(alpha = (0.52f * scrimFactor).coerceIn(0.20f, 0.56f)),
+                    0.50f to Color(0xFFF8FAFC).copy(alpha = (0.64f * scrimFactor).coerceIn(0.26f, 0.66f)),
+                    1.00f to Color(0xFFF1F5F9).copy(alpha = (0.56f * scrimFactor).coerceIn(0.22f, 0.60f))
                 )
             )
         }
@@ -232,43 +231,40 @@ fun LiquidBottomNavBar(
         val hideTranslationY = hideFactor * pillHideDistancePx
         val expandedInteractive = hideFactor < 0.5f
 
+        val searchHideFactor = if (keepSearchOnScrollDock) 0f else hideFactor
+        val searchHideAlpha = (1f - searchHideFactor * 1.45f).coerceIn(0f, 1f)
+        val searchHideScale = 1f - (0.06f * searchHideFactor)
+        val searchHideTranslationY = searchHideFactor * pillHideDistancePx
+        val searchInteractive = searchHideFactor < 0.5f
+
         if (hideFactor < 0.98f) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(barGap)
-            ) {
-                // Main Liquid Glass capsule pill matching screenshot height (64.dp) and refractive optics
-                GlossyGlassSurface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(barHeight)
-                        .graphicsLayer {
-                            if (hideFactor > 0.001f) {
-                                translationY = hideTranslationY
-                                alpha = hideAlpha
-                                scaleX = hideScale
-                                scaleY = hideScale
-                            }
+            // Main Liquid Glass capsule pill matching screenshot height (64.dp) and refractive optics
+            GlossyGlassSurface(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth()
+                    .padding(end = searchButtonSize + barGap)
+                    .height(barHeight)
+                    .graphicsLayer {
+                        if (hideFactor > 0.001f) {
+                            translationY = hideTranslationY
+                            alpha = hideAlpha
+                            scaleX = hideScale
+                            scaleY = hideScale
                         }
-                        .testTag("liquid_bottom_nav_pill"),
-                    shape = CircleShape,
-                    shadowElevation = 14.dp,
-                    frostedAlpha = if (isDark) 0.14f else 0.24f,
-                    specularStrength = 1.28f,
-                    backdropBlurState = backdropBlurState,
-                    blurRadius = 22.dp
-                ) {
+                    }
+                    .testTag("liquid_bottom_nav_pill"),
+                shape = CircleShape,
+                shadowElevation = 14.dp,
+                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                specularStrength = if (isDark) 1.08f else 1.28f,
+                backdropBlurState = backdropBlurState,
+                blurRadius = 22.dp
+            ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (legibilityBackdropBrush != null) {
-                            Modifier.background(legibilityBackdropBrush)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .background(legibilityBackdropBrush)
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 val tabGap = if (isNarrow) 1.dp else 2.dp
@@ -437,102 +433,98 @@ fun LiquidBottomNavBar(
                             .testTag("bottom_nav_library")
                     )
                 }
+                }
             }
         }
 
-        // Separate floating circular Liquid Glass Search button
-        val searchSelected = activeTab == BottomNavTab.SEARCH
-        val searchInteraction = remember { MutableInteractionSource() }
-        val searchBg by animateColorAsState(
-            targetValue = if (searchSelected) accent.copy(alpha = if (isDark) 0.24f else 0.18f)
-            else Color.Transparent,
-            animationSpec = tween(260, easing = FastOutSlowInEasing),
-            label = "nav_search_bg"
-        )
-        val searchTint by animateColorAsState(
-            targetValue = if (searchSelected) accent else inactiveColor,
-            animationSpec = tween(240, easing = FastOutSlowInEasing),
-            label = "nav_search_tint"
-        )
-        val searchIconScale by animateFloatAsState(
-            targetValue = if (searchSelected) 1.09f else 1.0f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
-            label = "nav_search_scale"
-        )
+        // Separate floating circular Liquid Glass Search button (stays pinned on right during Home scroll-dock)
+        if (keepSearchOnScrollDock || searchHideFactor < 0.98f) {
+            val searchSelected = activeTab == BottomNavTab.SEARCH
+            val searchInteraction = remember { MutableInteractionSource() }
+            val searchBg by animateColorAsState(
+                targetValue = if (searchSelected) accent.copy(alpha = if (isDark) 0.24f else 0.18f)
+                else Color.Transparent,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                label = "nav_search_bg"
+            )
+            val searchTint by animateColorAsState(
+                targetValue = if (searchSelected) accent else inactiveColor,
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                label = "nav_search_tint"
+            )
+            val searchIconScale by animateFloatAsState(
+                targetValue = if (searchSelected) 1.09f else 1.0f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                label = "nav_search_scale"
+            )
 
-        GlossyGlassSurface(
-            modifier = Modifier
-                .size(searchButtonSize)
-                .graphicsLayer {
-                    if (hideFactor > 0.001f) {
-                        translationY = hideTranslationY
-                        alpha = hideAlpha
-                        scaleX = hideScale
-                        scaleY = hideScale
+            GlossyGlassSurface(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(searchButtonSize)
+                    .graphicsLayer {
+                        if (searchHideFactor > 0.001f) {
+                            translationY = searchHideTranslationY
+                            alpha = searchHideAlpha
+                            scaleX = searchHideScale
+                            scaleY = searchHideScale
+                        }
+                    }
+                    .pressScale(searchInteraction, pressedScale = 0.90f)
+                    .testTag("bottom_nav_search_circle"),
+                shape = CircleShape,
+                shadowElevation = 14.dp,
+                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                specularStrength = if (isDark) 1.08f else 1.28f,
+                backdropBlurState = backdropBlurState,
+                blurRadius = 22.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(legibilityBackdropBrush)
+                        .background(searchBg)
+                        .clickable(
+                            enabled = searchInteractive,
+                            interactionSource = searchInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onSelectSearch
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val searchIconSize = if (isNarrow) 20.dp else 22.dp
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = if (isDark) Color.Black.copy(alpha = 0.76f) else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier
+                                .offset(y = 0.8.dp)
+                                .size(searchIconSize)
+                                .graphicsLayer {
+                                    scaleX = searchIconScale * 1.04f
+                                    scaleY = searchIconScale * 1.04f
+                                }
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = searchTint,
+                            modifier = Modifier
+                                .size(searchIconSize)
+                                .graphicsLayer {
+                                    scaleX = searchIconScale
+                                    scaleY = searchIconScale
+                                }
+                        )
                     }
                 }
-                .pressScale(searchInteraction, pressedScale = 0.90f)
-                .testTag("bottom_nav_search_circle"),
-            shape = CircleShape,
-            shadowElevation = 14.dp,
-            frostedAlpha = if (isDark) 0.14f else 0.24f,
-            specularStrength = 1.28f,
-            backdropBlurState = backdropBlurState,
-            blurRadius = 22.dp
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (legibilityBackdropBrush != null) {
-                            Modifier.background(legibilityBackdropBrush)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .background(searchBg)
-                    .clickable(
-                        enabled = expandedInteractive,
-                        interactionSource = searchInteraction,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onSelectSearch
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                val searchIconSize = if (isNarrow) 20.dp else 22.dp
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = if (isDark) Color.Black.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.56f),
-                        modifier = Modifier
-                            .offset(y = 0.8.dp)
-                            .size(searchIconSize)
-                            .graphicsLayer {
-                                scaleX = searchIconScale * 1.04f
-                                scaleY = searchIconScale * 1.04f
-                            }
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search",
-                        tint = searchTint,
-                        modifier = Modifier
-                            .size(searchIconSize)
-                            .graphicsLayer {
-                                scaleX = searchIconScale
-                                scaleY = searchIconScale
-                            }
-                    )
-                }
-            }
-        }
             }
         }
 
-        // Docked left circular Liquid Glass Home icon (appears when bottom tabs & Search hide on scroll)
-        if (hideFactor > 0.02f) {
+        // Docked left circular Liquid Glass Home icon (shown on non-Home screens when nav & Search hide on scroll)
+        if (!keepSearchOnScrollDock && hideFactor > 0.02f) {
             val dockedHomeReveal = ((hideFactor - 0.15f) / 0.55f).coerceIn(0f, 1f)
             val dockedHomeInteraction = remember { MutableInteractionSource() }
             val homeIconSize = if (isNarrow) 22.dp else 24.dp
@@ -551,21 +543,15 @@ fun LiquidBottomNavBar(
                     .testTag("bottom_nav_docked_home_circle"),
                 shape = CircleShape,
                 shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.14f else 0.24f,
-                specularStrength = 1.28f,
+                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                specularStrength = if (isDark) 1.08f else 1.28f,
                 backdropBlurState = backdropBlurState,
                 blurRadius = 22.dp
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (legibilityBackdropBrush != null) {
-                                Modifier.background(legibilityBackdropBrush)
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .background(legibilityBackdropBrush)
                         .clickable(
                             enabled = hideFactor >= 0.35f,
                             interactionSource = dockedHomeInteraction,
@@ -579,7 +565,7 @@ fun LiquidBottomNavBar(
                         Icon(
                             imageVector = Icons.Rounded.Home,
                             contentDescription = null,
-                            tint = if (isDark) Color.Black.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.56f),
+                            tint = if (isDark) Color.Black.copy(alpha = 0.76f) else Color.White.copy(alpha = 0.78f),
                             modifier = Modifier
                                 .offset(y = 0.8.dp)
                                 .size(homeIconSize)
@@ -624,9 +610,9 @@ private fun LiquidNavTabItem(
     )
     val labelShadow = remember(isDark) {
         Shadow(
-            color = if (isDark) Color.Black.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.78f),
+            color = if (isDark) Color.Black.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.84f),
             offset = Offset(0f, 1f),
-            blurRadius = 4.5f
+            blurRadius = 5.5f
         )
     }
     val iconSize = if (compact) 21.dp else 23.dp
@@ -651,7 +637,7 @@ private fun LiquidNavTabItem(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (isDark) Color.Black.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.56f),
+                tint = if (isDark) Color.Black.copy(alpha = 0.76f) else Color.White.copy(alpha = 0.78f),
                 modifier = Modifier
                     .offset(y = 0.8.dp)
                     .size(iconSize)

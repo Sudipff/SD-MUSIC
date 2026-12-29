@@ -2,13 +2,16 @@ package com.sdmusic.app
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FieldValue
 import com.sdmusic.app.data.firestore.GuestSyncCorrectionMode
 import com.sdmusic.app.data.firestore.ListenTogetherPlaybackSnapshot
+import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.firestore.ListenTogetherSessionStore
 import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.player.ListenTogetherSessionManager
 import com.sdmusic.app.ui.components.QrCodeGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -236,5 +239,36 @@ class ListenTogetherTest {
     @Test
     fun listenTogetherRoomEnforcesMaxEightParticipants() {
         assertEquals(8, ListenTogetherRoomDoc.MAX_PARTICIPANTS)
+    }
+
+    @Test
+    fun sessionManager_onAuthUnavailable_preservesPersistedSession_andSignOutClearsIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val app = context.applicationContext as SdMusicApplication
+        val store = ListenTogetherSessionStore(context)
+        store.save("ROOM8899", ListenTogetherRole.ADMIN, "HostUser")
+
+        val manager = ListenTogetherSessionManager(
+            listenTogetherRepository = ListenTogetherRepository(context),
+            playerController = app.playerController,
+            networkMonitor = app.networkMonitor,
+            authClient = app.authClient,
+            sessionStore = store
+        )
+
+        // Passive null auth (cold start / token refresh / post-app-update relaunch) must keep persisted room
+        manager.onAuthUnavailable()
+        val preserved = store.load()
+        assertNotNull(preserved)
+        assertEquals("ROOM8899", preserved?.roomCode)
+        assertEquals(ListenTogetherRole.ADMIN, preserved?.role)
+        assertFalse(manager.hasActiveRoom)
+
+        // Explicit sign-out clears persisted room
+        manager.onAuthSignedOut()
+        assertNull(store.load())
     }
 }

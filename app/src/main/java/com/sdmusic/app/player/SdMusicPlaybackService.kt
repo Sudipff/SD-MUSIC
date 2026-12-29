@@ -73,6 +73,8 @@ interface PlaybackActionDelegate {
     fun isInternalPlayInProgress(): Boolean = false
     fun isUserPaused(): Boolean = false
     fun isRecoveryPending(): Boolean = false
+    fun isErrorRecoveryPending(): Boolean = false
+    fun isAwaitingPlaybackStart(): Boolean = false
     fun hasActiveListenTogetherRoom(): Boolean = false
     fun isListenTogetherGuestLocked(): Boolean = false
     fun isLocalOrFullyCachedPlayback(): Boolean = false
@@ -165,7 +167,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             val isTransitioning = delegate?.isTransitioningTrack() == true
             val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
                 delegate?.isMidSongBufferingRecovering() == true ||
-                delegate?.isRecoveryPending() == true
+                delegate?.isRecoveryPending() == true ||
+                delegate?.isErrorRecoveryPending() == true
             val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && rawPlayer.mediaItemCount > 0
             val awaitingNextOnEnd = rawPlayer.playbackState == Player.STATE_ENDED &&
                 delegate?.hasActiveTrack() == true &&
@@ -579,6 +582,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     delegate?.isSeekRecovering() != true &&
                     delegate?.isMidSongBufferingRecovering() != true &&
                     delegate?.isRecoveryPending() != true &&
+                    delegate?.isErrorRecoveryPending() != true &&
                     !awaitingNextOnEnd
                 ) {
                     cancelKeepAliveTick()
@@ -661,7 +665,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val isTransitioning = delegate?.isTransitioningTrack() == true
         val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
             delegate?.isMidSongBufferingRecovering() == true ||
-            delegate?.isRecoveryPending() == true
+            delegate?.isRecoveryPending() == true ||
+            delegate?.isErrorRecoveryPending() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && (rawPlayer?.mediaItemCount ?: 0) > 0
         val awaitingNextOnEnd = rawPlayer?.playbackState == Player.STATE_ENDED &&
             delegate?.hasActiveTrack() == true &&
@@ -782,7 +787,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val isTransitioning = delegate?.isTransitioningTrack() == true
         val isBufferingRecovering = delegate?.isSeekRecovering() == true ||
             delegate?.isMidSongBufferingRecovering() == true ||
-            delegate?.isRecoveryPending() == true
+            delegate?.isRecoveryPending() == true ||
+            delegate?.isErrorRecoveryPending() == true
         val hasActiveTrack = delegate?.hasActiveTrack() == true
         val hasLoadedActiveTrack = hasActiveTrack && rawPlayer.mediaItemCount > 0
         val awaitingNextOnEnd = rawPlayer.playbackState == Player.STATE_ENDED &&
@@ -906,7 +912,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val session = mediaSession ?: return
         val player = session.player
         val delegate = playbackDelegate()
-        val isTransitioning = delegate?.isTransitioningTrack() == true || delegate?.isAutoAdvancingOnEnd() == true
+        val isTransitioning = delegate?.isTransitioningTrack() == true ||
+            delegate?.isAutoAdvancingOnEnd() == true ||
+            delegate?.isErrorRecoveryPending() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player.mediaItemCount > 0
         if (!isTransitioning && !hasLoadedActiveTrack && player.mediaItemCount == 0 && player.playbackState == Player.STATE_IDLE) {
             return
@@ -976,7 +984,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             return
         }
         val isTransitioning = delegate?.isTransitioningTrack() == true
-        val isRecoveryPending = delegate?.isRecoveryPending() == true
+        val isRecoveryPending = delegate?.isRecoveryPending() == true || delegate?.isErrorRecoveryPending() == true
         val hasLoadedActiveTrack = delegate?.hasActiveTrack() == true && player != null && player.mediaItemCount > 0
         val awaitingNextOnEnd = player?.playbackState == Player.STATE_ENDED &&
             delegate?.hasActiveTrack() == true &&
@@ -1096,11 +1104,15 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         private fun isSmoothTransitionMaskActive(): Boolean {
             val delegate = delegateProvider() ?: return false
-            val advancing = delegate.isTransitioningTrack() ||
-                (super.getPlaybackState() == STATE_ENDED && delegate.isAutoAdvancingOnEnd())
-            return advancing &&
-                delegate.hasActiveTrack() &&
-                !delegate.isUserPaused() &&
+            if (!delegate.hasActiveTrack() || delegate.isUserPaused()) return false
+            if (delegate.isTransitioningTrack() || delegate.isErrorRecoveryPending()) {
+                return true
+            }
+            if (delegate.isAwaitingPlaybackStart() && super.getPlayerError() == null) {
+                return true
+            }
+            return super.getPlaybackState() == STATE_ENDED &&
+                delegate.isAutoAdvancingOnEnd() &&
                 super.getPlayerError() == null
         }
 

@@ -3,6 +3,8 @@ package com.sdmusic.app.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,18 +31,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -54,8 +66,10 @@ import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.pressScale
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.LocalLiquidGlassOpacity
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -79,10 +93,51 @@ fun MiniPlayerBar(
     val isDark = isSdDarkTheme()
     val artworkUrl = resolvePreferredTrackArtworkUrl(track.thumbnail, playerState.songDetails?.thumbnail)
     val displayTitle = playerState.songDetails?.title ?: track.title
+    val rawOpacity = LocalLiquidGlassOpacity.current
+    val glassOpacity = if (rawOpacity.isFinite()) rawOpacity.coerceIn(0f, 1f) else 0.14f
+    val scrimFactor = (1f - (glassOpacity / 0.85f)).coerceIn(0.30f, 1f)
+    val legibilityScrimBrush = remember(isDark, scrimFactor) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFF070B14).copy(alpha = (0.50f * scrimFactor).coerceIn(0.18f, 0.54f)),
+                    0.50f to Color(0xFF080D18).copy(alpha = (0.62f * scrimFactor).coerceIn(0.24f, 0.64f)),
+                    1.00f to Color(0xFF050810).copy(alpha = (0.56f * scrimFactor).coerceIn(0.20f, 0.58f))
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFF8FAFC).copy(alpha = (0.54f * scrimFactor).coerceIn(0.20f, 0.58f)),
+                    0.50f to Color(0xFFF8FAFC).copy(alpha = (0.66f * scrimFactor).coerceIn(0.26f, 0.68f)),
+                    1.00f to Color(0xFFF1F5F9).copy(alpha = (0.58f * scrimFactor).coerceIn(0.22f, 0.62f))
+                )
+            )
+        }
+    }
     val primaryTextColor = if (isDark) Color.White else Color(0xFF090F1E)
-    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.74f) else Color(0xFF334155)
+    val secondaryTextColor = if (isDark) Color.White.copy(alpha = 0.86f) else Color(0xFF1E293B)
+    val textShadow = remember(isDark) {
+        Shadow(
+            color = if (isDark) Color.Black.copy(alpha = 0.84f) else Color.White.copy(alpha = 0.80f),
+            offset = Offset(0f, 1f),
+            blurRadius = 4f
+        )
+    }
+    val iconShadowColor = if (isDark) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.76f)
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnNext by rememberUpdatedState(onNext)
+    val currentOnPrevious by rememberUpdatedState(onPrevious)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val maxVisualDragPx = with(density) { 46.dp.toPx() }
+    val switchThresholdPx = with(density) { 42.dp.toPx() }
+    val dismissThresholdPx = with(density) { 40.dp.toPx() }
+    val dragOffsetX = remember { Animatable(0f) }
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
+    var thresholdHapticFired by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -109,45 +164,98 @@ fun MiniPlayerBar(
                     start = outerHPad + dockedStartPadding,
                     end = outerHPad + dockedEndPadding
                 )
+                .graphicsLayer {
+                    val x = dragOffsetX.value
+                    if (abs(x) > 0.1f) {
+                        translationX = x * 0.42f
+                        val pullRatio = (abs(x) / maxVisualDragPx).coerceIn(0f, 1f)
+                        val s = 1f - (0.016f * pullRatio)
+                        scaleX = s
+                        scaleY = s
+                    }
+                }
                 .pressScale(cardInteraction, pressedScale = 0.985f)
-                .pointerInput(track.videoId) {
+                .pointerInput(switchThresholdPx, maxVisualDragPx, dismissThresholdPx) {
                     detectDragGestures(
                         onDragStart = {
                             dragAccumX = 0f
                             dragAccumY = 0f
+                            thresholdHapticFired = false
                         },
                         onDragEnd = {
-                            if (dragAccumY > 65f && abs(dragAccumY) > abs(dragAccumX)) {
-                                onDismiss()
-                            } else if (dragAccumX < -90f) {
-                                onNext()
-                            } else if (dragAccumX > 90f) {
-                                onPrevious()
-                            }
+                            val finalX = dragAccumX
+                            val finalY = dragAccumY
+                            val isVerticalDismiss = finalY > dismissThresholdPx && abs(finalY) > abs(finalX)
+                            val isHorizontalSwitch = abs(finalX) >= switchThresholdPx && abs(finalX) >= abs(finalY)
                             dragAccumX = 0f
                             dragAccumY = 0f
+                            thresholdHapticFired = false
+                            coroutineScope.launch {
+                                dragOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = if (isHorizontalSwitch) Spring.StiffnessMediumLow else Spring.StiffnessMedium
+                                    )
+                                )
+                            }
+                            when {
+                                isVerticalDismiss -> currentOnDismiss()
+                                isHorizontalSwitch && finalX < 0f -> currentOnNext()
+                                isHorizontalSwitch && finalX > 0f -> currentOnPrevious()
+                            }
                         },
                         onDragCancel = {
                             dragAccumX = 0f
                             dragAccumY = 0f
+                            thresholdHapticFired = false
+                            coroutineScope.launch {
+                                dragOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                            }
                         },
                         onDrag = { _, dragAmount ->
                             dragAccumX += dragAmount.x
                             dragAccumY += dragAmount.y
+                            if (abs(dragAccumX) >= abs(dragAccumY) * 0.85f) {
+                                val absX = abs(dragAccumX)
+                                val damped = maxVisualDragPx * (absX / (absX + maxVisualDragPx * 0.85f))
+                                val visualTarget = if (dragAccumX >= 0f) damped else -damped
+                                coroutineScope.launch {
+                                    dragOffsetX.snapTo(visualTarget)
+                                }
+                                val passedThreshold = absX >= switchThresholdPx
+                                if (passedThreshold && !thresholdHapticFired) {
+                                    thresholdHapticFired = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else if (!passedThreshold) {
+                                    thresholdHapticFired = false
+                                }
+                            } else if (abs(dragOffsetX.value) > 0.5f) {
+                                coroutineScope.launch {
+                                    dragOffsetX.snapTo(0f)
+                                }
+                            }
                         }
                     )
                 }
                 .testTag("mini_player_glass_bar"),
             shape = RoundedCornerShape(15.dp),
             shadowElevation = 13.dp,
-            frostedAlpha = if (isDark) 0.16f else 0.26f,
-            specularStrength = 1.26f,
+            frostedAlpha = if (isDark) 0.24f else 0.34f,
+            specularStrength = if (isDark) 1.05f else 1.26f,
             backdropBlurState = backdropBlurState,
             blurRadius = 22.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(legibilityScrimBrush)
                     .clickable(
                         interactionSource = cardInteraction,
                         indication = LocalIndication.current,
@@ -158,6 +266,12 @@ fun MiniPlayerBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp)
+                        .graphicsLayer {
+                            val x = dragOffsetX.value
+                            if (abs(x) > 0.1f) {
+                                translationX = x * 0.58f
+                            }
+                        }
                         .padding(
                             start = if (isNarrow) 8.dp else 10.dp,
                             end = if (isNarrow) 2.dp else 6.dp,
@@ -202,7 +316,8 @@ fun MiniPlayerBar(
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = if (isVeryNarrow) 13.5.sp else 14.5.sp,
                                 lineHeight = 17.sp,
-                                lineHeightStyle = compactLineHeightStyle
+                                lineHeightStyle = compactLineHeightStyle,
+                                shadow = textShadow
                             ),
                             fontWeight = FontWeight.SemiBold,
                             color = primaryTextColor,
@@ -214,7 +329,8 @@ fun MiniPlayerBar(
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = if (isVeryNarrow) 11.5.sp else 12.sp,
                                 lineHeight = 14.sp,
-                                lineHeightStyle = compactLineHeightStyle
+                                lineHeightStyle = compactLineHeightStyle,
+                                shadow = textShadow
                             ),
                             color = secondaryTextColor,
                             maxLines = 1,
@@ -237,12 +353,22 @@ fun MiniPlayerBar(
                                 .pressScale(likeInteraction, pressedScale = 0.88f)
                                 .testTag("mini_player_like_button")
                         ) {
-                            Icon(
-                                imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = if (isLiked) "Remove from liked" else "Like song",
-                                tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = iconShadowColor,
+                                    modifier = Modifier
+                                        .offset(y = 0.8.dp)
+                                        .size(20.dp)
+                                )
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isLiked) "Remove from liked" else "Like song",
+                                    tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         val playInteraction = remember { MutableInteractionSource() }
@@ -272,18 +398,38 @@ fun MiniPlayerBar(
                                         modifier = Modifier.size(19.dp),
                                         strokeWidth = 2.dp
                                     )
-                                    1 -> Icon(
-                                        imageVector = Icons.Rounded.Pause,
-                                        contentDescription = "Pause",
-                                        tint = primaryTextColor,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play",
-                                        tint = primaryTextColor,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                                    1 -> Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            tint = iconShadowColor,
+                                            modifier = Modifier
+                                                .offset(y = 0.8.dp)
+                                                .size(24.dp)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = "Pause",
+                                            tint = primaryTextColor,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    else -> Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = iconShadowColor,
+                                            modifier = Modifier
+                                                .offset(y = 0.8.dp)
+                                                .size(24.dp)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play",
+                                            tint = primaryTextColor,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -296,12 +442,22 @@ fun MiniPlayerBar(
                                 .pressScale(closeInteraction, pressedScale = 0.88f)
                                 .testTag("mini_player_close_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close player",
-                                tint = primaryTextColor.copy(alpha = 0.84f),
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = iconShadowColor,
+                                    modifier = Modifier
+                                        .offset(y = 0.8.dp)
+                                        .size(20.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close player",
+                                    tint = primaryTextColor.copy(alpha = 0.94f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -387,11 +387,7 @@ fun TrackOptionsBottomSheet(
                 textColor = primaryText,
                 tag = "track_opt_share",
                 onClick = {
-                    val shareLink = com.sdmusic.app.data.deeplink.DeepLinkParser.buildTrackLink(
-                        videoId = track.videoId,
-                        title = track.title,
-                        artist = track.artist
-                    )
+                    val shareLink = "https://music.youtube.com/watch?v=${track.videoId}"
                     val shareText = "${track.title} - ${track.artist}\n$shareLink"
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"

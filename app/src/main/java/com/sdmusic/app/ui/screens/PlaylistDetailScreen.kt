@@ -14,7 +14,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,11 +78,13 @@ fun PlaylistDetailScreen(
     onDownloadPlaylist: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
     onPausePlaylistDownload: ((playlistId: String) -> Unit)? = null,
     onResumePlaylistDownload: ((playlistId: String) -> Unit)? = null,
-    onCancelPlaylistDownload: ((playlistId: String) -> Unit)? = null
+    onCancelPlaylistDownload: ((playlistId: String) -> Unit)? = null,
+    scrollToActiveTrackToken: Int = 0
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
     val headerScrollFraction = rememberHeaderScrollFraction(listState)
+    val density = LocalDensity.current
     val isDark = isSdDarkTheme()
     val baseBgColor = MaterialTheme.colorScheme.background
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -212,6 +217,23 @@ fun PlaylistDetailScreen(
 
                 2 -> {
                     if (playlistDetails == null) return@AnimatedContent
+                    var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(scrollToActiveTrackToken, playlistDetails.playlistId, visibleTracksAll.size, activeVideoId) {
+                        if (scrollToActiveTrackToken > 0 &&
+                            scrollToActiveTrackToken != lastHandledScrollToken &&
+                            activeVideoId != null
+                        ) {
+                            val targetIdx = visibleTracksAll.indexOfFirst { it.videoId == activeVideoId }
+                            if (targetIdx >= 0) {
+                                if (searchQuery.isNotBlank() && filteredTracks.none { it.videoId == activeVideoId }) {
+                                    searchQuery = ""
+                                }
+                                lastHandledScrollToken = scrollToActiveTrackToken
+                                val topOffsetPx = with(density) { (effectiveHeaderTopPad + 12.dp).roundToPx() }
+                                listState.scrollToItem(index = targetIdx + 1, scrollOffset = -topOffsetPx)
+                            }
+                        }
+                    }
                     val pullRefreshState = rememberPullToRefreshState()
                     val displayTrackCount = if (visibleTracksAll.size != playlistDetails.tracks.size) {
                         "${visibleTracksAll.size} ${if (visibleTracksAll.size == 1) "track" else "tracks"}"

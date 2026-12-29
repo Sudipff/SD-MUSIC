@@ -2045,6 +2045,111 @@ class BackgroundPlaybackBehaviorTest {
         assertEquals(0L, prefsRepository.getLocalPreferencesUpdatedAtMs())
     }
 
+    @Test
+    fun forwardingPlayer_keepsPlayingSteadyDuringErrorRecoveryAndAutoSkipEvenWhenRawPlayerHasError() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            errorRecoveryPending = true
+        )
+        createTestService(delegate)
+        val forwardingPlayer = SdMusicPlaybackService.activePlayerFlow.value!!
+        val rawPlayer = SdMusicPlaybackService.unwrapPlayer(forwardingPlayer) as ExoPlayer
+
+        // Simulate raw ExoPlayer hitting a stream error while auto-skip / recovery runs
+        val failingSource = object : androidx.media3.exoplayer.source.BaseMediaSource() {
+            override fun prepareSourceInternal(mediaTransferListener: androidx.media3.datasource.TransferListener?) = Unit
+            override fun maybeThrowSourceInfoRefreshError() {
+                throw HttpDataSource.InvalidResponseCodeException(
+                    403,
+                    "Forbidden",
+                    null,
+                    emptyMap(),
+                    DataSpec(android.net.Uri.parse("https://example.com/bad.m4a")),
+                    ByteArray(0)
+                )
+            }
+            override fun createPeriod(
+                id: MediaSource.MediaPeriodId,
+                allocator: androidx.media3.exoplayer.upstream.Allocator,
+                startPositionUs: Long
+            ): androidx.media3.exoplayer.source.MediaPeriod {
+                throw UnsupportedOperationException()
+            }
+            override fun releasePeriod(mediaPeriod: androidx.media3.exoplayer.source.MediaPeriod) = Unit
+            override fun releaseSourceInternal() = Unit
+            override fun getMediaItem(): MediaItem = MediaItem.fromUri("https://example.com/bad.m4a")
+        }
+        rawPlayer.setMediaSource(failingSource)
+        rawPlayer.prepare()
+        rawPlayer.playWhenReady = true
+        repeat(40) {
+            if (rawPlayer.playerError != null) return@repeat
+            Thread.sleep(25L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        assertNotNull("Raw player should hold the PlaybackException", rawPlayer.playerError)
+        assertFalse(rawPlayer.isPlaying)
+
+        // During error recovery and next-track stream loading, ForwardingPlayer stays playing/ready
+        assertTrue(forwardingPlayer.isPlaying)
+        assertTrue(forwardingPlayer.playWhenReady)
+        assertEquals(Player.STATE_READY, forwardingPlayer.playbackState)
+
+        delegate.errorRecoveryPending = false
+        delegate.transitioning = true
+        assertTrue(forwardingPlayer.isPlaying)
+        assertEquals(Player.STATE_READY, forwardingPlayer.playbackState)
+
+        // Explicit user pause immediately drops the mask even if rawPlayer still holds an error
+        delegate.userPaused = true
+        assertFalse(forwardingPlayer.isPlaying)
+
+        // Recovery settled onto final playbackError (transitioning=false, errorRecoveryPending=false)
+        delegate.userPaused = false
+        delegate.transitioning = false
+        delegate.errorRecoveryPending = false
+        assertFalse(forwardingPlayer.isPlaying)
+    }
+
+    @Test
+    fun musicPlayerController_errorRecoveryPendingRespectsUserPauseAndFinalError() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val t1 = com.sdmusic.app.data.model.QueueTrack("dQw4w9WgXcQ", "Song 1", "Artist 1", durationSeconds = 180)
+            val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+            val errRecoveryField = controller.javaClass.getDeclaredField("isErrorRecoveryInFlight").apply { isAccessible = true }
+            val userPausedField = controller.javaClass.getDeclaredField("userPausedPlayback").apply { isAccessible = true }
+
+            stateFlow.value = stateFlow.value.copy(activeTrack = t1, playbackError = null)
+            errRecoveryField.setBoolean(controller, true)
+            userPausedField.setBoolean(controller, false)
+            assertTrue(controller.isErrorRecoveryPending())
+
+            // Once user pauses or final error settles, isErrorRecoveryPending stops masking
+            userPausedField.setBoolean(controller, true)
+            assertFalse(controller.isErrorRecoveryPending())
+
+            userPausedField.setBoolean(controller, false)
+            stateFlow.value = stateFlow.value.copy(
+                playbackError = com.sdmusic.app.data.model.PlaybackError(
+                    code = com.sdmusic.app.data.model.PlaybackErrorCode.UNAVAILABLE,
+                    message = "Unavailable",
+                    recoverable = false
+                )
+            )
+            assertFalse(controller.isErrorRecoveryPending())
+        } finally {
+            controller.release()
+        }
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
@@ -2076,7 +2181,9 @@ class BackgroundPlaybackBehaviorTest {
         var maskMidSongBufferingAsPlaying: Boolean = false,
         var retryOnPlay: Boolean = false,
         var userPaused: Boolean = false,
-        var recoveryPending: Boolean = false
+        var recoveryPending: Boolean = false,
+        var errorRecoveryPending: Boolean = false,
+        var awaitingPlaybackStart: Boolean = false
     ) : PlaybackActionDelegate {
         var stopOnTaskRemovedCount = 0
             private set
@@ -2104,6 +2211,8 @@ class BackgroundPlaybackBehaviorTest {
         override fun isInternalPlayInProgress(): Boolean = internalPlay
         override fun isUserPaused(): Boolean = userPaused
         override fun isRecoveryPending(): Boolean = recoveryPending
+        override fun isErrorRecoveryPending(): Boolean = errorRecoveryPending
+        override fun isAwaitingPlaybackStart(): Boolean = awaitingPlaybackStart
         override fun onExternalPlayFromSession() {
             externalPlayCount += 1
         }

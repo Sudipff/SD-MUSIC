@@ -169,6 +169,7 @@ open class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(AppUpdateManager.EXTRA_JUST_UPDATED, false)) {
             intent.removeExtra(AppUpdateManager.EXTRA_JUST_UPDATED)
             musicViewModel.onAppResumedForUpdate(this)
+            musicViewModel.onAppEnteredForeground()
         }
         if (intent.getBooleanExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS, false)) {
             intent.removeExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS)

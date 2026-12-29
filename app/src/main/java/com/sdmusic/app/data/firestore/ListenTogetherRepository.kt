@@ -23,6 +23,9 @@ class ListenTogetherRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    class RoomNotFoundOrEndedException(message: String) : IllegalStateException(message)
+    class RoomFullException(message: String) : IllegalStateException(message)
+
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -114,6 +117,9 @@ class ListenTogetherRepository(
             }
             val finalCode = createdCode
                 ?: throw IllegalStateException("Could not allocate a unique room code. Please try again.")
+            runCatching {
+                cleanupExitedOrEmptyHostedRooms(excludeRoomCodes = setOf(finalCode))
+            }.onFailure { if (it is CancellationException) throw it }
             val snapshot = roomsCollection().document(finalCode).get().await()
             val room = snapshot.toObject(
                 ListenTogetherRoomDoc::class.java,
@@ -175,7 +181,7 @@ class ListenTogetherRepository(
             db.runTransaction { tx ->
                 val snap = tx.get(docRef)
                 if (!snap.exists()) {
-                    throw IllegalStateException("Room $cleanCode was not found.")
+                    throw RoomNotFoundOrEndedException("Room $cleanCode was not found.")
                 }
                 val room = snap.toObject(
                     ListenTogetherRoomDoc::class.java,
@@ -183,7 +189,10 @@ class ListenTogetherRepository(
                 ) ?: throw IllegalStateException("Unable to read room $cleanCode.")
 
                 if (room.status != "active") {
-                    throw IllegalStateException("This room has already ended.")
+                    if (room.hostUid == uid) {
+                        tx.delete(docRef)
+                    }
+                    throw RoomNotFoundOrEndedException("This room has already ended.")
                 }
 
                 val currentMembers = room.parsedParticipants()
@@ -191,6 +200,7 @@ class ListenTogetherRepository(
                     .toMutableList()
                 val isHost = room.hostUid == uid
                 val existingIndex = currentMembers.indexOfFirst { it.uid == uid }
+                val alreadyInRoom = existingIndex >= 0 || isHost || uid in room.participantUids
                 if (existingIndex >= 0) {
                     val prev = currentMembers[existingIndex]
                     currentMembers[existingIndex] = prev.copy(
@@ -200,23 +210,27 @@ class ListenTogetherRepository(
                     )
                 } else {
                     val distinctUids = (currentMembers.map { it.uid } + room.participantUids).distinct()
-                    if (currentMembers.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS ||
-                        distinctUids.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS
+                    if (!alreadyInRoom &&
+                        (currentMembers.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS ||
+                            distinctUids.size >= ListenTogetherRoomDoc.MAX_PARTICIPANTS)
                     ) {
-                        throw IllegalStateException("Room is full (max ${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listeners).")
+                        throw RoomFullException("Room is full (max ${ListenTogetherRoomDoc.MAX_PARTICIPANTS} listeners).")
                     }
-                    currentMembers.add(
-                        ListenTogetherParticipant(
-                            uid = uid,
-                            displayName = cleanName,
-                            role = if (isHost) "admin" else "guest",
-                            joinedAtMs = System.currentTimeMillis(),
-                            syncPaused = false
-                        )
+                    val restoredMember = ListenTogetherParticipant(
+                        uid = uid,
+                        displayName = cleanName,
+                        role = if (isHost) "admin" else "guest",
+                        joinedAtMs = System.currentTimeMillis(),
+                        syncPaused = false
                     )
+                    if (isHost) {
+                        currentMembers.add(0, restoredMember)
+                    } else {
+                        currentMembers.add(restoredMember)
+                    }
                 }
 
-                val newUids = currentMembers.map { it.uid }
+                val newUids = currentMembers.map { it.uid }.distinct()
                 val updateMap = mutableMapOf<String, Any>(
                     "participantUids" to newUids,
                     "participants" to currentMembers.map { it.toFirestoreMap() },
@@ -291,39 +305,50 @@ class ListenTogetherRepository(
                 val room = snap.toObject(
                     ListenTogetherRoomDoc::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ) ?: return@runTransaction
-                if (room.status != "active") return@runTransaction
-                if (room.hostUid == uid) {
-                    tx.update(docRef, ListenTogetherRoomDoc.toCloseRoomMap())
-                } else {
-                    val remaining = room.parsedParticipants().filterNot { it.uid == uid }
-                    val ensured = if (remaining.any { it.uid == room.hostUid }) {
-                        remaining
-                    } else {
-                        listOf(
-                            ListenTogetherParticipant(
-                                uid = room.hostUid,
-                                displayName = room.hostName.ifBlank { "Host" },
-                                role = "admin",
-                                joinedAtMs = room.syncEpochMs
-                            )
-                        ) + remaining
-                    }
-                    tx.update(
-                        docRef,
-                        mapOf(
-                            "participantUids" to ensured.map { it.uid }.distinct(),
-                            "participants" to ensured.map { it.toFirestoreMap() },
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                )
+                if (room == null) {
+                    tx.delete(docRef)
+                    return@runTransaction
                 }
+                if (room.hostUid == uid) {
+                    // Exited rooms must be removed from Firestore instead of leaving closed tombstones.
+                    tx.delete(docRef)
+                    return@runTransaction
+                }
+                if (room.status != "active") {
+                    return@runTransaction
+                }
+                val remaining = room.parsedParticipants().filterNot { it.uid == uid }
+                if (remaining.isEmpty()) {
+                    tx.delete(docRef)
+                    return@runTransaction
+                }
+                val ensured = if (remaining.any { it.uid == room.hostUid }) {
+                    remaining
+                } else {
+                    listOf(
+                        ListenTogetherParticipant(
+                            uid = room.hostUid,
+                            displayName = room.hostName.ifBlank { "Host" },
+                            role = "admin",
+                            joinedAtMs = room.syncEpochMs
+                        )
+                    ) + remaining
+                }
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "participantUids" to ensured.map { it.uid }.distinct(),
+                        "participants" to ensured.map { it.toFirestoreMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -335,13 +360,65 @@ class ListenTogetherRepository(
             requireUid()
             if (!ListenTogetherRoomDoc.isValidRoomCode(cleanCode)) return Result.success(Unit)
             roomsCollection().document(cleanCode)
-                .update(ListenTogetherRoomDoc.toCloseRoomMap())
+                .delete()
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Automatically removes any exited (closed) or empty/unjoined hosted rooms from Firestore,
+     * while preserving [excludeRoomCodes] and any active room where other listeners are present.
+     */
+    suspend fun cleanupExitedOrEmptyHostedRooms(
+        excludeRoomCodes: Set<String> = emptySet()
+    ): Result<Int> {
+        val docPath = "listen_together_rooms"
+        return try {
+            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(0)
+            val normalizedExcluded = excludeRoomCodes
+                .map { ListenTogetherRoomDoc.normalizeRoomCodeInput(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val snaps = roomsCollection()
+                .whereEqualTo("hostUid", uid)
+                .get()
+                .await()
+            var removedCount = 0
+            for (snap in snaps.documents) {
+                val docCode = ListenTogetherRoomDoc.normalizeRoomCodeInput(snap.id)
+                val room = snap.toObject(
+                    ListenTogetherRoomDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                val isClosed = room == null || room.status != "active"
+                val participantIds = if (room == null) {
+                    emptyList()
+                } else {
+                    (room.parsedParticipants().map { it.uid } + room.participantUids).distinct()
+                }
+                val hasOtherListeners = participantIds.any { it != uid }
+                val isAbandonedEmptyRoom = participantIds.isEmpty() ||
+                    (!hasOtherListeners && docCode !in normalizedExcluded)
+                if (isClosed || isAbandonedEmptyRoom) {
+                    runCatching {
+                        snap.reference.delete().await()
+                        removedCount += 1
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }
+                }
+            }
+            Result.success(removedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

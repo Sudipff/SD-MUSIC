@@ -32,7 +32,7 @@ class ListenTogetherSessionStore(context: Context) : ListenTogetherSessionStorag
                 .putString(KEY_ROOM_CODE, LocalDataCipher.encrypt(cleanCode))
                 .putString(KEY_ROLE, LocalDataCipher.encrypt(role.wireValue))
                 .putString(KEY_DISPLAY_NAME, LocalDataCipher.encrypt(cleanName))
-                .apply()
+                .commit()
         }
     }
 
@@ -76,7 +76,7 @@ class ListenTogetherSessionStore(context: Context) : ListenTogetherSessionStorag
                 .remove(KEY_ROOM_CODE)
                 .remove(KEY_ROLE)
                 .remove(KEY_DISPLAY_NAME)
-                .apply()
+                .commit()
         }
     }
 

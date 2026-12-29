@@ -80,12 +80,22 @@ import java.util.Locale
 private val LIBRARY_SKY_PILL = Color(0xFF8FD3FE)
 private val LIBRARY_SKY_TEXT = Color(0xFF0A1622)
 
-private enum class LibraryFilter(val label: String) {
+enum class LibraryFilter(val label: String) {
     PLAYLISTS("Playlists"),
     LIKED("Liked"),
     DOWNLOADS("Downloads"),
     HISTORY("History")
 }
+
+@Immutable
+data class LibraryFocusTarget(
+    val filter: LibraryFilter = LibraryFilter.PLAYLISTS,
+    val userPlaylistId: String? = null,
+    val downloadedPlaylistId: String? = null,
+    val keepYouTubePlaylistOpen: Boolean = false,
+    val targetVideoId: String? = null,
+    val token: Int = 0
+)
 
 @Composable
 fun LibraryScreen(
@@ -131,7 +141,8 @@ fun LibraryScreen(
     onClearHistory: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
-    openDownloadsToken: Int = 0
+    openDownloadsToken: Int = 0,
+    libraryFocusTarget: LibraryFocusTarget = LibraryFocusTarget()
 ) {
     val isDark = isSdDarkTheme()
     val hapticFeedback = LocalHapticFeedback.current
@@ -150,6 +161,26 @@ fun LibraryScreen(
             openDownloadedPlaylistId = null
             if (youTubeState.selectedPlaylist != null) {
                 onCloseYouTubePlaylist()
+            }
+        }
+    }
+    var lastHandledFocusToken by remember { mutableIntStateOf(0) }
+    var pendingCollectionScrollToken by remember { mutableIntStateOf(0) }
+    var lastHandledCollectionScrollToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(libraryFocusTarget.token) {
+        if (libraryFocusTarget.token > 0 && libraryFocusTarget.token != lastHandledFocusToken) {
+            lastHandledFocusToken = libraryFocusTarget.token
+            selectedFilterName = libraryFocusTarget.filter.name
+            openPlaylistId = libraryFocusTarget.userPlaylistId
+            openDownloadedPlaylistId = libraryFocusTarget.downloadedPlaylistId
+            if (!libraryFocusTarget.keepYouTubePlaylistOpen && youTubeState.selectedPlaylist != null) {
+                onCloseYouTubePlaylist()
+            }
+            if (libraryFocusTarget.userPlaylistId == null &&
+                libraryFocusTarget.downloadedPlaylistId == null &&
+                !libraryFocusTarget.keepYouTubePlaylistOpen
+            ) {
+                pendingCollectionScrollToken = libraryFocusTarget.token
             }
         }
     }
@@ -260,6 +291,7 @@ fun LibraryScreen(
                 downloadProgress = downloadProgress,
                 downloadTasks = downloadTasks,
                 bottomClearance = bottomClearance,
+                scrollToTrackToken = if (libraryFocusTarget.keepYouTubePlaylistOpen) libraryFocusTarget.token else 0,
                 onBack = onCloseYouTubePlaylist,
                 onPlayTracks = { tr, idx ->
                     onPlayCollectionTracks(
@@ -284,6 +316,7 @@ fun LibraryScreen(
                 activeVideoId = activeVideoId,
                 isPlaying = isPlaying,
                 bottomClearance = bottomClearance,
+                scrollToTrackToken = if (libraryFocusTarget.downloadedPlaylistId == openedDownloadedPlaylist.id) libraryFocusTarget.token else 0,
                 onBack = { openDownloadedPlaylistId = null },
                 onPlayTracks = { tr, idx ->
                     onPlayCollectionTracks(
@@ -313,6 +346,7 @@ fun LibraryScreen(
                 downloadProgress = downloadProgress,
                 downloadTasks = downloadTasks,
                 bottomClearance = bottomClearance,
+                scrollToTrackToken = if (libraryFocusTarget.userPlaylistId == openedPlaylist.id) libraryFocusTarget.token else 0,
                 onBack = { openPlaylistId = null },
                 onPlayTracks = { tr, idx ->
                     onPlayCollectionTracks(
@@ -349,6 +383,49 @@ fun LibraryScreen(
             val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
             val libraryListState = rememberLazyListState()
             val headerScrollFraction = rememberHeaderScrollFraction(libraryListState)
+            val focusTargetVid = libraryFocusTarget.targetVideoId ?: activeVideoId
+            LaunchedEffect(
+                pendingCollectionScrollToken,
+                selectedFilter,
+                focusTargetVid,
+                visibleLikedTracks.size,
+                libraryState.offlineTracks.size,
+                visibleHistory.size
+            ) {
+                if (pendingCollectionScrollToken > 0 &&
+                    pendingCollectionScrollToken != lastHandledCollectionScrollToken &&
+                    !focusTargetVid.isNullOrBlank()
+                ) {
+                    val cols = responsive.trackColumns
+                    val listItemIndex: Int? = when (selectedFilter) {
+                        LibraryFilter.LIKED -> {
+                            val idx = visibleLikedTracks.indexOfFirst { it.videoId == focusTargetVid }
+                            if (idx >= 0) 1 + (if (cols >= 2) idx / 2 else idx) else null
+                        }
+                        LibraryFilter.DOWNLOADS -> {
+                            val idx = libraryState.offlineTracks.indexOfFirst { it.track.videoId == focusTargetVid }
+                            if (idx >= 0) {
+                                val hasActiveQueue = downloadTasks.values.any { it.status.isActiveOrPending }
+                                val queueHeaderCount = if (hasActiveQueue || downloadProgress.isNotEmpty()) 1 else 0
+                                val dlPlCount = if (libraryState.downloadedPlaylists.isNotEmpty()) {
+                                    1 + libraryState.downloadedPlaylists.size + 1
+                                } else 0
+                                1 + queueHeaderCount + dlPlCount + (if (cols >= 2) idx / 2 else idx)
+                            } else null
+                        }
+                        LibraryFilter.HISTORY -> {
+                            val slice = visibleHistory.take(UserLibraryRepository.MAX_HISTORY_ENTRIES)
+                            val idx = slice.indexOfFirst { it.track.videoId == focusTargetVid }
+                            if (idx >= 0) 1 + (if (cols >= 2) idx / 2 else idx) else null
+                        }
+                        LibraryFilter.PLAYLISTS -> null
+                    }
+                    if (listItemIndex != null) {
+                        lastHandledCollectionScrollToken = pendingCollectionScrollToken
+                        libraryListState.scrollToItem(listItemIndex)
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -1068,39 +1145,40 @@ fun LibraryScreen(
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                                 label = "library_chip_text_${filter.name}"
                             )
-                            GlossyGlassSurface(
-                                modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 31.dp else 35.dp),
-                                shape = CircleShape,
-                                shadowElevation = if (selected) 3.dp else 6.dp,
-                                frostedAlpha = if (selected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-                                specularStrength = if (selected) 0.45f else 1.15f,
-                                backdropBlurState = headerBlurState,
-                                blurRadius = 18.dp
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Tab) { selectedFilterName = filter.name }
+                                    .testTag("library_filter_${filter.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(pillBg)
-                                        .border(
-                                            width = if (selected) 1.2.dp else 0.dp,
-                                            color = pillBorder,
-                                            shape = CircleShape
-                                        )
-                                        .clickable(role = Role.Tab) { selectedFilterName = filter.name }
-                                        .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp)
-                                        .testTag("library_filter_${filter.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
+                                GlossyGlassSurface(
+                                    modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 31.dp else 35.dp),
+                                    shape = CircleShape,
+                                    shadowElevation = if (selected) 3.dp else 6.dp,
+                                    frostedAlpha = if (selected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+                                    specularStrength = if (selected) 0.45f else 1.15f,
+                                    backdropBlurState = headerBlurState,
+                                    blurRadius = 18.dp,
+                                    surfaceTintColor = pillBg,
+                                    borderColorOverride = if (selected) pillBorder else Color.Unspecified
                                 ) {
-                                    Text(
-                                        text = filter.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = pillTextColor,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = filter.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pillTextColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1396,6 +1474,7 @@ private fun OfflineDownloadedPlaylistDetailView(
     activeVideoId: String?,
     isPlaying: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
+    scrollToTrackToken: Int = 0,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
@@ -1452,6 +1531,24 @@ private fun OfflineDownloadedPlaylistDetailView(
         val trackCountText = "${offlineTracks.size}/${playlist.trackIds.size} offline"
         val listState = rememberLazyListState()
         val headerScrollFraction = rememberHeaderScrollFraction(listState)
+        val density = LocalDensity.current
+        var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+        LaunchedEffect(scrollToTrackToken, activeVideoId, offlineTracks.size) {
+            if (scrollToTrackToken > 0 &&
+                scrollToTrackToken != lastHandledScrollToken &&
+                activeVideoId != null
+            ) {
+                val targetIdx = offlineTracks.indexOfFirst { it.videoId == activeVideoId }
+                if (targetIdx >= 0) {
+                    if (searchQuery.isNotBlank() && filteredTracks.none { it.videoId == activeVideoId }) {
+                        searchQuery = ""
+                    }
+                    lastHandledScrollToken = scrollToTrackToken
+                    val topOffsetPx = with(density) { (statusTopPad + 76.dp).roundToPx() }
+                    listState.scrollToItem(index = targetIdx + 1, scrollOffset = -topOffsetPx)
+                }
+            }
+        }
 
         LazyColumn(
             state = listState,
@@ -1597,6 +1694,7 @@ private fun UserPlaylistDetailView(
     downloadProgress: Map<String, Float> = emptyMap(),
     downloadTasks: Map<String, DownloadTask> = emptyMap(),
     bottomClearance: androidx.compose.ui.unit.Dp,
+    scrollToTrackToken: Int = 0,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onRename: () -> Unit,
@@ -1660,6 +1758,24 @@ private fun UserPlaylistDetailView(
         val trackCountText = "${playlist.tracks.size} ${if (playlist.tracks.size == 1) "track" else "tracks"}"
         val listState = rememberLazyListState()
         val headerScrollFraction = rememberHeaderScrollFraction(listState)
+        val density = LocalDensity.current
+        var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+        LaunchedEffect(scrollToTrackToken, playlist.id, activeVideoId, playlist.tracks.size) {
+            if (scrollToTrackToken > 0 &&
+                scrollToTrackToken != lastHandledScrollToken &&
+                activeVideoId != null
+            ) {
+                val targetIdx = playlist.tracks.indexOfFirst { it.videoId == activeVideoId }
+                if (targetIdx >= 0) {
+                    if (searchQuery.isNotBlank() && filteredTracks.none { it.videoId == activeVideoId }) {
+                        searchQuery = ""
+                    }
+                    lastHandledScrollToken = scrollToTrackToken
+                    val topOffsetPx = with(density) { (statusTopPad + 76.dp).roundToPx() }
+                    listState.scrollToItem(index = targetIdx + 1, scrollOffset = -topOffsetPx)
+                }
+            }
+        }
 
         LazyColumn(
             state = listState,
@@ -2082,6 +2198,7 @@ private fun YouTubePlaylistDetailView(
     downloadProgress: Map<String, Float> = emptyMap(),
     downloadTasks: Map<String, DownloadTask> = emptyMap(),
     bottomClearance: androidx.compose.ui.unit.Dp,
+    scrollToTrackToken: Int = 0,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
@@ -2141,6 +2258,25 @@ private fun YouTubePlaylistDetailView(
         val trackCountText = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
         val listState = rememberLazyListState()
         val headerScrollFraction = rememberHeaderScrollFraction(listState)
+        val density = LocalDensity.current
+        var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+        LaunchedEffect(scrollToTrackToken, playlist.id, activeVideoId, isLoading, tracks.size) {
+            if (scrollToTrackToken > 0 &&
+                scrollToTrackToken != lastHandledScrollToken &&
+                !isLoading &&
+                activeVideoId != null
+            ) {
+                val targetIdx = tracks.indexOfFirst { it.videoId == activeVideoId }
+                if (targetIdx >= 0) {
+                    if (searchQuery.isNotBlank() && filteredTracks.none { it.videoId == activeVideoId }) {
+                        searchQuery = ""
+                    }
+                    lastHandledScrollToken = scrollToTrackToken
+                    val topOffsetPx = with(density) { (statusTopPad + 76.dp).roundToPx() }
+                    listState.scrollToItem(index = targetIdx + 1, scrollOffset = -topOffsetPx)
+                }
+            }
+        }
 
         LazyColumn(
             state = listState,

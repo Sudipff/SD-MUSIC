@@ -542,8 +542,32 @@ test("Listen Together rooms: host create/sync, guest join/leave, hijack rejectio
     })
   );
 
-  // Host can delete room
+  // Host can delete room automatically on exit
   await assertSucceeds(aliceRooms.doc(roomCode).delete());
+
+  // Sole remaining guest (promoted or last participant <= 1) can delete an empty room
+  const soloRoomCode = "SOLO1234";
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listen_together_rooms").doc(soloRoomCode).set({
+      roomCode: soloRoomCode,
+      hostUid: ALICE_UID,
+      hostName: "Sudip",
+      status: "active",
+      playing: false,
+      positionMs: 0,
+      syncEpochMs: 1700000000000,
+      playbackSpeed: 1.0,
+      syncSeq: 1,
+      lastAction: "create",
+      participantUids: [BOB_UID],
+      participants: [
+        { uid: BOB_UID, displayName: "Riya", role: "guest", joinedAtMs: 1700000005000 },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+  await assertSucceeds(bobRooms.doc(soloRoomCode).delete());
 });
 
 test("Listen Together rooms: strictly enforces max 8 participants on server rules", async () => {

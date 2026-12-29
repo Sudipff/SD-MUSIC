@@ -1,6 +1,7 @@
 package com.sdmusic.app
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -1077,5 +1079,44 @@ class AudioStatusAndGlassUiTest {
 
         composeRule.onNodeWithTag("bottom_nav_docked_home_circle").performClick()
         assertTrue(homeClicked)
+    }
+
+    @Test
+    fun liquidBottomNavBar_whenScrollHiddenWithoutActiveTrack_keepsSearchOnHomeAndShowsHomeOnOtherTabs() {
+        var keepSearchOnDock by mutableStateOf(true)
+        var activeTab by mutableStateOf(BottomNavTab.HOME)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(
+                    modifier = Modifier.size(width = 400.dp, height = 100.dp),
+                    contentAlignment = androidx.compose.ui.Alignment.BottomCenter
+                ) {
+                    LiquidBottomNavBar(
+                        activeTab = activeTab,
+                        onSelectHome = {},
+                        onSelectMix = {},
+                        onSelectAnalytics = {},
+                        onSelectLibrary = {},
+                        onSelectSearch = {},
+                        navPillHideProgress = 1f,
+                        keepSearchOnScrollDock = keepSearchOnDock
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("liquid_bottom_nav_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_search_circle").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_nav_docked_home_circle").assertDoesNotExist()
+
+        keepSearchOnDock = false
+        activeTab = BottomNavTab.LIBRARY
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("liquid_bottom_nav_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_search_circle").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_nav_docked_home_circle").assertIsDisplayed()
     }
 }

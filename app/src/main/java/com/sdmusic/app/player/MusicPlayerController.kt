@@ -302,6 +302,8 @@ class MusicPlayerController(
     @Volatile
     private var isPreparingResolvedStream: Boolean = false
     @Volatile
+    private var isErrorRecoveryInFlight: Boolean = false
+    @Volatile
     private var suppressNextExternalSeekCallback: Boolean = false
     @Volatile
     private var consecutiveAutoSkipCount: Int = 0
@@ -710,7 +712,7 @@ class MusicPlayerController(
                 }
             }
             if (_state.value.streamLoading) return
-            isPreparingResolvedStream = false
+            isErrorRecoveryInFlight = true
             bufferingWatchdogJob?.cancel()
             val activeTrack = _state.value.activeTrack
             val isOnline = networkMonitor?.checkCurrentConnectivity() ?: true
@@ -799,8 +801,8 @@ class MusicPlayerController(
                     val seekFloorMs = ((lastSeekTargetSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
                     val resumePosMs = max(currentPlayer()?.currentPosition?.coerceAtLeast(0L) ?: 0L, seekFloorMs)
                     val sessionId = playbackSessionCounter.get()
+                    _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                     scope.launch {
-                        _state.update { it.copy(streamLoading = true, isBuffering = true, playbackError = null) }
                         try {
                             val fresh = withTimeoutOrNull(18_000L) {
                                 repository.getAudioStreams(
@@ -856,6 +858,8 @@ class MusicPlayerController(
                                 consecutiveAutoSkipCount += 1
                                 playNextTrack(fromAutoEnd = false, isAutoSkip = true)
                             } else {
+                                isErrorRecoveryInFlight = false
+                                isPreparingResolvedStream = false
                                 _state.update {
                                     it.copy(
                                         streamLoading = false,
@@ -895,6 +899,14 @@ class MusicPlayerController(
             }
 
             val mapped = ErrorMapper.mapPlaybackException(error, isOnline = isOnline)
+            if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
+                onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
+                if (_state.value.activeTrack?.videoId != activeTrack.videoId) {
+                    return
+                }
+            }
+            isErrorRecoveryInFlight = false
+            isPreparingResolvedStream = false
             if (activeTrack != null && !_state.value.isPlayingOffline && !userPausedPlayback && !isListenTogetherGuest &&
                 (!isOnline || mapped.recoverable)
             ) {
@@ -916,9 +928,7 @@ class MusicPlayerController(
                     playbackError = mapped
                 )
             }
-            if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
-                onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
-            }
+            SdMusicPlaybackService.refreshNotification()
         }
     }
 
@@ -1546,6 +1556,26 @@ class MusicPlayerController(
     override fun isRecoveryPending(): Boolean =
         offlineReconnectJob?.isActive == true && !userPausedPlayback && !isListenTogetherGuest
 
+    override fun isErrorRecoveryPending(): Boolean {
+        val st = _state.value
+        if (st.activeTrack == null || userPausedPlayback || isListenTogetherGuest || st.playbackError != null) {
+            return false
+        }
+        return isErrorRecoveryInFlight || rawPlayer()?.playerError != null
+    }
+
+    override fun isAwaitingPlaybackStart(): Boolean {
+        val st = _state.value
+        if (st.activeTrack == null || userPausedPlayback || isListenTogetherGuest || st.playbackError != null || !expectingAutoPlay) {
+            return false
+        }
+        val inspect = rawPlayer() ?: return false
+        return inspect.playWhenReady &&
+            inspect.playbackState == Player.STATE_READY &&
+            inspect.playerError == null &&
+            inspect.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    }
+
     override fun hasActiveListenTogetherRoom(): Boolean =
         hasActiveListenTogetherRoomProvider?.invoke() == true
 
@@ -1587,6 +1617,7 @@ class MusicPlayerController(
             return
         }
         userPausedPlayback = true
+        isErrorRecoveryInFlight = false
         isAdvancingTrackOnEnd = false
         expectingAutoPlay = false
         autoPlayRecoveryJob?.cancel()
@@ -2235,6 +2266,7 @@ class MusicPlayerController(
         pendingRestoredPositionMs = 0L
         hasCurrentTrackReachedPlayable = false
         isPreparingResolvedStream = false
+        isErrorRecoveryInFlight = false
         isAdvancingTrackOnEnd = false
         clearPrequeuedNextTrackFields()
 
@@ -2337,12 +2369,22 @@ class MusicPlayerController(
             }
             val hasLocalAudio = localOfflineFile != null || localDeviceUri != null
             if (!hasLocalAudio && isTrackHidden?.invoke(track.videoId) == true) {
-                pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                 val err = PlaybackError(
                     code = PlaybackErrorCode.UNAVAILABLE,
                     message = "This track is marked as unplayable.",
                     recoverable = false
                 )
+                onTrackFailed?.invoke(track, err, null)
+                if (_state.value.activeTrack?.videoId != track.videoId || sessionId != playbackSessionCounter.get()) {
+                    return@launch
+                }
+                if (autoPlay && !userPausedPlayback && !isListenTogetherGuest && canAutoSkipToNextTrack()) {
+                    consecutiveAutoSkipCount += 1
+                    playNextTrack(fromAutoEnd = false, isAutoSkip = true)
+                    return@launch
+                }
+                isErrorRecoveryInFlight = false
+                pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                 _state.update {
                     it.copy(
                         streamLoading = false,
@@ -2354,7 +2396,6 @@ class MusicPlayerController(
                     )
                 }
                 SdMusicPlaybackService.refreshNotification()
-                onTrackFailed?.invoke(track, err, null)
                 return@launch
             }
 
@@ -2500,12 +2541,22 @@ class MusicPlayerController(
                         metadataDeferred.cancel()
                         lyricsDeferred.cancel()
                         bufferingWatchdogJob?.cancel()
-                        pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                         val err = PlaybackError(
                             code = PlaybackErrorCode.UNAVAILABLE,
                             message = "This track is marked as unplayable.",
                             recoverable = false
                         )
+                        onTrackFailed?.invoke(track, err, null)
+                        if (_state.value.activeTrack?.videoId != track.videoId || sessionId != playbackSessionCounter.get()) {
+                            return@launch
+                        }
+                        if (autoPlay && !userPausedPlayback && !isListenTogetherGuest && canAutoSkipToNextTrack()) {
+                            consecutiveAutoSkipCount += 1
+                            playNextTrack(fromAutoEnd = false, isAutoSkip = true)
+                            return@launch
+                        }
+                        isErrorRecoveryInFlight = false
+                        pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
                         _state.update {
                             it.copy(
                                 isPlaying = false,
@@ -2518,7 +2569,6 @@ class MusicPlayerController(
                             )
                         }
                         SdMusicPlaybackService.refreshNotification()
-                        onTrackFailed?.invoke(track, err, null)
                     }
                 }
             }
@@ -3069,6 +3119,7 @@ class MusicPlayerController(
         }
         val effectiveAutoPlay = autoPlay && !userPausedPlayback
         isPreparingResolvedStream = true
+        isErrorRecoveryInFlight = false
         expectingAutoPlay = effectiveAutoPlay
         userPausedPlayback = !effectiveAutoPlay
         MediaCacheProvider.abortActiveCacheWritersForKey(stableCacheKey, track.videoId)
@@ -4614,6 +4665,7 @@ class MusicPlayerController(
             offlineReconnectJob?.cancel()
             pausedForNetworkDrop = false
             isPreparingResolvedStream = false
+            isErrorRecoveryInFlight = false
             clearSeekRecoveryPending()
             bufferingWatchdogJob?.cancel()
             pausePlayerInternally(player, clearPlayWhenReady = true)
@@ -5447,6 +5499,7 @@ class MusicPlayerController(
                 } else {
                     trackLoadJob?.cancel()
                     isPreparingResolvedStream = false
+                    isErrorRecoveryInFlight = false
                     expectingAutoPlay = false
                     userPausedPlayback = true
                     pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
@@ -5523,6 +5576,7 @@ class MusicPlayerController(
         pendingRestoredPositionMs = 0L
         hasCurrentTrackReachedPlayable = false
         isPreparingResolvedStream = false
+        isErrorRecoveryInFlight = false
         isAdvancingTrackOnEnd = false
         clearPrequeuedNextTrackFields()
         userPausedPlayback = markPausedForTaskRemoval

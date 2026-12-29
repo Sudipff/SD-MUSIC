@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,6 +73,9 @@ class ListenTogetherSessionManager(
     private var hostHeartbeatJob: Job? = null
     private var guestDriftMonitorJob: Job? = null
     private var restoreJob: Job? = null
+    private var restoreRetryJob: Job? = null
+    @Volatile
+    private var hasCleanedUpStaleRoomsThisSession: Boolean = false
     private val writeMutex = Mutex()
     private val syncPausedMutex = Mutex()
     private var hostSyncSeq: Long = 1L
@@ -164,8 +168,19 @@ class ListenTogetherSessionManager(
         }
     }
 
+    fun onAuthUnavailable() {
+        hasCleanedUpStaleRoomsThisSession = false
+        // Preserve persisted Listen Together session and avoid leaving the room on transient null auth
+        // (e.g. cold start, token refresh, or relaunch right after an app update).
+        resetLocalState(
+            clearPersistedSession = false,
+            statusNote = null
+        )
+    }
+
     fun onAuthSignedOut() {
-        val code = _state.value.roomCode
+        hasCleanedUpStaleRoomsThisSession = false
+        val code = _state.value.roomCode ?: sessionStore?.load()?.roomCode
         if (!code.isNullOrBlank()) {
             scope.launch(NonCancellable) {
                 listenTogetherRepository.leaveRoom(code)
@@ -190,7 +205,17 @@ class ListenTogetherSessionManager(
         if (_state.value.isInRoom || observerJob?.isActive == true || restoreJob?.isActive == true) {
             return
         }
-        val persisted = sessionStore?.load() ?: return
+        val persisted = sessionStore?.load()
+        if (persisted == null) {
+            if (!hasCleanedUpStaleRoomsThisSession && networkMonitor.checkCurrentConnectivity()) {
+                hasCleanedUpStaleRoomsThisSession = true
+                scope.launch {
+                    runCatching { listenTogetherRepository.cleanupExitedOrEmptyHostedRooms() }
+                        .onFailure { if (it is CancellationException) throw it }
+                }
+            }
+            return
+        }
         if (!networkMonitor.checkCurrentConnectivity()) {
             _state.update {
                 it.copy(
@@ -201,6 +226,9 @@ class ListenTogetherSessionManager(
             }
             return
         }
+
+        restoreRetryJob?.cancel()
+        restoreRetryJob = null
 
         val resolvedName = persisted.displayName
             .ifBlank { _state.value.displayName }
@@ -230,13 +258,24 @@ class ListenTogetherSessionManager(
                         "Reconnected to ${room.hostName}'s room (${persisted.roomCode})."
                     }
                 )
+                if (!hasCleanedUpStaleRoomsThisSession) {
+                    hasCleanedUpStaleRoomsThisSession = true
+                    scope.launch {
+                        runCatching {
+                            listenTogetherRepository.cleanupExitedOrEmptyHostedRooms(
+                                excludeRoomCodes = setOf(persisted.roomCode)
+                            )
+                        }.onFailure { if (it is CancellationException) throw it }
+                    }
+                }
                 onNotice?.invoke("Rejoined ${persisted.roomCode}")
             }.onFailure { err ->
                 val rawMsg = err.message.orEmpty().lowercase()
-                val roomEndedOrMissing = rawMsg.contains("not found") ||
-                    rawMsg.contains("already ended") ||
-                    rawMsg.contains("invalid")
-                val roomFull = rawMsg.contains("room is full")
+                val roomEndedOrMissing = err is ListenTogetherRepository.RoomNotFoundOrEndedException ||
+                    rawMsg.contains("was not found") ||
+                    rawMsg.contains("already ended")
+                val roomFull = err is ListenTogetherRepository.RoomFullException ||
+                    rawMsg.contains("room is full")
                 if (roomEndedOrMissing || roomFull) {
                     resetLocalState(
                         clearPersistedSession = true,
@@ -253,6 +292,32 @@ class ListenTogetherSessionManager(
                         isOnline = networkMonitor.checkCurrentConnectivity()
                     )
                     _state.update { it.copy(isBusy = false, statusNote = msg) }
+                    scheduleRestoreRetry(persisted.roomCode)
+                }
+            }
+        }
+    }
+
+    private fun scheduleRestoreRetry(expectedRoomCode: String) {
+        restoreRetryJob?.cancel()
+        restoreRetryJob = scope.launch {
+            val retryDelaysMs = longArrayOf(2_500L, 5_000L, 10_000L)
+            for (delayMs in retryDelaysMs) {
+                delay(delayMs)
+                if (!isActive ||
+                    _state.value.isInRoom ||
+                    observerJob?.isActive == true ||
+                    restoreJob?.isActive == true
+                ) {
+                    return@launch
+                }
+                val persisted = sessionStore?.load()
+                if (persisted?.roomCode != expectedRoomCode) return@launch
+                val currentUser = authClient.currentUser() ?: return@launch
+                if (currentUser.id.isBlank()) return@launch
+                if (networkMonitor.checkCurrentConnectivity()) {
+                    restorePersistedSessionIfNeeded(currentUser)
+                    return@launch
                 }
             }
         }
@@ -833,122 +898,148 @@ class ListenTogetherSessionManager(
     private fun startObservingRoom(roomCode: String, role: ListenTogetherRole) {
         observerJob?.cancel()
         observerJob = scope.launch {
-            listenTogetherRepository.observeRoom(roomCode)
-                .catch { err ->
-                    val msg = ErrorMapper.toUserMessage(
-                        throwable = err,
-                        fallbackMessage = "Lost connection to room $roomCode.",
-                        isOnline = networkMonitor.checkCurrentConnectivity()
-                    )
-                    // Keep persisted room code if it was just a temporary network error so reopen can auto-reconnect.
-                    resetLocalState(
-                        clearPersistedSession = false,
-                        errorMessage = msg
-                    )
-                }
-                .collect { updatedRoom ->
-                    val prevRole = _state.value.role.takeIf { it != ListenTogetherRole.NONE } ?: role
-                    if (updatedRoom == null || updatedRoom.status != "active") {
-                        val closedMessage = if (prevRole == ListenTogetherRole.ADMIN) {
-                            "Room closed"
-                        } else {
-                            "Host ended room"
-                        }
-                        resetLocalState(
-                            clearPersistedSession = true,
-                            statusNote = closedMessage
-                        )
-                        if (prevRole == ListenTogetherRole.GUEST) {
-                            onNotice?.invoke(closedMessage)
-                        }
-                        return@collect
+            val retryDelaysMs = longArrayOf(2_000L, 4_000L, 8_000L)
+            var attempt = 0
+            var shouldStopObserving = false
+            while (isActive && !shouldStopObserving) {
+                var streamError: Throwable? = null
+                listenTogetherRepository.observeRoom(roomCode)
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        streamError = err
                     }
-
-                    val currentUid = authClient.currentUser()?.id
-                    val effectiveRole = if (!currentUid.isNullOrBlank()) {
-                        if (updatedRoom.hostUid == currentUid) ListenTogetherRole.ADMIN else ListenTogetherRole.GUEST
-                    } else {
-                        prevRole
-                    }
-
-                    if (prevRole == ListenTogetherRole.ADMIN && effectiveRole == ListenTogetherRole.GUEST) {
-                        hostHeartbeatJob?.cancel()
-                        hostHeartbeatJob = null
-                        playerController.onHostPlaybackEvent = null
-                        playerController.isListenTogetherGuest = true
-                        playerController.clearPrequeuedNextTrack()
-                        playerController.resetGuestReadySyncTracking()
-                        attachGuestReadySyncCallback()
-                        lastAppliedGuestSyncSeq = -1L
-                        lastAppliedGuestTrackId = null
-                        lastAppliedGuestPlaying = null
-                        lastObservedGuestSnapshotSeq = -1L
-                        guestMinClockSampleMs = null
-                        guestClockOffsetMs = 0L
-                        sessionStore?.save(roomCode, ListenTogetherRole.GUEST, _state.value.displayName)
-                        startGuestDriftMonitorLoop()
-                        val demotedNote = "${updatedRoom.hostName.ifBlank { "Another listener" }} is host"
-                        _state.update { prev ->
-                            if (prev.roomCode != roomCode) prev else prev.copy(
-                                role = ListenTogetherRole.GUEST,
-                                isGuestSyncPaused = false,
-                                roomDoc = updatedRoom,
-                                statusNote = demotedNote
-                            )
-                        }
-                        onNotice?.invoke(demotedNote)
-                    } else if (prevRole == ListenTogetherRole.GUEST && effectiveRole == ListenTogetherRole.ADMIN) {
-                        guestDriftMonitorJob?.cancel()
-                        guestDriftMonitorJob = null
-                        playerController.onGuestTrackReadyForSync = null
-                        playerController.resetGuestReadySyncTracking()
-                        playerController.isListenTogetherGuest = false
-                        _pendingGuestControl.value = null
-                        hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq).coerceAtLeast(1L)
-                        latestHostPublishGeneration = 0L
-                        lastPublishedHostKey = null
-                        lastPublishedHostElapsedMs = SystemClock.elapsedRealtime()
-                        attachHostPlaybackSyncCallback()
-                        sessionStore?.save(roomCode, ListenTogetherRole.ADMIN, _state.value.displayName)
-                        startHostHeartbeatLoop(roomCode)
-                        val promotedNote = "You are now the host. You have full playback control."
-                        _state.update { prev ->
-                            if (prev.roomCode != roomCode) prev else prev.copy(
-                                role = ListenTogetherRole.ADMIN,
-                                isGuestSyncPaused = false,
-                                roomDoc = updatedRoom,
-                                statusNote = promotedNote
-                            )
-                        }
-                        onNotice?.invoke("You're now host")
-                    } else {
-                        if (effectiveRole == ListenTogetherRole.ADMIN) {
-                            hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
-                        }
-                        _state.update { prev ->
-                            if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
-                        }
-                    }
-
-                    if (effectiveRole == ListenTogetherRole.GUEST) {
-                        if (!currentUid.isNullOrBlank() &&
-                            updatedRoom.participantUids.isNotEmpty() &&
-                            currentUid !in updatedRoom.participantUids
-                        ) {
-                            val removedMsg = "Removed by host"
+                    .collect { updatedRoom ->
+                        attempt = 0
+                        val prevRole = _state.value.role.takeIf { it != ListenTogetherRole.NONE } ?: role
+                        if (updatedRoom == null || !updatedRoom.status.equals("active", ignoreCase = true)) {
+                            shouldStopObserving = true
+                            val closedMessage = if (prevRole == ListenTogetherRole.ADMIN) {
+                                "Room closed"
+                            } else {
+                                "Host ended room"
+                            }
                             resetLocalState(
                                 clearPersistedSession = true,
-                                statusNote = removedMsg
+                                statusNote = closedMessage
                             )
-                            onNotice?.invoke(removedMsg)
+                            if (prevRole == ListenTogetherRole.GUEST) {
+                                onNotice?.invoke(closedMessage)
+                            }
                             return@collect
                         }
-                        updateGuestClockOffsetIfNeeded(updatedRoom.toPlaybackSnapshot(), System.currentTimeMillis())
-                        if (!_state.value.isGuestSyncPaused) {
-                            applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
+
+                        val currentUid = authClient.currentUser()?.id
+                        val effectiveRole = if (!currentUid.isNullOrBlank()) {
+                            if (updatedRoom.hostUid == currentUid) ListenTogetherRole.ADMIN else ListenTogetherRole.GUEST
+                        } else {
+                            prevRole
+                        }
+
+                        if (prevRole == ListenTogetherRole.ADMIN && effectiveRole == ListenTogetherRole.GUEST) {
+                            hostHeartbeatJob?.cancel()
+                            hostHeartbeatJob = null
+                            playerController.onHostPlaybackEvent = null
+                            playerController.isListenTogetherGuest = true
+                            playerController.clearPrequeuedNextTrack()
+                            playerController.resetGuestReadySyncTracking()
+                            attachGuestReadySyncCallback()
+                            lastAppliedGuestSyncSeq = -1L
+                            lastAppliedGuestTrackId = null
+                            lastAppliedGuestPlaying = null
+                            lastObservedGuestSnapshotSeq = -1L
+                            guestMinClockSampleMs = null
+                            guestClockOffsetMs = 0L
+                            sessionStore?.save(roomCode, ListenTogetherRole.GUEST, _state.value.displayName)
+                            startGuestDriftMonitorLoop()
+                            val demotedNote = "${updatedRoom.hostName.ifBlank { "Another listener" }} is host"
+                            _state.update { prev ->
+                                if (prev.roomCode != roomCode) prev else prev.copy(
+                                    role = ListenTogetherRole.GUEST,
+                                    isGuestSyncPaused = false,
+                                    roomDoc = updatedRoom,
+                                    statusNote = demotedNote
+                                )
+                            }
+                            onNotice?.invoke(demotedNote)
+                        } else if (prevRole == ListenTogetherRole.GUEST && effectiveRole == ListenTogetherRole.ADMIN) {
+                            guestDriftMonitorJob?.cancel()
+                            guestDriftMonitorJob = null
+                            playerController.onGuestTrackReadyForSync = null
+                            playerController.resetGuestReadySyncTracking()
+                            playerController.isListenTogetherGuest = false
+                            _pendingGuestControl.value = null
+                            hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq).coerceAtLeast(1L)
+                            latestHostPublishGeneration = 0L
+                            lastPublishedHostKey = null
+                            lastPublishedHostElapsedMs = SystemClock.elapsedRealtime()
+                            attachHostPlaybackSyncCallback()
+                            sessionStore?.save(roomCode, ListenTogetherRole.ADMIN, _state.value.displayName)
+                            startHostHeartbeatLoop(roomCode)
+                            val promotedNote = "You are now the host. You have full playback control."
+                            _state.update { prev ->
+                                if (prev.roomCode != roomCode) prev else prev.copy(
+                                    role = ListenTogetherRole.ADMIN,
+                                    isGuestSyncPaused = false,
+                                    roomDoc = updatedRoom,
+                                    statusNote = promotedNote
+                                )
+                            }
+                            onNotice?.invoke("You're now host")
+                        } else {
+                            if (effectiveRole == ListenTogetherRole.ADMIN) {
+                                hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
+                            }
+                            _state.update { prev ->
+                                if (prev.roomCode != roomCode) prev else prev.copy(roomDoc = updatedRoom)
+                            }
+                        }
+
+                        if (effectiveRole == ListenTogetherRole.GUEST) {
+                            if (!currentUid.isNullOrBlank() &&
+                                updatedRoom.participantUids.isNotEmpty() &&
+                                currentUid !in updatedRoom.participantUids
+                            ) {
+                                shouldStopObserving = true
+                                val removedMsg = "Removed by host"
+                                resetLocalState(
+                                    clearPersistedSession = true,
+                                    statusNote = removedMsg
+                                )
+                                onNotice?.invoke(removedMsg)
+                                return@collect
+                            }
+                            updateGuestClockOffsetIfNeeded(updatedRoom.toPlaybackSnapshot(), System.currentTimeMillis())
+                            if (!_state.value.isGuestSyncPaused) {
+                                applyGuestPlaybackSync(updatedRoom, fromReadyTransition = false)
+                            }
                         }
                     }
+
+                if (shouldStopObserving || !isActive) break
+                val persistedCode = sessionStore?.load()?.roomCode
+                if (_state.value.roomCode != roomCode || (persistedCode != null && persistedCode != roomCode)) {
+                    break
                 }
+                val err = streamError
+                val isOnline = networkMonitor.checkCurrentConnectivity()
+                val statusMsg = if (!isOnline) {
+                    "Waiting for internet connection for room $roomCode..."
+                } else if (err != null) {
+                    ErrorMapper.toUserMessage(
+                        throwable = err,
+                        fallbackMessage = "Reconnecting to room $roomCode...",
+                        isOnline = true
+                    )
+                } else {
+                    "Reconnecting to room $roomCode..."
+                }
+                _state.update { prev ->
+                    if (prev.roomCode != roomCode) prev else prev.copy(statusNote = statusMsg)
+                }
+                val waitMs = retryDelaysMs[attempt.coerceAtMost(retryDelaysMs.lastIndex)]
+                attempt++
+                delay(waitMs)
+            }
         }
     }
 
@@ -1065,6 +1156,8 @@ class ListenTogetherSessionManager(
         guestDriftMonitorJob = null
         restoreJob?.cancel()
         restoreJob = null
+        restoreRetryJob?.cancel()
+        restoreRetryJob = null
         if (clearPersistedSession) {
             sessionStore?.clear()
         }

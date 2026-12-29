@@ -61,6 +61,8 @@ import com.sdmusic.app.player.MusicPlayerController
 import com.sdmusic.app.player.MusicPlayerUiState
 import com.sdmusic.app.player.PendingGuestControlAction
 import com.sdmusic.app.player.PlaybackProgressState
+import com.sdmusic.app.ui.screens.LibraryFilter
+import com.sdmusic.app.ui.screens.LibraryFocusTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -567,7 +569,7 @@ class MusicViewModel(
                 listenTogetherSessionManager.restorePersistedSessionIfNeeded(fbUser)
             } else {
                 stopObservingCloudAccount()
-                listenTogetherSessionManager.onAuthSignedOut()
+                listenTogetherSessionManager.onAuthUnavailable()
             }
         }
 
@@ -765,6 +767,7 @@ class MusicViewModel(
         if (!updatedVersion.isNullOrBlank()) {
             showNotice("Updated to v$updatedVersion")
         }
+        listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
     }
 
     fun onUpdateInstallNotificationOpened() {
@@ -903,6 +906,7 @@ class MusicViewModel(
             try {
                 withContext(NonCancellable) {
                     stopObservingCloudAccount()
+                    listenTogetherSessionManager.onAuthSignedOut()
                     authClient.signOut()
                     userLibraryRepository.clearAccountDataOnSignOut()
                     lastLocalPreferencesEditMs = 0L
@@ -2019,6 +2023,9 @@ class MusicViewModel(
                 state.copy(pendingConnectivityPrompt = nextPrompt)
             }
         }
+        if (online) {
+            listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
+        }
     }
 
     fun dismissConnectivityPrompt() {
@@ -2050,6 +2057,7 @@ class MusicViewModel(
                         pendingConnectivityPrompt = null
                     )
                 }
+                listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
                 val st = _uiState.value
                 if ((st.recError != null || st.songMixes.isEmpty()) && !st.recLoadingInitial) {
                     loadInitialDiscovery(bypassCache = true)
@@ -4863,6 +4871,12 @@ class MusicViewModel(
     private val _openDownloadsToken = MutableStateFlow(0)
     val openDownloadsToken: StateFlow<Int> = _openDownloadsToken.asStateFlow()
 
+    private val _scrollToActiveTrackToken = MutableStateFlow(0)
+    val scrollToActiveTrackToken: StateFlow<Int> = _scrollToActiveTrackToken.asStateFlow()
+
+    private val _libraryFocusTarget = MutableStateFlow(LibraryFocusTarget())
+    val libraryFocusTarget: StateFlow<LibraryFocusTarget> = _libraryFocusTarget.asStateFlow()
+
     fun openLibraryTab() {
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
     }
@@ -4870,6 +4884,205 @@ class MusicViewModel(
     fun openDownloadsSection() {
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
         _openDownloadsToken.update { it + 1 }
+    }
+
+    fun openPlayingTrackSourcePlaylist() {
+        val pState = playerState.value
+        val track = pState.activeTrack ?: return
+        val parentId = pState.activeParentId?.trim()
+        val parentTitle = pState.activeParentTitle
+        if (parentId.isNullOrBlank()) {
+            showNotice("This song is not playing from a playlist")
+            return
+        }
+
+        val baseStack = _uiState.value.navStack
+            .dropLastWhile { it is MusicScreen.NowPlaying }
+            .ifEmpty { listOf(MusicScreen.Home) }
+        val nextLibraryToken = maxOf(_libraryFocusTarget.value.token, _openDownloadsToken.value) + 1
+
+        when {
+            parentId.startsWith("pl:") -> {
+                val cleanId = parentId.removePrefix("pl:").removePrefix("VL").trim()
+                if (cleanId.isBlank()) {
+                    showErrorNotice("Playlist unavailable")
+                    return
+                }
+                val isCurated = MoodActivityPlaylists.ALL.any { it.id == cleanId }
+                if (!isCurated && !MusicApiClient.isValidPlaylistId(cleanId)) {
+                    showErrorNotice("Playlist unavailable")
+                    return
+                }
+                val existingIdx = baseStack.indexOfLast { it is MusicScreen.Playlist && it.playlistId == cleanId }
+                if (existingIdx >= 0) {
+                    val trimmedStack = baseStack.take(existingIdx + 1)
+                    if (_uiState.value.playlistDetails?.playlistId?.removePrefix("VL") == cleanId) {
+                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                showSuggestions = false
+                            )
+                        }
+                        openPlaylist(cleanId, parentTitle)
+                    }
+                } else {
+                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    openPlaylist(cleanId, parentTitle)
+                }
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
+
+            parentId.startsWith("upl:") -> {
+                val uplId = parentId.removePrefix("upl:").trim()
+                if (libraryState.value.playlists.any { it.id == uplId }) {
+                    _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                    _libraryFocusTarget.value = LibraryFocusTarget(
+                        filter = LibraryFilter.PLAYLISTS,
+                        userPlaylistId = uplId,
+                        targetVideoId = track.videoId,
+                        token = nextLibraryToken
+                    )
+                } else {
+                    showErrorNotice("Playlist not found")
+                }
+            }
+
+            parentId.startsWith("yt:") -> {
+                val targetYtId = if (parentId == ActiveSourceKeys.YOUTUBE_LIKED) {
+                    "LM"
+                } else {
+                    parentId.removePrefix("yt:").removePrefix("VL").trim()
+                }
+                val ytPlaylist = youTubeLibraryState.value.playlists.firstOrNull {
+                    it.id.removePrefix("VL") == targetYtId
+                } ?: youTubeLibraryState.value.selectedPlaylist?.takeIf {
+                    it.id.removePrefix("VL") == targetYtId
+                }
+                if (ytPlaylist != null) {
+                    if (youTubeLibraryState.value.selectedPlaylist?.id != ytPlaylist.id) {
+                        openYouTubePlaylist(ytPlaylist)
+                    }
+                    _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                    _libraryFocusTarget.value = LibraryFocusTarget(
+                        filter = LibraryFilter.PLAYLISTS,
+                        keepYouTubePlaylistOpen = true,
+                        targetVideoId = track.videoId,
+                        token = nextLibraryToken
+                    )
+                } else {
+                    showErrorNotice("Playlist not found")
+                }
+            }
+
+            parentId.startsWith("alb:") -> {
+                val browseId = parentId.removePrefix("alb:").trim()
+                if (!MusicApiClient.isValidBrowseId(browseId)) {
+                    showErrorNotice("Album unavailable")
+                    return
+                }
+                val existingIdx = baseStack.indexOfLast { it is MusicScreen.Album && it.browseId == browseId }
+                if (existingIdx >= 0) {
+                    val trimmedStack = baseStack.take(existingIdx + 1)
+                    if (_uiState.value.albumDetails?.browseId == browseId) {
+                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                showSuggestions = false
+                            )
+                        }
+                        openAlbum(browseId, parentTitle)
+                    }
+                } else {
+                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    openAlbum(browseId, parentTitle)
+                }
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
+
+            parentId.startsWith("art:") -> {
+                val browseId = parentId.removePrefix("art:").trim()
+                if (!MusicApiClient.isValidBrowseId(browseId)) {
+                    showErrorNotice("Artist unavailable")
+                    return
+                }
+                val existingIdx = baseStack.indexOfLast { it is MusicScreen.Artist && it.browseId == browseId }
+                if (existingIdx >= 0) {
+                    val trimmedStack = baseStack.take(existingIdx + 1)
+                    if (_uiState.value.artistDetails?.browseId == browseId) {
+                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                showSuggestions = false
+                            )
+                        }
+                        openArtist(browseId, parentTitle)
+                    }
+                } else {
+                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    openArtist(browseId, parentTitle)
+                }
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
+
+            parentId == ActiveSourceKeys.LIKED -> {
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.LIKED,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+
+            parentId == ActiveSourceKeys.DOWNLOADS -> {
+                val matchingDlPlaylist = if (!parentTitle.isNullOrBlank() &&
+                    parentTitle != "Offline Downloads" &&
+                    parentTitle != "Offline"
+                ) {
+                    libraryState.value.downloadedPlaylists.firstOrNull {
+                        it.title == parentTitle && track.videoId in it.trackIds
+                    }
+                } else {
+                    null
+                }
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.DOWNLOADS,
+                    downloadedPlaylistId = matchingDlPlaylist?.id,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+
+            parentId == ActiveSourceKeys.HISTORY -> {
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.HISTORY,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+
+            parentId.startsWith("mix:") || parentId == ActiveSourceKeys.SONG_MIXES -> {
+                if (parentId.startsWith("mix:")) {
+                    val moodId = parentId.removePrefix("mix:").trim()
+                    if (moodId.isNotBlank() && _uiState.value.selectedMood != moodId) {
+                        selectMood(moodId)
+                    }
+                }
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Home), showSuggestions = false) }
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
+
+            else -> {
+                showNotice("This song is not playing from a playlist")
+            }
+        }
     }
 
     fun refreshDownloadNotification() {

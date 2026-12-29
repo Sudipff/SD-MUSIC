@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +66,8 @@ fun ArtistDetailScreen(
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenAlbum: (String, String?) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
-    onAddToPlaylist: (QueueTrack) -> Unit = {}
+    onAddToPlaylist: (QueueTrack) -> Unit = {},
+    scrollToActiveTrackToken: Int = 0
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
@@ -142,6 +144,20 @@ fun ArtistDetailScreen(
                 }
                 val topQueueTracks = remember(visibleTopSongs) {
                     visibleTopSongs.mapNotNull { it.toQueueTrack() }
+                }
+                var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+                LaunchedEffect(scrollToActiveTrackToken, artistDetails.browseId, visibleTopSongs.size, activeVideoId) {
+                    if (scrollToActiveTrackToken > 0 &&
+                        scrollToActiveTrackToken != lastHandledScrollToken &&
+                        activeVideoId != null
+                    ) {
+                        val targetIdx = visibleTopSongs.indexOfFirst { it.videoId == activeVideoId }
+                        if (targetIdx >= 0) {
+                            lastHandledScrollToken = scrollToActiveTrackToken
+                            val rowOffset = if (responsive.trackColumns >= 2) targetIdx / 2 else targetIdx
+                            listState.scrollToItem(index = 2 + rowOffset)
+                        }
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

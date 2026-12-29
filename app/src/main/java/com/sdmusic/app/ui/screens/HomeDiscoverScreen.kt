@@ -67,7 +67,6 @@ import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
-import com.sdmusic.app.ui.components.ArtistMetadataCard
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
@@ -78,7 +77,6 @@ import com.sdmusic.app.ui.components.ShimmerArtistsRail
 import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
 import com.sdmusic.app.ui.components.ShimmerSquareShelf
 import com.sdmusic.app.ui.components.ShimmerTrackRow
-import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
@@ -106,8 +104,8 @@ fun HomeDiscoverScreen(
     activeVideoId: String?,
     activeParentId: String? = null,
     isPlaying: Boolean,
-    activeTrackMetadata: MusicTrackMetadataResponse?,
-    activeTrackMetadataLoading: Boolean,
+    @Suppress("UNUSED_PARAMETER") activeTrackMetadata: MusicTrackMetadataResponse?,
+    @Suppress("UNUSED_PARAMETER") activeTrackMetadataLoading: Boolean,
     prefs: MusicUserPreferences,
     onSelectMood: (String) -> Unit,
     onRefreshPrepend: () -> Unit,
@@ -123,7 +121,7 @@ fun HomeDiscoverScreen(
     onOpenAccount: () -> Unit,
     onOpenListenTogether: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRetrySpotlightMetadata: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onRetrySpotlightMetadata: () -> Unit,
     onUpdateHomeScroll: (Int, Int) -> Unit = { _, _ -> },
     updateState: AppUpdateUiState = AppUpdateUiState(),
     onInstallReadyUpdate: () -> Unit = {},
@@ -132,7 +130,8 @@ fun HomeDiscoverScreen(
     onRefreshDeviceAudio: () -> Unit = {},
     onRequestDeviceAudioPermission: () -> Unit = {},
     onOfflineItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit = onItemClick,
-    resolveLocalArtworkUri: (String) -> String? = { null }
+    resolveLocalArtworkUri: (String) -> String? = { null },
+    scrollToActiveTrackToken: Int = 0
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -201,13 +200,28 @@ fun HomeDiscoverScreen(
         offlineDownloadItems + offlineDeviceItems
     }
 
-    val effectiveMetadata = activeTrackMetadata ?: uiState.spotlightMetadata
-    val effectiveMetadataLoading = if (activeTrackMetadata != null) {
-        activeTrackMetadataLoading
-    } else {
-        uiState.spotlightMetadataLoading
+    var lastHandledScrollToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(scrollToActiveTrackToken, activeVideoId, filteredSongMixes, spotlightTrackList) {
+        if (scrollToActiveTrackToken > 0 &&
+            scrollToActiveTrackToken != lastHandledScrollToken &&
+            activeVideoId != null
+        ) {
+            lastHandledScrollToken = scrollToActiveTrackToken
+            val inSongMixes = filteredSongMixes.take(6).any { it.videoId == activeVideoId }
+            val inSpotlightList = spotlightTrackList.any { it.videoId == activeVideoId }
+            if (inSongMixes) {
+                listState.scrollToItem(0)
+            } else if (inSpotlightList) {
+                val preItems = listOfNotNull(
+                    if (filteredSongMixes.isNotEmpty()) 1 else null,
+                    if (uiState.featuredArtists.isNotEmpty()) 1 else null
+                ).sum() + filteredSections.size + uiState.recBatches.count { batch ->
+                    batch.items.any { it.videoId == null || it.videoId !in excludedIds }
+                } + if (uiState.recHasMore && !uiState.recLoadingInitial) 1 else 0
+                listState.scrollToItem((preItems + 1).coerceAtLeast(0))
+            }
+        }
     }
-    val spotlightContextLabel = if (activeTrackMetadata != null) "NOW PLAYING" else "SPOTLIGHT TRACK"
 
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -1014,139 +1028,6 @@ fun HomeDiscoverScreen(
                         }
                     }
                 }
-
-                // 7 & 8. Artist Information + Track Metadata Cards (side-by-side on Expanded tablets)
-                val showArtistCard = effectiveMetadata?.artist != null || effectiveMetadataLoading
-                val showTrackMetadataCard = effectiveMetadata != null &&
-                    (effectiveMetadata.track.videoId !in excludedIds || effectiveMetadata.track.videoId == activeVideoId)
-                if (responsive.isExpanded && showArtistCard && (showTrackMetadataCard || effectiveMetadataLoading)) {
-                    item(key = "home_expanded_metadata_pair") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Artist Information",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                ArtistMetadataCard(
-                                    metadata = effectiveMetadata,
-                                    loading = effectiveMetadataLoading,
-                                    activeVideoId = activeVideoId,
-                                    onPlayTrack = onItemClick,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    glassStyle = false,
-                                    excludedVideoIds = excludedIds
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Track Details",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                TrackMetadataCard(
-                                    metadata = effectiveMetadata,
-                                    loading = effectiveMetadataLoading,
-                                    contextLabel = spotlightContextLabel,
-                                    activeVideoId = activeVideoId,
-                                    isPlaying = isPlaying,
-                                    streamQualityLabel = null,
-                                    onPlayTrack = onItemClick,
-                                    onQueueTrack = onAddToQueue,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    glassStyle = false,
-                                    excludedVideoIds = excludedIds
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    if (showArtistCard) {
-                        item(key = "home_artist_information") {
-                            Column(
-                                modifier = Modifier.padding(horizontal = hPad),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Artist Information",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                ArtistMetadataCard(
-                                    metadata = effectiveMetadata,
-                                    loading = effectiveMetadataLoading,
-                                    activeVideoId = activeVideoId,
-                                    onPlayTrack = onItemClick,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    glassStyle = false,
-                                    excludedVideoIds = excludedIds
-                                )
-                            }
-                        }
-                    }
-
-                    if (showTrackMetadataCard || effectiveMetadataLoading) {
-                        item(key = "home_spotlight_track_card") {
-                            Box(modifier = Modifier.padding(horizontal = hPad)) {
-                                TrackMetadataCard(
-                                    metadata = effectiveMetadata,
-                                    loading = effectiveMetadataLoading,
-                                    contextLabel = spotlightContextLabel,
-                                    activeVideoId = activeVideoId,
-                                    isPlaying = isPlaying,
-                                    streamQualityLabel = null,
-                                    onPlayTrack = onItemClick,
-                                    onQueueTrack = onAddToQueue,
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenAlbum = onOpenAlbum,
-                                    glassStyle = false,
-                                    excludedVideoIds = excludedIds
-                                )
-                            }
-                        }
-                    }
-                }
-                if (!showTrackMetadataCard && !effectiveMetadataLoading && uiState.spotlightMetadataError != null) {
-                    item(key = "home_spotlight_metadata_retry") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Spotlight track info unavailable",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onRetrySpotlightMetadata) {
-                                Text("Retry", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
                 } // end online Home feed
             }
             }
@@ -1303,41 +1184,41 @@ private fun HomeFloatingLiquidHeader(
 
         Spacer(modifier = Modifier.width(headerGap))
 
-        // "All" filter pill with translucent tinted fill and crisp border when selected
-        GlossyGlassSurface(
+        // "All" filter pill with single-layer translucent tinted fill and crisp border when selected
+        Box(
             modifier = Modifier
-                .height(pillHeight)
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .clickable(role = Role.Tab, onClick = onSelectAll)
                 .testTag("home_pill_all"),
-            shape = CircleShape,
-            shadowElevation = if (allSelected) 3.dp else 6.dp,
-            frostedAlpha = if (allSelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-            specularStrength = if (allSelected) 0.45f else 1.15f,
-            backdropBlurState = backdropBlurState,
-            blurRadius = 18.dp
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(allPillBg)
-                    .border(
-                        width = if (allSelected) 1.2.dp else 0.dp,
-                        color = allPillBorder,
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onSelectAll)
-                    .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
-                contentAlignment = Alignment.Center
+            GlossyGlassSurface(
+                modifier = Modifier.height(pillHeight),
+                shape = CircleShape,
+                shadowElevation = if (allSelected) 3.dp else 6.dp,
+                frostedAlpha = if (allSelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+                specularStrength = if (allSelected) 0.45f else 1.15f,
+                backdropBlurState = backdropBlurState,
+                blurRadius = 18.dp,
+                surfaceTintColor = allPillBg,
+                borderColorOverride = if (allSelected) allPillBorder else Color.Unspecified
             ) {
-                Text(
-                    text = "All",
-                    style = chipTextStyle,
-                    fontWeight = FontWeight.SemiBold,
-                    color = allPillTextColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "All",
+                        style = chipTextStyle,
+                        fontWeight = FontWeight.SemiBold,
+                        color = allPillTextColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -1400,50 +1281,51 @@ private fun HomeFloatingLiquidHeader(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    GlossyGlassSurface(
+                    Box(
                         modifier = Modifier
-                            .height(pillHeight)
-                            .widthIn(max = 148.dp)
-                            .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f))
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onToggleMoodRail)
                             .testTag("home_pill_mood"),
-                        shape = CircleShape,
-                        shadowElevation = if (hasCategorySelected) 3.dp else 6.dp,
-                        frostedAlpha = if (hasCategorySelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-                        specularStrength = if (hasCategorySelected) 0.45f else 1.15f,
-                        backdropBlurState = backdropBlurState,
-                        blurRadius = 18.dp
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
+                        GlossyGlassSurface(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(moodPillBg)
-                                .border(
-                                    width = if (hasCategorySelected) 1.2.dp else 0.dp,
-                                    color = moodPillBorder,
-                                    shape = CircleShape
-                                )
-                                .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
-                            contentAlignment = Alignment.Center
+                                .height(pillHeight)
+                                .widthIn(max = 148.dp)
+                                .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f)),
+                            shape = CircleShape,
+                            shadowElevation = if (hasCategorySelected) 3.dp else 6.dp,
+                            frostedAlpha = if (hasCategorySelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+                            specularStrength = if (hasCategorySelected) 0.45f else 1.15f,
+                            backdropBlurState = backdropBlurState,
+                            blurRadius = 18.dp,
+                            surfaceTintColor = moodPillBg,
+                            borderColorOverride = if (hasCategorySelected) moodPillBorder else Color.Unspecified
                         ) {
-                            AnimatedContent(
-                                targetState = selectedCategoryLabel,
-                                transitionSpec = {
-                                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
-                                        fadeOut(tween(130, easing = FastOutSlowInEasing))
-                                },
-                                label = "home_mood_pill_label"
-                            ) { label ->
-                                Text(
-                                    text = label,
-                                    style = chipTextStyle,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = moodPillTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedContent(
+                                    targetState = selectedCategoryLabel,
+                                    transitionSpec = {
+                                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(130, easing = FastOutSlowInEasing))
+                                    },
+                                    label = "home_mood_pill_label"
+                                ) { label ->
+                                    Text(
+                                        text = label,
+                                        style = chipTextStyle,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = moodPillTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
