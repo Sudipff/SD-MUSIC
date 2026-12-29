@@ -38,15 +38,33 @@ import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.ActiveSourceKeys
+import com.sdmusic.app.data.model.DownloadTask
+import com.sdmusic.app.data.model.DownloadedPlaylist
+import com.sdmusic.app.data.model.OfflineTrack
+import com.sdmusic.app.data.model.PlaylistDownloadState
+import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.data.model.computePlaylistDownloadStatus
 import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
 import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
+import com.sdmusic.app.ui.components.DownloadQueueSection
+import com.sdmusic.app.ui.components.DownloadedPlaylistCard
+import com.sdmusic.app.ui.components.ImmersivePlaylistHeroHeader
+import com.sdmusic.app.ui.components.ImmersivePlaylistTrackRow
+import com.sdmusic.app.ui.components.PlaylistDownloadBadge
+import com.sdmusic.app.ui.components.PlaylistFloatingGlassTopBar
+import com.sdmusic.app.ui.components.TrackDownloadBadge
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
+import com.sdmusic.app.ui.components.formatBytesCompact
+import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
+import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.theme.GlassFilterChip
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -54,6 +72,7 @@ import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import java.util.Locale
 
 private enum class LibraryFilter(val label: String) {
@@ -90,10 +109,24 @@ fun LibraryScreen(
     onRemoveFromPlaylist: (String, String) -> Unit,
     onDeleteDownload: (QueueTrack) -> Unit,
     onDeleteDownloads: (List<QueueTrack>) -> Unit = { tracks -> tracks.forEach(onDeleteDownload) },
+    onDownloadPlaylist: ((List<QueueTrack>) -> Unit)? = null,
+    downloadTasks: Map<String, DownloadTask> = emptyMap(),
+    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
+    onPauseDownload: (String) -> Unit = {},
+    onResumeDownload: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onPausePlaylistDownload: (String) -> Unit = {},
+    onResumePlaylistDownload: (String) -> Unit = {},
+    onCancelPlaylistDownload: (String) -> Unit = {},
+    onPauseAllDownloads: () -> Unit = {},
+    onResumeAllDownloads: () -> Unit = {},
+    onCancelAllDownloads: () -> Unit = {},
+    onDeleteDownloadedPlaylist: (String) -> Unit = {},
     onUndoDislike: (QueueTrack) -> Unit,
     onClearHistory: () -> Unit,
     onSyncNow: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    openDownloadsToken: Int = 0
 ) {
     val isDark = isSdDarkTheme()
     val hapticFeedback = LocalHapticFeedback.current
@@ -104,10 +137,24 @@ fun LibraryScreen(
     var selectedFilterName by rememberSaveable { mutableStateOf(LibraryFilter.PLAYLISTS.name) }
     val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openDownloadedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(openDownloadsToken) {
+        if (openDownloadsToken > 0) {
+            selectedFilterName = LibraryFilter.DOWNLOADS.name
+            openPlaylistId = null
+            openDownloadedPlaylistId = null
+            if (youTubeState.selectedPlaylist != null) {
+                onCloseYouTubePlaylist()
+            }
+        }
+    }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var playlistPendingDelete by remember { mutableStateOf<UserPlaylist?>(null) }
     var downloadPendingDelete by remember { mutableStateOf<QueueTrack?>(null) }
+    var downloadedPlaylistPendingDelete by remember { mutableStateOf<DownloadedPlaylist?>(null) }
+    var cancelPlaylistDownloadPending by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showConfirmCancelAllDownloads by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteDownloadsConfirm by remember { mutableStateOf(false) }
     var trackPendingRemoveFromPlaylist by remember { mutableStateOf<Triple<String, String, QueueTrack>?>(null) }
@@ -157,10 +204,22 @@ fun LibraryScreen(
     val openedPlaylist = remember(openPlaylistId, visiblePlaylists) {
         visiblePlaylists.firstOrNull { it.id == openPlaylistId }
     }
+    val openedDownloadedPlaylist = remember(openDownloadedPlaylistId, libraryState.downloadedPlaylists) {
+        libraryState.downloadedPlaylists.firstOrNull { it.id == openDownloadedPlaylistId }
+    }
+    val offlineById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associateBy { it.track.videoId }
+    }
 
-    BackHandler(enabled = openedPlaylist != null || youTubeState.selectedPlaylist != null || isDownloadSelectionMode) {
+    BackHandler(
+        enabled = openedPlaylist != null ||
+            openedDownloadedPlaylist != null ||
+            youTubeState.selectedPlaylist != null ||
+            isDownloadSelectionMode
+    ) {
         when {
             youTubeState.selectedPlaylist != null -> onCloseYouTubePlaylist()
+            openedDownloadedPlaylist != null -> openDownloadedPlaylistId = null
             openedPlaylist != null -> openPlaylistId = null
             isDownloadSelectionMode -> selectedDownloadIds = emptyList()
         }
@@ -192,6 +251,9 @@ fun LibraryScreen(
                 activeVideoId = activeVideoId,
                 activeParentId = activeParentId,
                 isPlaying = isPlaying,
+                offlineIds = libraryState.offlineIds,
+                downloadProgress = downloadProgress,
+                downloadTasks = downloadTasks,
                 bottomClearance = bottomClearance,
                 onBack = onCloseYouTubePlaylist,
                 onPlayTracks = { tr, idx ->
@@ -202,7 +264,39 @@ fun LibraryScreen(
                         youTubeState.selectedPlaylist.title
                     )
                 },
-                onOpenTrackMenu = onOpenTrackMenu
+                onOpenTrackMenu = onOpenTrackMenu,
+                onDownloadAll = onDownloadPlaylist,
+                onDownloadPlaylistMeta = onDownloadPlaylistMeta,
+                onPausePlaylistDownload = onPausePlaylistDownload,
+                onResumePlaylistDownload = onResumePlaylistDownload,
+                onRequestCancelPlaylistDownload = { id, title -> cancelPlaylistDownloadPending = id to title }
+            )
+        } else if (openedDownloadedPlaylist != null) {
+            OfflineDownloadedPlaylistDetailView(
+                playlist = openedDownloadedPlaylist,
+                offlineById = offlineById,
+                downloadTasks = downloadTasks,
+                activeVideoId = activeVideoId,
+                isPlaying = isPlaying,
+                bottomClearance = bottomClearance,
+                onBack = { openDownloadedPlaylistId = null },
+                onPlayTracks = { tr, idx ->
+                    onPlayCollectionTracks(
+                        tr,
+                        idx,
+                        ActiveSourceKeys.DOWNLOADS,
+                        openedDownloadedPlaylist.title
+                    )
+                },
+                onOpenTrackMenu = onOpenTrackMenu,
+                onPausePlaylistDownload = { onPausePlaylistDownload(openedDownloadedPlaylist.id) },
+                onResumePlaylistDownload = { onResumePlaylistDownload(openedDownloadedPlaylist.id) },
+                onRequestCancelPlaylistDownload = {
+                    cancelPlaylistDownloadPending = openedDownloadedPlaylist.id to openedDownloadedPlaylist.title
+                },
+                onRequestRemovePlaylist = {
+                    downloadedPlaylistPendingDelete = openedDownloadedPlaylist
+                }
             )
         } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
@@ -210,6 +304,9 @@ fun LibraryScreen(
                 activeVideoId = activeVideoId,
                 activeParentId = activeParentId,
                 isPlaying = isPlaying,
+                offlineIds = libraryState.offlineIds,
+                downloadProgress = downloadProgress,
+                downloadTasks = downloadTasks,
                 bottomClearance = bottomClearance,
                 onBack = { openPlaylistId = null },
                 onPlayTracks = { tr, idx ->
@@ -230,7 +327,12 @@ fun LibraryScreen(
                         trackPendingRemoveFromPlaylist = Triple(openedPlaylist.id, openedPlaylist.name, targetTrack)
                     }
                 },
-                onOpenTrackMenu = onOpenTrackMenu
+                onOpenTrackMenu = onOpenTrackMenu,
+                onDownloadAll = onDownloadPlaylist,
+                onDownloadPlaylistMeta = onDownloadPlaylistMeta,
+                onPausePlaylistDownload = onPausePlaylistDownload,
+                onResumePlaylistDownload = onResumePlaylistDownload,
+                onRequestCancelPlaylistDownload = { id, title -> cancelPlaylistDownloadPending = id to title }
             )
         } else {
             val density = LocalDensity.current
@@ -240,6 +342,8 @@ fun LibraryScreen(
             val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 54.dp)
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
+            val libraryListState = rememberLazyListState()
+            val headerScrollFraction = rememberHeaderScrollFraction(libraryListState)
 
             Box(
                 modifier = Modifier
@@ -249,6 +353,7 @@ fun LibraryScreen(
                 contentAlignment = Alignment.TopCenter
             ) {
                 LazyColumn(
+                    state = libraryListState,
                     modifier = Modifier
                         .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize()
@@ -267,23 +372,18 @@ fun LibraryScreen(
                     ) {
                         items(LibraryFilter.entries, key = { it.name }) { filter ->
                             val selected = selectedFilter == filter
-                            Box(
+                            GlassFilterChip(
+                                selected = selected,
+                                onClick = { selectedFilterName = filter.name },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) Color(0xFF8FD3FE)
-                                        else MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                    .clickable { selectedFilterName = filter.name }
-                                    .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp, vertical = 7.dp)
                                     .testTag("library_filter_${filter.name.lowercase()}")
                             ) {
                                 Text(
                                     text = filter.label,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface
+                                    modifier = Modifier.padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp, vertical = 7.dp)
                                 )
                             }
                         }
@@ -333,10 +433,18 @@ fun LibraryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 pair.forEach { pl ->
+                                    val plStatus = remember(pl.tracks, libraryState.offlineIds, downloadTasks) {
+                                        computePlaylistDownloadStatus(
+                                            trackIds = pl.tracks.map { it.videoId },
+                                            offlineIds = libraryState.offlineIds,
+                                            downloadTasks = downloadTasks
+                                        )
+                                    }
                                     LibraryPlaylistRow(
                                         playlist = pl,
                                         isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
                                         isPlaying = isPlaying,
+                                        downloadStatus = plStatus,
                                         hPad = 4.dp,
                                         onOpen = { openPlaylistId = pl.id },
                                         onRename = { renamingPlaylist = pl },
@@ -349,10 +457,18 @@ fun LibraryScreen(
                         }
                     } else {
                         items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
+                            val plStatus = remember(pl.tracks, libraryState.offlineIds, downloadTasks) {
+                                computePlaylistDownloadStatus(
+                                    trackIds = pl.tracks.map { it.videoId },
+                                    offlineIds = libraryState.offlineIds,
+                                    downloadTasks = downloadTasks
+                                )
+                            }
                             LibraryPlaylistRow(
                                 playlist = pl,
                                 isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
                                 isPlaying = isPlaying,
+                                downloadStatus = plStatus,
                                 hPad = hPad,
                                 onOpen = { openPlaylistId = pl.id },
                                 onRename = { renamingPlaylist = pl },
@@ -414,6 +530,8 @@ fun LibraryScreen(
                                                 isActive = track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
                                                 badge = null,
+                                                isDownloaded = track.videoId in libraryState.offlineIds,
+                                                downloadTask = downloadTasks[track.videoId],
                                                 hPad = 4.dp,
                                                 onClick = { onPlayCollectionTracks(visibleLikedTracks, idx, ActiveSourceKeys.LIKED, "Liked Songs") },
                                                 onMenu = { onOpenTrackMenu(track) }
@@ -431,6 +549,8 @@ fun LibraryScreen(
                                     isActive = track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
                                     badge = null,
+                                    isDownloaded = track.videoId in libraryState.offlineIds,
+                                    downloadTask = downloadTasks[track.videoId],
                                     hPad = hPad,
                                     onClick = { onPlayCollectionTracks(visibleLikedTracks, idx, ActiveSourceKeys.LIKED, "Liked Songs") },
                                     onMenu = { onOpenTrackMenu(track) }
@@ -544,7 +664,26 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    if (downloadProgress.isNotEmpty()) {
+                    val hasActiveQueue = downloadTasks.values.any { it.status.isActiveOrPending }
+                    if (hasActiveQueue) {
+                        item(key = "sec_download_queue") {
+                            DownloadQueueSection(
+                                downloadTasks = downloadTasks,
+                                hPad = hPad,
+                                onPauseTrack = onPauseDownload,
+                                onResumeTrack = onResumeDownload,
+                                onCancelTrack = onCancelDownload,
+                                onPausePlaylist = onPausePlaylistDownload,
+                                onResumePlaylist = onResumePlaylistDownload,
+                                onRequestCancelPlaylist = { id, title ->
+                                    cancelPlaylistDownloadPending = id to title
+                                },
+                                onPauseAll = onPauseAllDownloads,
+                                onResumeAll = onResumeAllDownloads,
+                                onRequestCancelAll = { showConfirmCancelAllDownloads = true }
+                            )
+                        }
+                    } else if (downloadProgress.isNotEmpty()) {
                         item(key = "sec_active_downloads") {
                             Column(
                                 modifier = Modifier.padding(horizontal = hPad),
@@ -572,14 +711,73 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    if (libraryState.offlineTracks.isEmpty()) {
+
+                    // Downloaded Playlists Section
+                    if (libraryState.downloadedPlaylists.isNotEmpty()) {
+                        item(key = "sec_downloaded_playlists_header") {
+                            Text(
+                                text = "Downloaded Playlists (${libraryState.downloadedPlaylists.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(horizontal = hPad)
+                                    .padding(top = 6.dp)
+                                    .testTag("downloaded_playlists_header")
+                            )
+                        }
+                        items(
+                            items = libraryState.downloadedPlaylists,
+                            key = { "dl_pl_${it.id}" }
+                        ) { dlPlaylist ->
+                            val plOfflineTracks = remember(dlPlaylist.trackIds, offlineById) {
+                                dlPlaylist.trackIds.mapNotNull { offlineById[it]?.track }
+                            }
+                            DownloadedPlaylistCard(
+                                playlist = dlPlaylist,
+                                offlineById = offlineById,
+                                downloadTasks = downloadTasks,
+                                isActive = activeParentId == ActiveSourceKeys.DOWNLOADS &&
+                                    activeVideoId in dlPlaylist.trackIds,
+                                hPad = hPad,
+                                onOpen = { openDownloadedPlaylistId = dlPlaylist.id },
+                                onPlayOffline = {
+                                    if (plOfflineTracks.isNotEmpty()) {
+                                        onPlayCollectionTracks(
+                                            plOfflineTracks,
+                                            0,
+                                            ActiveSourceKeys.DOWNLOADS,
+                                            dlPlaylist.title
+                                        )
+                                    }
+                                },
+                                onRemove = { downloadedPlaylistPendingDelete = dlPlaylist }
+                            )
+                        }
+                        if (libraryState.offlineTracks.isNotEmpty()) {
+                            item(key = "sec_individual_downloads_header") {
+                                Text(
+                                    text = "Individual Tracks (${libraryState.offlineTracks.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .padding(horizontal = hPad)
+                                        .padding(top = 8.dp)
+                                        .testTag("individual_downloads_header")
+                                )
+                            }
+                        }
+                    }
+
+                    if (libraryState.offlineTracks.isEmpty() && !hasActiveQueue && libraryState.downloadedPlaylists.isEmpty()) {
                         item(key = "sec_downloads_empty") {
                             EmptyLibraryHint(
-                                text = "Use the 3-dot menu -> Download on any song to save it for offline playback.",
+                                text = "Use the 3-dot menu -> Download on any song or playlist to save it for offline playback.",
                                 modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
-                    } else {
+                    } else if (libraryState.offlineTracks.isNotEmpty()) {
                         val offlineQueue = libraryState.offlineTracks.map { it.track }
                         if (responsive.trackColumns >= 2) {
                             val pairedDl = libraryState.offlineTracks.chunked(2)
@@ -735,6 +933,8 @@ fun LibraryScreen(
                                                 isActive = entry.track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
                                                 badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                                isDownloaded = entry.track.videoId in libraryState.offlineIds,
+                                                downloadTask = downloadTasks[entry.track.videoId],
                                                 hPad = 4.dp,
                                                 onClick = { onPlayCollectionTracks(historyQueue, idx, ActiveSourceKeys.HISTORY, "Listening History") },
                                                 onMenu = { onOpenTrackMenu(entry.track) }
@@ -752,6 +952,8 @@ fun LibraryScreen(
                                     isActive = entry.track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
                                     badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                    isDownloaded = entry.track.videoId in libraryState.offlineIds,
+                                    downloadTask = downloadTasks[entry.track.videoId],
                                     hPad = hPad,
                                     onClick = { onPlayCollectionTracks(historyQueue, idx, ActiveSourceKeys.HISTORY, "Listening History") },
                                     onMenu = { onOpenTrackMenu(entry.track) }
@@ -764,11 +966,12 @@ fun LibraryScreen(
             }
             }
 
-            // Floating Liquid Glass Top Header with live refractive blur
+            // Floating scroll-aware Liquid Glass Top Header
             LiquidGlassTopHeaderBar(
                 backdropBlurState = headerBlurState,
                 fallbackBackgroundColor = bgColor,
-                blurRadius = 15.dp,
+                blurRadius = 18.dp,
+                scrollFraction = headerScrollFraction,
                 onHeightChanged = { headerHeightPx = it },
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
@@ -794,9 +997,11 @@ fun LibraryScreen(
                     GlossyGlassSurface(
                         modifier = Modifier.height(44.dp),
                         shape = CircleShape,
-                        shadowElevation = 10.dp,
-                        frostedAlpha = if (isDark) 0.18f else 0.34f,
-                        specularStrength = 1.5f
+                        shadowElevation = 8.dp,
+                        frostedAlpha = if (isDark) 0.16f else 0.24f,
+                        specularStrength = 1.0f,
+                        backdropBlurState = headerBlurState,
+                        blurRadius = 18.dp
                     ) {
                         Row(
                             modifier = Modifier
@@ -1026,179 +1231,576 @@ fun LibraryScreen(
             }
         )
     }
+
+    downloadedPlaylistPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { downloadedPlaylistPendingDelete = null },
+            modifier = Modifier.testTag("confirm_delete_downloaded_playlist_dialog"),
+            title = { Text("Remove downloaded playlist?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Offline files for \"${target.title}\" will be removed from storage. Tracks also saved in other downloaded playlists will be kept.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (openDownloadedPlaylistId == target.id) {
+                            openDownloadedPlaylistId = null
+                        }
+                        onDeleteDownloadedPlaylist(target.id)
+                        downloadedPlaylistPendingDelete = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_downloaded_playlist_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_remove_action),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadedPlaylistPendingDelete = null }) {
+                    Text(stringResource(R.string.confirm_cancel_action))
+                }
+            }
+        )
+    }
+
+    cancelPlaylistDownloadPending?.let { (plId, plTitle) ->
+        AlertDialog(
+            onDismissRequest = { cancelPlaylistDownloadPending = null },
+            modifier = Modifier.testTag("confirm_cancel_playlist_dl_dialog"),
+            title = { Text("Cancel playlist download?", fontWeight = FontWeight.Bold) },
+            text = { Text("Pending downloads for \"$plTitle\" will be stopped and removed from the queue.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onCancelPlaylistDownload(plId)
+                        cancelPlaylistDownloadPending = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_cancel_playlist_dl_button")
+                ) {
+                    Text("Cancel Downloads", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelPlaylistDownloadPending = null }) {
+                    Text("Keep")
+                }
+            }
+        )
+    }
+
+    if (showConfirmCancelAllDownloads) {
+        AlertDialog(
+            onDismissRequest = { showConfirmCancelAllDownloads = false },
+            modifier = Modifier.testTag("confirm_cancel_all_dl_dialog"),
+            title = { Text("Cancel all downloads?", fontWeight = FontWeight.Bold) },
+            text = { Text("All queued and active downloads will be stopped and cleared from the queue.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onCancelAllDownloads()
+                        showConfirmCancelAllDownloads = false
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_cancel_all_dl_button")
+                ) {
+                    Text("Cancel All", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmCancelAllDownloads = false }) {
+                    Text("Keep")
+                }
+            }
+        )
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OfflineDownloadedPlaylistDetailView(
+    playlist: DownloadedPlaylist,
+    offlineById: Map<String, OfflineTrack>,
+    downloadTasks: Map<String, DownloadTask>,
+    activeVideoId: String?,
+    isPlaying: Boolean,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    onBack: () -> Unit,
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onPausePlaylistDownload: () -> Unit,
+    onResumePlaylistDownload: () -> Unit,
+    onRequestCancelPlaylistDownload: () -> Unit,
+    onRequestRemovePlaylist: () -> Unit
+) {
+    val detailBlurState = rememberBackdropBlurState()
+    val isDark = isSdDarkTheme()
+    val baseBg = MaterialTheme.colorScheme.background
+    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val iconTint = if (isDark) Color.White else Color(0xFF0F172A)
+
+    val offlineEntries = remember(playlist.trackIds, offlineById) {
+        playlist.trackIds.mapNotNull { offlineById[it] }
+    }
+    val offlineTracks = remember(offlineEntries) { offlineEntries.map { it.track } }
+    val totalBytes = remember(offlineEntries) { offlineEntries.sumOf { it.sizeBytes } }
+    val collageUrls = remember(offlineTracks, playlist.thumbnail) {
+        resolvePlaylistCollageUrls(
+            trackThumbnails = offlineTracks.map { it.thumbnail },
+            fallbackThumbnail = playlist.thumbnail
+        )
+    }
+    val screenBg = rememberPlaylistDominantColor(artworkUrls = collageUrls, fallbackColor = baseBg)
+    val plStatus = remember(playlist.trackIds, offlineById, downloadTasks) {
+        computePlaylistDownloadStatus(playlist.trackIds, offlineById.keys, downloadTasks)
+    }
+
+    var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
+    val filteredTracks = remember(offlineTracks, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) offlineTracks
+        else offlineTracks.filter {
+            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(screenBg)
+    ) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val heroHeight = if (responsive.isShortScreen || responsive.isLandscape) {
+            (statusTopPad + 232.dp).coerceAtMost(maxHeight * 0.62f)
+        } else {
+            (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
+        }
+        val trackCountText = "${offlineTracks.size}/${playlist.trackIds.size} offline"
+
+        LazyColumn(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.detailMaxWidth)
+                .fillMaxSize()
+                .background(screenBg)
+                .backdropBlurSource(detailBlurState, screenBg),
+            contentPadding = PaddingValues(bottom = bottomClearance)
+        ) {
+            item(key = "dl_pl_hero") {
+                ImmersivePlaylistHeroHeader(
+                    title = playlist.title,
+                    author = playlist.author ?: "Offline Downloads",
+                    metaLine = if (totalBytes > 0L) "Offline Playlist • ${formatBytesCompact(totalBytes)}" else "Offline Playlist",
+                    collageUrls = collageUrls,
+                    surfaceColor = screenBg,
+                    heroHeight = heroHeight,
+                    titleStyle = MaterialTheme.typography.headlineSmall,
+                    description = null,
+                    trackCountLabel = if (searchQuery.isNotBlank()) "${filteredTracks.size} of $trackCountText" else trackCountText,
+                    canPlay = offlineTracks.isNotEmpty(),
+                    canShuffle = offlineTracks.size > 1,
+                    allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED,
+                    isDownloadingAny = plStatus.state == PlaylistDownloadState.DOWNLOADING || plStatus.state == PlaylistDownloadState.QUEUED,
+                    playlistDownloadStatus = plStatus,
+                    onPlay = { onPlayTracks(offlineTracks, 0) },
+                    onShuffle = { onPlayTracks(offlineTracks.shuffled(), 0) },
+                    onPauseDownloadAll = onPausePlaylistDownload,
+                    onResumeDownloadAll = onResumePlaylistDownload
+                )
+            }
+            if (offlineTracks.isEmpty()) {
+                item(key = "dl_pl_empty") {
+                    EmptyLibraryHint(
+                        text = "Tracks are still downloading or unavailable offline.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
+            } else if (filteredTracks.isEmpty()) {
+                item(key = "dl_pl_search_empty") {
+                    EmptyLibraryHint(
+                        text = "No matching offline tracks in this playlist.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
+            } else {
+                itemsIndexed(filteredTracks, key = { idx, tr -> "dl_plt_${tr.videoId}_$idx" }) { idx, track ->
+                    val isCurrent = track.videoId == activeVideoId
+                    ImmersivePlaylistTrackRow(
+                        title = track.title,
+                        artistSubtitle = track.artist,
+                        artworkUrl = track.thumbnail,
+                        isCurrent = isCurrent,
+                        isDownloaded = true,
+                        downloadTask = downloadTasks[track.videoId],
+                        onClick = { onPlayTracks(filteredTracks, idx) },
+                        rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else "offline_pl_track_${track.videoId}",
+                        menuButton = {
+                            IconButton(
+                                onClick = { onOpenTrackMenu(track) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Track options",
+                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else iconTint.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        PlaylistFloatingGlassTopBar(
+            backdropBlurState = detailBlurState,
+            onBack = onBack,
+            searchQuery = searchQuery,
+            isSearchOpen = isSearchOpen,
+            onToggleSearch = {
+                isSearchOpen = !isSearchOpen
+                if (!isSearchOpen) searchQuery = ""
+            },
+            onSearchQueryChange = { searchQuery = it },
+            moreActionSlot = {
+                var menuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Offline playlist options",
+                            tint = iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
+                            plStatus.state == PlaylistDownloadState.QUEUED ||
+                            plStatus.state == PlaylistDownloadState.PAUSED
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Cancel Pending Downloads") },
+                                leadingIcon = { Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestCancelPlaylistDownload()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Remove from Storage", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRequestRemovePlaylist()
+                            }
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.detailMaxWidth)
+        )
+    }
+}
+
 @Composable
 private fun UserPlaylistDetailView(
     playlist: UserPlaylist,
     activeVideoId: String?,
     activeParentId: String? = null,
     isPlaying: Boolean = false,
+    offlineIds: Set<String> = emptySet(),
+    downloadProgress: Map<String, Float> = emptyMap(),
+    downloadTasks: Map<String, DownloadTask> = emptyMap(),
     bottomClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onRemoveTrack: (String) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onDownloadAll: ((List<QueueTrack>) -> Unit)? = null,
+    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
+    onPausePlaylistDownload: (String) -> Unit = {},
+    onResumePlaylistDownload: (String) -> Unit = {},
+    onRequestCancelPlaylistDownload: (String, String) -> Unit = { _, _ -> }
 ) {
     val detailBlurState = rememberBackdropBlurState()
-    val detailBg = MaterialTheme.colorScheme.background
-    val density = LocalDensity.current
+    val isDark = isSdDarkTheme()
+    val baseBg = MaterialTheme.colorScheme.background
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 56.dp)
+    val iconTint = if (isDark) Color.White else Color(0xFF0F172A)
+
+    val collageUrls = remember(playlist.tracks) {
+        resolvePlaylistCollageUrls(playlist.tracks.map { it.thumbnail })
+    }
+    val screenBg = rememberPlaylistDominantColor(artworkUrls = collageUrls, fallbackColor = baseBg)
+
+    var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
+
+    val filteredTracks = remember(playlist.tracks, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) playlist.tracks
+        else playlist.tracks.filter {
+            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+        }
+    }
+    val plStatus = remember(playlist.tracks, offlineIds, downloadTasks) {
+        computePlaylistDownloadStatus(
+            trackIds = playlist.tracks.map { it.videoId },
+            offlineIds = offlineIds,
+            downloadTasks = downloadTasks
+        )
+    }
+    val allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED
+    val isDownloadingAny = remember(playlist.tracks, downloadProgress, plStatus) {
+        plStatus.state == PlaylistDownloadState.DOWNLOADING ||
+            plStatus.state == PlaylistDownloadState.QUEUED ||
+            playlist.tracks.any { it.videoId in downloadProgress }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(detailBg)
+            .background(screenBg)
     ) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val heroHeight = if (responsive.isShortScreen || responsive.isLandscape) {
+            (statusTopPad + 232.dp).coerceAtMost(maxHeight * 0.62f)
+        } else {
+            (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
+        }
+        val trackCountText = "${playlist.tracks.size} ${if (playlist.tracks.size == 1) "track" else "tracks"}"
 
         LazyColumn(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
-                .backdropBlurSource(detailBlurState, detailBg),
-            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .background(screenBg)
+                .backdropBlurSource(detailBlurState, screenBg),
+            contentPadding = PaddingValues(bottom = bottomClearance)
         ) {
-        item(key = "upl_header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ArtworkImage(
-                    url = playlist.tracks.firstOrNull()?.thumbnail,
-                    contentDescription = playlist.name,
-                    modifier = Modifier.size(if (responsive.isLandscape && responsive.isShortScreen) 116.dp else 164.dp),
-                    shape = ArtworkShape.LARGE,
-                    decodeSizePx = 440
-                )
-                Text(
-                    text = playlist.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${playlist.tracks.size} songs",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (playlist.tracks.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { onPlayTracks(playlist.tracks, 0) },
-                            shape = CircleShape,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Play", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            item(key = "upl_header") {
+                ImmersivePlaylistHeroHeader(
+                    title = playlist.name,
+                    author = "Your Library",
+                    metaLine = "Playlist",
+                    collageUrls = collageUrls,
+                    surfaceColor = screenBg,
+                    heroHeight = heroHeight,
+                    titleStyle = MaterialTheme.typography.headlineSmall,
+                    description = null,
+                    trackCountLabel = if (searchQuery.isNotBlank()) {
+                        "${filteredTracks.size} of $trackCountText"
+                    } else {
+                        trackCountText
+                    },
+                    canPlay = playlist.tracks.isNotEmpty(),
+                    canShuffle = playlist.tracks.size > 1,
+                    allDownloaded = allDownloaded,
+                    isDownloadingAny = isDownloadingAny,
+                    playlistDownloadStatus = plStatus,
+                    onPlay = { onPlayTracks(playlist.tracks, 0) },
+                    onShuffle = { onPlayTracks(playlist.tracks.shuffled(), 0) },
+                    onDownloadAll = when {
+                        onDownloadPlaylistMeta != null -> {
+                            {
+                                onDownloadPlaylistMeta(
+                                    playlist.id,
+                                    playlist.name,
+                                    playlist.tracks,
+                                    "Your Library",
+                                    playlist.tracks.firstOrNull()?.thumbnail.orEmpty()
+                                )
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { onPlayTracks(playlist.tracks.shuffled(), 0) },
-                            shape = CircleShape,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.Shuffle, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Shuffle", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-        }
-        if (playlist.tracks.isEmpty()) {
-            item(key = "upl_empty") {
-                EmptyLibraryHint(
-                    text = "This playlist is empty. Tap the 3-dot menu -> Add to a playlist on any song.",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                        onDownloadAll != null -> { { onDownloadAll(playlist.tracks) } }
+                        else -> null
+                    },
+                    onPauseDownloadAll = { onPausePlaylistDownload(playlist.id) },
+                    onResumeDownloadAll = { onResumePlaylistDownload(playlist.id) }
                 )
             }
-        } else {
-            itemsIndexed(playlist.tracks, key = { idx, tr -> "plt_${tr.videoId}_$idx" }) { idx, track ->
-                LibraryTrackRow(
-                    track = track,
-                    isActive = track.videoId == activeVideoId,
-                    isPlaying = isPlaying,
-                    badge = null,
-                    onClick = { onPlayTracks(playlist.tracks, idx) },
-                    onMenu = { onOpenTrackMenu(track) },
-                    trailingAction = {
-                        IconButton(onClick = { onRemoveTrack(track.videoId) }) {
-                            Icon(
-                                Icons.Rounded.RemoveCircleOutline,
-                                contentDescription = "Remove from playlist",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                )
-            }
-        }
-        }
-
-        LiquidGlassTopHeaderBar(
-            backdropBlurState = detailBlurState,
-            fallbackBackgroundColor = detailBg,
-            blurRadius = 15.dp,
-            onHeightChanged = { headerHeightPx = it },
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .widthIn(max = responsive.detailMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = responsive.screenPadding, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                    Text(
-                        text = playlist.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            if (playlist.tracks.isEmpty()) {
+                item(key = "upl_empty") {
+                    EmptyLibraryHint(
+                        text = "This playlist is empty. Tap the 3-dot menu -> Add to a playlist on any song.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                     )
                 }
-                Row {
-                    IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Rename playlist")
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete playlist")
-                    }
+            } else if (filteredTracks.isEmpty()) {
+                item(key = "upl_search_empty") {
+                    EmptyLibraryHint(
+                        text = "No matching tracks in this playlist.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
+            } else {
+                itemsIndexed(filteredTracks, key = { idx, tr -> "plt_${tr.videoId}_$idx" }) { idx, track ->
+                    val isCurrent = track.videoId == activeVideoId
+                    ImmersivePlaylistTrackRow(
+                        title = track.title,
+                        artistSubtitle = track.artist,
+                        artworkUrl = track.thumbnail,
+                        isCurrent = isCurrent,
+                        isDownloaded = track.videoId in offlineIds,
+                        downloadTask = downloadTasks[track.videoId],
+                        onClick = { onPlayTracks(filteredTracks, idx) },
+                        rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
+                        trailingExtra = {
+                            IconButton(
+                                onClick = { onRemoveTrack(track.videoId) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.RemoveCircleOutline,
+                                    contentDescription = "Remove from playlist",
+                                    tint = iconTint.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
+                        menuButton = {
+                            IconButton(
+                                onClick = { onOpenTrackMenu(track) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Track options",
+                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else iconTint.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    )
                 }
             }
         }
+
+        PlaylistFloatingGlassTopBar(
+            backdropBlurState = detailBlurState,
+            onBack = onBack,
+            searchQuery = searchQuery,
+            isSearchOpen = isSearchOpen,
+            onToggleSearch = {
+                isSearchOpen = !isSearchOpen
+                if (!isSearchOpen) searchQuery = ""
+            },
+            onSearchQueryChange = { searchQuery = it },
+            primaryActionIcon = {
+                IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Rename playlist",
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            moreActionSlot = {
+                var menuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Playlist options",
+                            tint = iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename Playlist") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        if ((onDownloadPlaylistMeta != null || onDownloadAll != null) && playlist.tracks.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(if (allDownloaded) "All Downloaded" else "Download All") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                        contentDescription = null
+                                    )
+                                },
+                                enabled = !allDownloaded && !isDownloadingAny,
+                                onClick = {
+                                    menuExpanded = false
+                                    if (onDownloadPlaylistMeta != null) {
+                                        onDownloadPlaylistMeta(
+                                            playlist.id,
+                                            playlist.name,
+                                            playlist.tracks,
+                                            "Your Library",
+                                            playlist.tracks.firstOrNull()?.thumbnail.orEmpty()
+                                        )
+                                    } else {
+                                        onDownloadAll?.invoke(playlist.tracks)
+                                    }
+                                }
+                            )
+                        }
+                        if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
+                            plStatus.state == PlaylistDownloadState.QUEUED ||
+                            plStatus.state == PlaylistDownloadState.PAUSED
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Cancel Playlist Download") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestCancelPlaylistDownload(playlist.id, playlist.name)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete Playlist", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.detailMaxWidth)
+        )
     }
 }
 
@@ -1207,6 +1809,7 @@ private fun LibraryPlaylistRow(
     playlist: UserPlaylist,
     isActiveParent: Boolean = false,
     isPlaying: Boolean = false,
+    downloadStatus: PlaylistDownloadStatus = PlaylistDownloadStatus(),
     hPad: androidx.compose.ui.unit.Dp,
     onOpen: () -> Unit,
     onRename: () -> Unit,
@@ -1233,7 +1836,7 @@ private fun LibraryPlaylistRow(
             shape = ArtworkShape.ROUNDED,
             decodeSizePx = 180
         )
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = playlist.name,
                 style = MaterialTheme.typography.titleSmall,
@@ -1242,11 +1845,17 @@ private fun LibraryPlaylistRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${playlist.tracks.size} songs",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isActiveParent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${playlist.tracks.size} songs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isActiveParent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PlaylistDownloadBadge(status = downloadStatus)
+            }
         }
         IconButton(onClick = onRename) {
             Icon(
@@ -1274,6 +1883,8 @@ private fun LibraryTrackRow(
     isActive: Boolean,
     isPlaying: Boolean = false,
     badge: String?,
+    isDownloaded: Boolean = false,
+    downloadTask: DownloadTask? = null,
     hPad: androidx.compose.ui.unit.Dp = 16.dp,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
@@ -1335,13 +1946,25 @@ private fun LibraryTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = if (!badge.isNullOrBlank()) "${track.artist} · $badge" else track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isActive && !selectionMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isDownloaded || (downloadTask != null && downloadTask.status.isActiveOrPending)) {
+                    TrackDownloadBadge(
+                        isDownloaded = isDownloaded,
+                        task = downloadTask,
+                        size = 14.dp
+                    )
+                }
+                Text(
+                    text = if (!badge.isNullOrBlank()) "${track.artist} · $badge" else track.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isActive && !selectionMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (!selectionMode) {
             trailingAction?.invoke()
@@ -1382,32 +2005,118 @@ private fun YouTubePlaylistDetailView(
     activeVideoId: String?,
     activeParentId: String? = null,
     isPlaying: Boolean = false,
+    offlineIds: Set<String> = emptySet(),
+    downloadProgress: Map<String, Float> = emptyMap(),
+    downloadTasks: Map<String, DownloadTask> = emptyMap(),
     bottomClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onDownloadAll: ((List<QueueTrack>) -> Unit)? = null,
+    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
+    onPausePlaylistDownload: (String) -> Unit = {},
+    onResumePlaylistDownload: (String) -> Unit = {},
+    onRequestCancelPlaylistDownload: (String, String) -> Unit = { _, _ -> }
 ) {
-    val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    val effectiveHeaderTopPad = maxOf(with(density) { headerHeightPx.toDp() }, statusTopPad + 60.dp)
-    val bgColor = MaterialTheme.colorScheme.background
+    val baseBg = MaterialTheme.colorScheme.background
     val blurState = rememberBackdropBlurState()
+    val isDark = isSdDarkTheme()
+    val iconTint = if (isDark) Color.White else Color(0xFF0F172A)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(bgColor)) {
+    val collageUrls = remember(tracks, playlist.thumbnail) {
+        resolvePlaylistCollageUrls(
+            trackThumbnails = tracks.map { it.thumbnail },
+            fallbackThumbnail = playlist.thumbnail
+        )
+    }
+    val screenBg = rememberPlaylistDominantColor(artworkUrls = collageUrls, fallbackColor = baseBg)
+
+    var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
+
+    val filteredTracks = remember(tracks, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) tracks
+        else tracks.filter {
+            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+        }
+    }
+    val plStatus = remember(tracks, offlineIds, downloadTasks) {
+        computePlaylistDownloadStatus(
+            trackIds = tracks.map { it.videoId },
+            offlineIds = offlineIds,
+            downloadTasks = downloadTasks
+        )
+    }
+    val allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED
+    val isDownloadingAny = remember(tracks, downloadProgress, plStatus) {
+        plStatus.state == PlaylistDownloadState.DOWNLOADING ||
+            plStatus.state == PlaylistDownloadState.QUEUED ||
+            tracks.any { it.videoId in downloadProgress }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(screenBg)) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
+        val heroHeight = if (responsive.isShortScreen || responsive.isLandscape) {
+            (statusTopPad + 232.dp).coerceAtMost(maxHeight * 0.62f)
+        } else {
+            (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
+        }
+        val trackCountText = "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}"
+
         LazyColumn(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .widthIn(max = responsive.detailMaxWidth)
                 .fillMaxSize()
-                .backdropBlurSource(blurState, bgColor),
-            contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+                .background(screenBg)
+                .backdropBlurSource(blurState, screenBg),
+            contentPadding = PaddingValues(bottom = bottomClearance)
         ) {
+            item(key = "yt_pl_hero") {
+                ImmersivePlaylistHeroHeader(
+                    title = playlist.title,
+                    author = "YouTube",
+                    metaLine = "Playlist",
+                    collageUrls = collageUrls,
+                    surfaceColor = screenBg,
+                    heroHeight = heroHeight,
+                    titleStyle = MaterialTheme.typography.titleLarge,
+                    description = null,
+                    trackCountLabel = if (searchQuery.isNotBlank()) {
+                        "${filteredTracks.size} of $trackCountText"
+                    } else {
+                        trackCountText
+                    },
+                    canPlay = tracks.isNotEmpty(),
+                    canShuffle = tracks.size > 1,
+                    allDownloaded = allDownloaded,
+                    isDownloadingAny = isDownloadingAny,
+                    playlistDownloadStatus = plStatus,
+                    onPlay = { onPlayTracks(tracks, 0) },
+                    onShuffle = { onPlayTracks(tracks.shuffled(), 0) },
+                    onDownloadAll = when {
+                        onDownloadPlaylistMeta != null -> {
+                            {
+                                onDownloadPlaylistMeta(
+                                    playlist.id,
+                                    playlist.title,
+                                    tracks,
+                                    "YouTube",
+                                    playlist.thumbnail
+                                )
+                            }
+                        }
+                        onDownloadAll != null -> { { onDownloadAll(tracks) } }
+                        else -> null
+                    },
+                    onPauseDownloadAll = { onPausePlaylistDownload(playlist.id) },
+                    onResumeDownloadAll = { onResumePlaylistDownload(playlist.id) }
+                )
+            }
             if (isLoading) {
                 item(key = "yt_pl_loading") {
                     Box(
@@ -1419,83 +2128,128 @@ private fun YouTubePlaylistDetailView(
                 }
             } else if (!errorMessage.isNullOrBlank()) {
                 item(key = "yt_pl_error") {
-                    EmptyLibraryHint(text = errorMessage, modifier = Modifier.padding(horizontal = 12.dp))
+                    EmptyLibraryHint(text = errorMessage, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             } else if (tracks.isEmpty()) {
                 item(key = "yt_pl_empty") {
-                    EmptyLibraryHint(text = "This playlist has no playable songs.", modifier = Modifier.padding(horizontal = 12.dp))
+                    EmptyLibraryHint(text = "This playlist has no playable songs.", modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            } else if (filteredTracks.isEmpty()) {
+                item(key = "yt_pl_search_empty") {
+                    EmptyLibraryHint(text = "No matching tracks in this playlist.", modifier = Modifier.padding(horizontal = 16.dp))
                 }
             } else {
-                item(key = "yt_pl_play_all") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${tracks.size} songs",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = { onPlayTracks(tracks, 0) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Play all", maxLines = 1, softWrap = false)
+                itemsIndexed(filteredTracks, key = { idx, tr -> "yt_pl_tr_${tr.videoId}_$idx" }) { idx, track ->
+                    val isCurrent = track.videoId == activeVideoId
+                    ImmersivePlaylistTrackRow(
+                        title = track.title,
+                        artistSubtitle = track.artist,
+                        artworkUrl = track.thumbnail,
+                        isCurrent = isCurrent,
+                        isDownloaded = track.videoId in offlineIds,
+                        downloadTask = downloadTasks[track.videoId],
+                        onClick = { onPlayTracks(filteredTracks, idx) },
+                        rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
+                        menuButton = {
+                            IconButton(
+                                onClick = { onOpenTrackMenu(track) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Track options",
+                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else iconTint.copy(alpha = 0.85f)
+                                )
+                            }
                         }
-                    }
-                }
-                itemsIndexed(tracks, key = { idx, tr -> "yt_pl_tr_${tr.videoId}_$idx" }) { idx, track ->
-                    LibraryTrackRow(
-                        track = track,
-                        isActive = track.videoId == activeVideoId,
-                        isPlaying = isPlaying,
-                        badge = track.duration,
-                        hPad = 12.dp,
-                        onClick = { onPlayTracks(tracks, idx) },
-                        onMenu = { onOpenTrackMenu(track) }
                     )
                 }
             }
         }
 
-        LiquidGlassTopHeaderBar(
+        PlaylistFloatingGlassTopBar(
             backdropBlurState = blurState,
-            fallbackBackgroundColor = bgColor,
-            blurRadius = 15.dp,
-            onHeightChanged = { headerHeightPx = it },
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .widthIn(max = responsive.detailMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            onBack = onBack,
+            searchQuery = searchQuery,
+            isSearchOpen = isSearchOpen,
+            onToggleSearch = {
+                isSearchOpen = !isSearchOpen
+                if (!isSearchOpen) searchQuery = ""
+            },
+            onSearchQueryChange = { searchQuery = it },
+            moreActionSlot = if (tracks.isNotEmpty()) {
+                {
+                    var menuExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Playlist options",
+                                tint = iconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Shuffle Play") },
+                                leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPlayTracks(tracks.shuffled(), 0)
+                                }
+                            )
+                            if (onDownloadPlaylistMeta != null || onDownloadAll != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (allDownloaded) "All Downloaded" else "Download All") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    enabled = !allDownloaded && !isDownloadingAny,
+                                    onClick = {
+                                        menuExpanded = false
+                                        if (onDownloadPlaylistMeta != null) {
+                                            onDownloadPlaylistMeta(
+                                                playlist.id,
+                                                playlist.title,
+                                                tracks,
+                                                "YouTube",
+                                                playlist.thumbnail
+                                            )
+                                        } else {
+                                            onDownloadAll?.invoke(tracks)
+                                        }
+                                    }
+                                )
+                            }
+                            if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
+                                plStatus.state == PlaylistDownloadState.QUEUED ||
+                                plStatus.state == PlaylistDownloadState.PAUSED
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Cancel Playlist Download") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestCancelPlaylistDownload(playlist.id, playlist.title)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
-                Text(
-                    text = playlist.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp)
-                )
-            }
-        }
+            } else null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = responsive.detailMaxWidth)
+        )
     }
 }
 

@@ -28,6 +28,7 @@ import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.brotli.BrotliInterceptor
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -55,6 +56,10 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
 
     val firestoreUserDataRepository: FirestoreUserDataRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         FirestoreUserDataRepository(this)
+    }
+
+    val collaborativeTasteRepository: com.sdmusic.app.data.firestore.CollaborativeTasteRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.sdmusic.app.data.firestore.CollaborativeTasteRepository(this)
     }
 
     val listenTogetherRepository: ListenTogetherRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -88,6 +93,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             .connectTimeout(MusicApiClient.API_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MusicApiClient.API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(MusicApiClient.API_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .addInterceptor(BrotliInterceptor)
             .cache(Cache(File(cacheDir, "okhttp_api_cache"), 16L * 1024L * 1024L))
             .build()
         MusicRepository(

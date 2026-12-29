@@ -35,11 +35,13 @@ import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.springTouchScale
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 
 @Composable
 fun LoginScreen(
@@ -52,6 +54,8 @@ fun LoginScreen(
 ) {
     val user = authState.user
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val bgColor = MaterialTheme.colorScheme.background
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -81,6 +85,7 @@ fun LoginScreen(
 
         val formMaxW = responsive.formMaxWidth
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = formMaxW)
                 .fillMaxSize()
@@ -348,7 +353,8 @@ fun LoginScreen(
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = bgColor,
-            blurRadius = 24.dp,
+            blurRadius = 18.dp,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {

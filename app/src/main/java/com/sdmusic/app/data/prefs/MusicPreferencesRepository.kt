@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import java.io.IOException
 
 private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -67,7 +68,8 @@ data class MusicUserPreferences(
     val liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
     val autoSaveSongsEnabled: Boolean = false,
     val autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED,
-    val skipSilenceEnabled: Boolean = false
+    val skipSilenceEnabled: Boolean = false,
+    val searchHistory: List<String> = emptyList()
 ) {
     fun sameSettingsAs(other: MusicUserPreferences): Boolean =
         searchSource == other.searchSource &&
@@ -110,6 +112,7 @@ class MusicPreferencesRepository(private val context: Context) {
         val AUTO_SAVE_SONGS_ENABLED = booleanPreferencesKey("auto_save_songs_enabled_v1")
         val AUTO_SAVE_SONGS_MODE = stringPreferencesKey("auto_save_songs_mode_v1")
         val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled_v1")
+        val SEARCH_HISTORY = stringPreferencesKey("search_history_v1")
         val PREFS_UPDATED_AT_MS = longPreferencesKey("prefs_updated_at_ms_v1")
     }
 
@@ -205,7 +208,10 @@ class MusicPreferencesRepository(private val context: Context) {
                     prefs[Keys.AUTO_SAVE_SONGS_MODE] ?: backup.getString(BK_AUTO_SAVE_MODE, null)
                 ),
                 skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED]
-                    ?: if (backup.contains(BK_SKIP_SILENCE)) backup.getBoolean(BK_SKIP_SILENCE, false) else false
+                    ?: if (backup.contains(BK_SKIP_SILENCE)) backup.getBoolean(BK_SKIP_SILENCE, false) else false,
+                searchHistory = decodeSearchHistory(
+                    prefs[Keys.SEARCH_HISTORY] ?: backup.getString(BK_SEARCH_HISTORY, null)
+                )
             )
         }
         .distinctUntilChanged()
@@ -451,6 +457,43 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun recordSearchQuery(query: String) {
+        val clean = query.trim().replace(Regex("\\s+"), " ")
+        if (clean.length < 2) return
+        context.musicPrefsDataStore.edit { prefs ->
+            val current = decodeSearchHistory(
+                prefs[Keys.SEARCH_HISTORY] ?: backupPrefs(context).getString(BK_SEARCH_HISTORY, null)
+            )
+            val updated = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) })
+                .take(MAX_SEARCH_HISTORY_ITEMS)
+            val encoded = encodeSearchHistory(updated)
+            prefs[Keys.SEARCH_HISTORY] = encoded
+            writeBackup(context) { putString(BK_SEARCH_HISTORY, encoded) }
+        }
+    }
+
+    suspend fun removeSearchHistoryItem(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        context.musicPrefsDataStore.edit { prefs ->
+            val current = decodeSearchHistory(
+                prefs[Keys.SEARCH_HISTORY] ?: backupPrefs(context).getString(BK_SEARCH_HISTORY, null)
+            )
+            val updated = current.filterNot { it.equals(clean, ignoreCase = true) }
+            val encoded = encodeSearchHistory(updated)
+            prefs[Keys.SEARCH_HISTORY] = encoded
+            writeBackup(context) { putString(BK_SEARCH_HISTORY, encoded) }
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        val encoded = encodeSearchHistory(emptyList())
+        writeBackup(context) { putString(BK_SEARCH_HISTORY, encoded) }
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.SEARCH_HISTORY] = encoded
+        }
+    }
+
     suspend fun applyCloudPreferences(
         cloud: MusicUserPreferences,
         cloudUpdatedAtMs: Long = 0L
@@ -555,7 +598,35 @@ class MusicPreferencesRepository(private val context: Context) {
         private const val BK_AUTO_SAVE_ENABLED = "auto_save_enabled"
         private const val BK_AUTO_SAVE_MODE = "auto_save_mode"
         private const val BK_SKIP_SILENCE = "skip_silence"
+        private const val BK_SEARCH_HISTORY = "search_history"
         private const val BK_UPDATED_AT_MS = "updated_at_ms"
+        const val MAX_SEARCH_HISTORY_ITEMS = 20
+
+        internal fun encodeSearchHistory(items: List<String>): String {
+            val arr = JSONArray()
+            items.forEach { q ->
+                val clean = q.trim()
+                if (clean.isNotEmpty()) arr.put(clean)
+            }
+            return arr.toString()
+        }
+
+        internal fun decodeSearchHistory(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                val seen = HashSet<String>()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty() && seen.add(item.lowercase())) {
+                            add(item)
+                            if (size >= MAX_SEARCH_HISTORY_ITEMS) break
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
 
         @Volatile
         private var appContextForBackup: Context? = null
@@ -645,6 +716,7 @@ class MusicPreferencesRepository(private val context: Context) {
             if (backup.contains(BK_AUTO_SAVE_ENABLED)) restored[Keys.AUTO_SAVE_SONGS_ENABLED] = backup.getBoolean(BK_AUTO_SAVE_ENABLED, false)
             backup.getString(BK_AUTO_SAVE_MODE, null)?.let { restored[Keys.AUTO_SAVE_SONGS_MODE] = it }
             if (backup.contains(BK_SKIP_SILENCE)) restored[Keys.SKIP_SILENCE_ENABLED] = backup.getBoolean(BK_SKIP_SILENCE, false)
+            backup.getString(BK_SEARCH_HISTORY, null)?.let { restored[Keys.SEARCH_HISTORY] = it }
             if (backup.contains(BK_UPDATED_AT_MS)) restored[Keys.PREFS_UPDATED_AT_MS] = backup.getLong(BK_UPDATED_AT_MS, 0L)
             return restored
         }

@@ -92,6 +92,7 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.GaanaBrowserUiState
 import java.util.Locale
 
@@ -180,6 +181,8 @@ fun GaanaScreen(
     }
     val colors = remember(isDark) { gaanaPalette(isDark) }
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -222,7 +225,6 @@ fun GaanaScreen(
                 },
             contentAlignment = Alignment.TopCenter
         ) {
-            val listState = rememberLazyListState()
             val shouldLoadMore by remember(
                 listState,
                 uiState.tracks.size,
@@ -666,8 +668,9 @@ fun GaanaScreen(
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = colors.bgBase,
-            blurRadius = 15.dp,
+            blurRadius = 18.dp,
             accentTint = colors.skyAccent,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {

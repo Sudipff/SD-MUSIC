@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -48,12 +50,16 @@ import com.sdmusic.app.ui.components.ShimmerTrackRow
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.theme.GlassFilterChip
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
 
@@ -72,9 +78,14 @@ fun SearchScreen(
     onSelectFilter: (String) -> Unit,
     onLoadMore: () -> Unit,
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onRemoveSearchHistoryItem: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {}
 ) {
     val isDark = isSdDarkTheme()
+    var isSearchFocused by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var pendingRemoveQuery by remember { mutableStateOf<String?>(null) }
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -92,6 +103,8 @@ fun SearchScreen(
     }
 
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val bgColor = MaterialTheme.colorScheme.background
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -118,6 +131,7 @@ fun SearchScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -129,6 +143,90 @@ fun SearchScreen(
             contentPadding = PaddingValues(top = effectiveHeaderTopPad + 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val showRecentSearches = prefs.searchHistory.isNotEmpty() &&
+                uiState.searchQuery.isBlank() &&
+                (isSearchFocused || uiState.submittedQuery.isBlank()) &&
+                !uiState.searchLoading
+            if (showRecentSearches) {
+                item(key = "search_history_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = hPad, end = hPad - 4.dp, top = 4.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Recent Searches",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { showClearHistoryDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("search_clear_history_button")
+                        ) {
+                            Text(
+                                text = "Clear History",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(
+                    items = prefs.searchHistory,
+                    key = { idx, q -> "recent_q_${idx}_$q" }
+                ) { idx, pastQuery ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                keyboard?.hide()
+                                onSubmitSearch(pastQuery)
+                            }
+                            .padding(start = hPad, end = (hPad - 10.dp).coerceAtLeast(4.dp))
+                            .testTag("search_history_item_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = pastQuery,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { pendingRemoveQuery = pastQuery },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("search_history_remove_$idx")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove $pastQuery from search history",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Live suggestions when typing
             if (uiState.showSuggestions && uiState.suggestions.isNotEmpty() && uiState.searchQuery != uiState.submittedQuery) {
                 itemsIndexed(uiState.suggestions.take(8), key = { idx, s -> "sug_${idx}_$s" }) { _, suggestion ->
@@ -324,7 +422,7 @@ fun SearchScreen(
                         )
                     }
                 }
-            } else if (uiState.submittedQuery.isBlank() && uiState.suggestions.isEmpty()) {
+            } else if (uiState.submittedQuery.isBlank() && uiState.suggestions.isEmpty() && prefs.searchHistory.isEmpty()) {
                 item(key = "search_prompt") {
                     Column(
                         modifier = Modifier
@@ -358,7 +456,8 @@ fun SearchScreen(
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = bgColor,
-            blurRadius = 26.dp,
+            blurRadius = 18.dp,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
@@ -380,66 +479,75 @@ fun SearchScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
 
-                    Row(
+                    GlossyGlassSurface(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isDark) Color(0xFF1A1E26).copy(alpha = 0.72f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
-                            )
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .heightIn(min = 48.dp),
+                        shape = CircleShape,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = if (isDark) 0.24f else 0.34f,
+                        specularStrength = 1.24f,
+                        backdropBlurState = headerBlurState,
+                        blurRadius = 18.dp
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (uiState.searchQuery.isEmpty()) {
-                                Text(
-                                    text = "Search songs, artists, albums...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (uiState.searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search songs, artists, albums...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = uiState.searchQuery,
+                                    onValueChange = onQueryChange,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            keyboard?.hide()
+                                            onSubmitSearch(uiState.searchQuery)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focusRequester)
+                                        .onFocusChanged { focusState ->
+                                            isSearchFocused = focusState.isFocused
+                                        }
+                                        .testTag("search_screen_input")
                                 )
                             }
-                            BasicTextField(
-                                value = uiState.searchQuery,
-                                onValueChange = onQueryChange,
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        keyboard?.hide()
-                                        onSubmitSearch(uiState.searchQuery)
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester)
-                                    .testTag("search_screen_input")
-                            )
-                        }
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onQueryChange("") }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear search",
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onQueryChange("") }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -452,29 +560,83 @@ fun SearchScreen(
                 ) {
                     items(activeFilters, key = { it.id.ifEmpty { "all" } }) { filter ->
                         val selected = uiState.searchFilter == filter.id
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) Color(0xFF8FD3FE)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-                                )
-                                .clickable { onSelectFilter(filter.id) }
-                                .padding(horizontal = 15.dp, vertical = 8.dp)
+                        GlassFilterChip(
+                            selected = selected,
+                            onClick = { onSelectFilter(filter.id) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Text(
                                 text = filter.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) Color(0xFF0A1622) else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear search history?") },
+                text = { Text("This will remove all of your recent search queries.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showClearHistoryDialog = false
+                            onClearSearchHistory()
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_clear_search_history_button")
+                    ) {
+                        Text("Clear History", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showClearHistoryDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                },
+                modifier = Modifier.testTag("confirm_clear_search_history_dialog")
+            )
+        }
+
+        pendingRemoveQuery?.let { queryToRemove ->
+            AlertDialog(
+                onDismissRequest = { pendingRemoveQuery = null },
+                title = { Text("Remove search?") },
+                text = { Text("Remove \"$queryToRemove\" from your recent searches?") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingRemoveQuery = null
+                            onRemoveSearchHistoryItem(queryToRemove)
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_remove_search_history_item_button")
+                    ) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingRemoveQuery = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                },
+                modifier = Modifier.testTag("confirm_remove_search_history_item_dialog")
+            )
         }
     }
 }

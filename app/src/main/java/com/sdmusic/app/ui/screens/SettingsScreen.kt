@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -80,6 +81,7 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -314,6 +316,8 @@ fun SettingsScreen(
     }
 
     val headerBlurState = rememberBackdropBlurState()
+    val settingsListState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(settingsListState)
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -359,6 +363,7 @@ fun SettingsScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = settingsListState,
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = maxContentW)
@@ -436,20 +441,25 @@ fun SettingsScreen(
                         }
                     }
                 } else {
-                // Rounded Search settings bar
+                // Rounded glass Search settings bar
                 item(key = "settings_search") {
-                    Surface(
+                    GlossyGlassSurface(
                         shape = RoundedCornerShape(16.dp),
-                        color = colors.searchBg,
-                        border = BorderStroke(1.dp, colors.cardBorder),
+                        shadowElevation = 8.dp,
+                        frostedAlpha = if (colors.isDark) 0.24f else 0.34f,
+                        specularStrength = 1.20f,
+                        accentTint = colors.skyAccent,
+                        backdropBlurState = headerBlurState,
+                        blurRadius = 16.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("settings_search_input")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1153,8 +1163,9 @@ fun SettingsScreen(
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = colors.bgBase,
-            blurRadius = 15.dp,
+            blurRadius = 18.dp,
             accentTint = colors.skyAccent,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
@@ -2115,10 +2126,10 @@ private fun LiquidGlassPreviewCard(
                     .testTag("settings_liquid_glass_preview"),
                 shape = CircleShape,
                 shadowElevation = 4.dp,
-                frostedAlpha = if (colors.isDark) 0.14f else 0.26f,
-                specularStrength = 0.90f,
+                frostedAlpha = if (colors.isDark) 0.16f else 0.24f,
+                specularStrength = 1.0f,
                 backdropBlurState = previewBlurState,
-                blurRadius = 36.dp
+                blurRadius = 18.dp
             ) {
                 Row(
                     modifier = Modifier

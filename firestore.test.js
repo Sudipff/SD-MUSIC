@@ -1142,4 +1142,100 @@ test("Listen Together rooms: atomic host transfer only by current host to existi
   );
 });
 
+test("Listening history: accepts optional totalPlayedMs and rejects negative values", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const histRef = aliceDb.collection("users").doc(ALICE_UID).collection("listening_history").doc("durTrack01");
 
+  await assertFails(
+    histRef.set({
+      userId: ALICE_UID,
+      videoId: "durTrack01",
+      title: "Bad Duration",
+      artist: "Artist",
+      thumbnail: "https://example.com/a.jpg",
+      playedAtMs: 1700000000000,
+      playCount: 1,
+      totalPlayedMs: -500,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    histRef.set({
+      userId: ALICE_UID,
+      videoId: "durTrack01",
+      title: "Good Duration",
+      artist: "Artist",
+      thumbnail: "https://example.com/a.jpg",
+      playedAtMs: 1700000000000,
+      playCount: 2,
+      totalPlayedMs: 185000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Collaborative profiles: zero-PII owner-only writes and signed-in peer reads", async () => {
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const validProfile = {
+    userId: ALICE_UID,
+    topArtists: ["arijit singh"],
+    topLanguages: ["hindi"],
+    topStyles: ["romantic"],
+    topVideoIds: ["vid_1"],
+    likedVideoIds: ["vid_2"],
+    updatedAtMs: 1700000000000,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated reads/writes rejected
+  await assertFails(anonDb.collection("collaborative_profiles").get());
+  await assertFails(anonDb.collection("collaborative_profiles").doc(ALICE_UID).set(validProfile));
+
+  // Extra PII field (e.g. email) rejected
+  await assertFails(
+    aliceDb.collection("collaborative_profiles").doc(ALICE_UID).set({
+      ...validProfile,
+      email: "alice@example.com",
+    })
+  );
+
+  // Alice can write her own profile
+  await assertSucceeds(
+    aliceDb.collection("collaborative_profiles").doc(ALICE_UID).set(validProfile)
+  );
+
+  // Bob can read/list collaborative profiles but cannot overwrite Alice's
+  await assertSucceeds(bobDb.collection("collaborative_profiles").doc(ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("collaborative_profiles").get());
+  await assertFails(
+    bobDb.collection("collaborative_profiles").doc(ALICE_UID).update({
+      topArtists: ["hacked"],
+      updatedAtMs: 1700000005000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("collaborative_profiles").doc(ALICE_UID).delete()
+  );
+
+  // Alice can update and delete her own profile
+  await assertSucceeds(
+    aliceDb.collection("collaborative_profiles").doc(ALICE_UID).update({
+      topArtists: ["arijit singh", "shreya ghoshal"],
+      updatedAtMs: 1700000005000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("collaborative_profiles").doc(ALICE_UID).delete()
+  );
+});

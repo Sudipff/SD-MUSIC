@@ -146,7 +146,7 @@ class ListenTogetherSessionManager(
                     statusNote = "Room code $extracted scanned."
                 )
             }
-            onNotice?.invoke("Scanned room code $extracted")
+            onNotice?.invoke("Room $extracted scanned")
         } else {
             _state.update {
                 it.copy(
@@ -230,7 +230,7 @@ class ListenTogetherSessionManager(
                         "Reconnected to ${room.hostName}'s room (${persisted.roomCode})."
                     }
                 )
-                onNotice?.invoke("Reconnected to room ${persisted.roomCode}")
+                onNotice?.invoke("Rejoined ${persisted.roomCode}")
             }.onFailure { err ->
                 val rawMsg = err.message.orEmpty().lowercase()
                 val roomEndedOrMissing = rawMsg.contains("not found") ||
@@ -269,7 +269,7 @@ class ListenTogetherSessionManager(
         scope.launch(errorHandler) {
             val signedInUser = ensureSignedIn(activityContext)
             if (signedInUser != null) {
-                onNotice?.invoke("Connected as ${signedInUser.displayName}")
+                onNotice?.invoke("Signed in")
             }
         }
     }
@@ -320,7 +320,7 @@ class ListenTogetherSessionManager(
                     userId = user.id,
                     statusNote = "Room $resolvedCode created (${user.displayName})."
                 )
-                onNotice?.invoke("Room $resolvedCode created!")
+                onNotice?.invoke("Room $resolvedCode created")
             }.onFailure { err ->
                 val msg = ErrorMapper.toUserMessage(
                     throwable = err,
@@ -378,7 +378,7 @@ class ListenTogetherSessionManager(
                         "Joined ${room.hostName}'s room ($cleanCode)."
                     }
                 )
-                onNotice?.invoke("Connected to room $cleanCode")
+                onNotice?.invoke("Joined $cleanCode")
             }.onFailure { err ->
                 val msg = ErrorMapper.toUserMessage(
                     throwable = err,
@@ -465,7 +465,7 @@ class ListenTogetherSessionManager(
             }
         }
         if (showToast && !code.isNullOrBlank()) {
-            onNotice?.invoke(if (wasHost) "Listen Together room closed." else "Left Listen Together room.")
+            onNotice?.invoke(if (wasHost) "Room closed" else "Left room")
         }
     }
 
@@ -477,7 +477,7 @@ class ListenTogetherSessionManager(
         scope.launch(errorHandler) {
             val result = listenTogetherRepository.removeParticipant(code, cleanUid)
             result.onSuccess {
-                onNotice?.invoke("Removed ${targetName.ifBlank { "listener" }} from the room.")
+                onNotice?.invoke("Removed ${targetName.ifBlank { "listener" }}")
             }.onFailure { err ->
                 val msg = ErrorMapper.toUserMessage(
                     throwable = err,
@@ -498,7 +498,7 @@ class ListenTogetherSessionManager(
         scope.launch(errorHandler) {
             val result = listenTogetherRepository.transferHost(code, cleanUid)
             result.onSuccess {
-                onNotice?.invoke("$resolvedName is now the host.")
+                onNotice?.invoke("$resolvedName is host")
             }.onFailure { err ->
                 val msg = ErrorMapper.toUserMessage(
                     throwable = err,
@@ -520,7 +520,7 @@ class ListenTogetherSessionManager(
         val doc = st.roomDoc ?: return
         lastAppliedGuestSyncSeq = -1L
         applyGuestPlaybackSync(doc, fromReadyTransition = true)
-        onNotice?.invoke("Resynced with ${doc.hostName}")
+        onNotice?.invoke("Synced with host")
     }
 
     fun pauseGuestSync() {
@@ -580,9 +580,9 @@ class ListenTogetherSessionManager(
         startGuestDriftMonitorLoop()
         if (doc != null) {
             applyGuestPlaybackSync(doc, fromReadyTransition = true)
-            onNotice?.invoke("Resumed sync with ${doc.hostName}")
+            onNotice?.invoke("Sync resumed")
         } else {
-            onNotice?.invoke("Resumed sync")
+            onNotice?.invoke("Sync resumed")
         }
     }
 
@@ -620,7 +620,7 @@ class ListenTogetherSessionManager(
         _pendingGuestControl.value = null
         leaveRoom(showToast = false)
         pending.execute()
-        onNotice?.invoke("Left Listen Together room.")
+        onNotice?.invoke("Left room")
     }
 
     fun dismissPendingGuestControl() {
@@ -850,9 +850,9 @@ class ListenTogetherSessionManager(
                     val prevRole = _state.value.role.takeIf { it != ListenTogetherRole.NONE } ?: role
                     if (updatedRoom == null || updatedRoom.status != "active") {
                         val closedMessage = if (prevRole == ListenTogetherRole.ADMIN) {
-                            "Room $roomCode closed."
+                            "Room closed"
                         } else {
-                            "The host ended this Listen Together room."
+                            "Host ended room"
                         }
                         resetLocalState(
                             clearPersistedSession = true,
@@ -887,7 +887,7 @@ class ListenTogetherSessionManager(
                         guestClockOffsetMs = 0L
                         sessionStore?.save(roomCode, ListenTogetherRole.GUEST, _state.value.displayName)
                         startGuestDriftMonitorLoop()
-                        val demotedNote = "${updatedRoom.hostName.ifBlank { "Another listener" }} is now the host."
+                        val demotedNote = "${updatedRoom.hostName.ifBlank { "Another listener" }} is host"
                         _state.update { prev ->
                             if (prev.roomCode != roomCode) prev else prev.copy(
                                 role = ListenTogetherRole.GUEST,
@@ -920,7 +920,7 @@ class ListenTogetherSessionManager(
                                 statusNote = promotedNote
                             )
                         }
-                        onNotice?.invoke("You are now the host!")
+                        onNotice?.invoke("You're now host")
                     } else {
                         if (effectiveRole == ListenTogetherRole.ADMIN) {
                             hostSyncSeq = max(hostSyncSeq, updatedRoom.syncSeq)
@@ -935,7 +935,7 @@ class ListenTogetherSessionManager(
                             updatedRoom.participantUids.isNotEmpty() &&
                             currentUid !in updatedRoom.participantUids
                         ) {
-                            val removedMsg = "You were removed from this room by the host."
+                            val removedMsg = "Removed by host"
                             resetLocalState(
                                 clearPersistedSession = true,
                                 statusNote = removedMsg

@@ -1,15 +1,17 @@
 package com.sdmusic.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,24 +21,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.QueueTrack
-import com.sdmusic.app.data.model.toQueueTrack
-import com.sdmusic.app.ui.components.ArtworkImage
-import com.sdmusic.app.ui.components.ArtworkShape
-import com.sdmusic.app.ui.components.ShimmerSquareShelf
-import com.sdmusic.app.ui.components.ShimmerTrackRow
-import com.sdmusic.app.ui.components.activeTrackHighlight
+import com.sdmusic.app.data.personalization.CuratedMoodPlaylist
+import com.sdmusic.app.ui.components.MixTileCard
+import com.sdmusic.app.ui.components.MixTileCardData
+import com.sdmusic.app.ui.components.buildIntelligentMixTiles
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -44,6 +47,7 @@ import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 
 @Composable
@@ -60,28 +64,53 @@ fun MixScreen(
     onStartRadio: (QueueTrack) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
     onCreatePlaylist: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenMoodPlaylist: (CuratedMoodPlaylist) -> Unit = {},
+    onPlayTracks: (List<QueueTrack>, Int) -> Unit = { _, _ -> },
+    onOpenAnalytics: () -> Unit = {},
+    onOpenLiked: () -> Unit = {}
 ) {
     val isDark = isSdDarkTheme()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val bgColor = MaterialTheme.colorScheme.background
 
-    val excludedIds = remember(libraryState.dislikedIds, uiState.failedVideoIds, libraryState.offlineIds) {
-        libraryState.dislikedIds + (uiState.failedVideoIds - libraryState.offlineIds)
+    val mixTiles = remember(
+        uiState.songMixes,
+        uiState.recBatches,
+        uiState.homeSections,
+        uiState.failedVideoIds,
+        libraryState.history,
+        libraryState.likedTracks,
+        libraryState.dislikedIds,
+        libraryState.offlineIds
+    ) {
+        buildIntelligentMixTiles(uiState, libraryState)
     }
-    val visibleMixes = remember(uiState.songMixes, excludedIds) {
-        uiState.songMixes.filter { it.videoId == null || it.videoId !in excludedIds }
-    }
-    val mixSeeds = remember(libraryState.likedTracks, libraryState.history, visibleMixes, excludedIds) {
-        val topPlayed = libraryState.history
-            .sortedWith(compareByDescending<com.sdmusic.app.data.model.HistoryEntry> { it.playCount }.thenByDescending { it.playedAtMs })
-            .map { it.track }
-        (libraryState.likedTracks + topPlayed +
-            visibleMixes.mapNotNull { it.toQueueTrack() })
-            .filter { it.videoId !in excludedIds }
-            .distinctBy { it.videoId }
-            .take(12)
+
+    val handleTileClick: (MixTileCardData) -> Unit = remember(onOpenLiked, onPlayTracks, onOpenMoodPlaylist, onPlayAllMixes) {
+        { tile ->
+            when {
+                tile.id == "liked_music" -> {
+                    if (tile.tracks.isNotEmpty()) {
+                        onPlayTracks(tile.tracks, 0)
+                    } else {
+                        onOpenLiked()
+                    }
+                }
+                tile.tracks.isNotEmpty() -> {
+                    onPlayTracks(tile.tracks, 0)
+                }
+                tile.moodPlaylist != null -> {
+                    onOpenMoodPlaylist(tile.moodPlaylist)
+                }
+                else -> {
+                    onPlayAllMixes()
+                }
+            }
+        }
     }
 
     val density = LocalDensity.current
@@ -94,12 +123,15 @@ fun MixScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
+            .testTag("mix_screen")
     ) {
         val responsive = remember(maxWidth, maxHeight) {
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
-        val sectionGap = if (responsive.isNarrow || (responsive.isLandscape && responsive.isShortScreen)) 11.dp else 14.dp
+        val columnCount = if (maxWidth >= 600.dp) 4 else 3
+        val gridRows = remember(mixTiles, columnCount) { mixTiles.chunked(columnCount) }
+
         val useNavRail = LocalUseNavigationRail.current
         val bottomClearance = navBottom + if (useNavRail) {
             if (hasActiveTrack) 84.dp else 16.dp
@@ -108,7 +140,11 @@ fun MixScreen(
         } else {
             86.dp
         }
-        val seedCardSize = responsive.shelfCardSize
+
+        val showInitialShimmer = uiState.recLoadingInitial &&
+            uiState.songMixes.isEmpty() &&
+            libraryState.history.isEmpty() &&
+            libraryState.likedTracks.isEmpty()
 
         Box(
             modifier = Modifier
@@ -118,191 +154,139 @@ fun MixScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .widthIn(max = responsive.contentMaxWidth)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = effectiveHeaderTopPad + 3.dp,
+                    top = effectiveHeaderTopPad + 8.dp,
                     bottom = bottomClearance
                 ),
-                verticalArrangement = Arrangement.spacedBy(sectionGap)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-            // Quick Radio Seeds from user's tracks
-            if (mixSeeds.isNotEmpty()) {
-                item(key = "mix_radio_seeds") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Start Radio From",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = hPad)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(mixSeeds, key = { idx, track -> "seed_${track.videoId}_$idx" }) { _, track ->
-                                val isSeedActive = track.videoId == activeVideoId
-                                Column(
-                                    modifier = Modifier
-                                        .width(seedCardSize)
-                                        .activeTrackHighlight(isSeedActive, RoundedCornerShape(16.dp))
-                                        .clickable { onStartRadio(track) }
-                                        .then(
-                                            if (isSeedActive) Modifier.testTag("active_seed_card_${track.videoId}")
-                                            else Modifier
-                                        ),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box {
-                                        ArtworkImage(
-                                            url = track.thumbnail,
-                                            contentDescription = track.title,
-                                            modifier = Modifier.size(seedCardSize),
-                                            shape = ArtworkShape.ROUNDED,
-                                            decodeSizePx = 360
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(8.dp)
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.65f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Sensors,
-                                                contentDescription = "Start radio",
-                                                tint = if (isSeedActive) MaterialTheme.colorScheme.primary else Color(0xFF8FD3FE),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "${track.title} Radio",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSeedActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = track.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isSeedActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (uiState.recLoadingInitial && visibleMixes.isEmpty()) {
-                item(key = "mix_loading_shimmer") {
-                    val shimmerBrush = rememberSdShimmerBrush()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("mix_shimmer_skeleton"),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ShimmerSquareShelf(brush = shimmerBrush, hPad = hPad)
-                        repeat(5) {
-                            ShimmerTrackRow(brush = shimmerBrush, hPad = hPad)
-                        }
-                    }
-                }
-            }
-
-            // Song Mixes Track List
-            if (visibleMixes.isNotEmpty()) {
-                item(key = "mix_tracks_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = hPad),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Curated Mix Queue",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onPlayAllMixes) {
-                            Text(
-                                text = "Play all",
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-                val mixQueueItems = visibleMixes.take(20)
-                if (responsive.trackColumns >= 2) {
-                    val colCount = responsive.trackColumns
-                    val gridRows = mixQueueItems.chunked(colCount)
-                    itemsIndexed(
-                        items = gridRows,
-                        key = { idx, rowItems -> "mix_row_grid_${rowItems.firstOrNull()?.videoId ?: idx}_$idx" }
-                    ) { _, rowItems ->
-                        Row(
+                if (showInitialShimmer) {
+                    item(key = "mix_loading_shimmer") {
+                        val shimmerBrush = rememberSdShimmerBrush()
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = hPad),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = hPad)
+                                .testTag("mix_shimmer_skeleton"),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            rowItems.forEach { item ->
-                                val isCurrent = item.videoId != null && item.videoId == activeVideoId
-                                MixQueueTrackRow(
-                                    item = item,
-                                    isCurrent = isCurrent,
-                                    isPlaying = isPlaying,
-                                    hPad = 4.dp,
-                                    onClick = { onItemClick(item, visibleMixes) },
-                                    onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
-                                Spacer(modifier = Modifier.weight(1f))
+                            repeat(4) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    repeat(columnCount) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(shimmerBrush)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 } else {
                     itemsIndexed(
-                        items = mixQueueItems,
-                        key = { idx, item -> "mix_row_${item.videoId ?: item.title}_$idx" }
-                    ) { _, item ->
-                        val isCurrent = item.videoId != null && item.videoId == activeVideoId
-                        MixQueueTrackRow(
-                            item = item,
-                            isCurrent = isCurrent,
-                            isPlaying = isPlaying,
-                            hPad = hPad,
-                            onClick = { onItemClick(item, visibleMixes) },
-                            onMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
-                            modifier = Modifier.fillMaxWidth()
+                        items = gridRows,
+                        key = { idx, row -> "mix_grid_row_${row.firstOrNull()?.id ?: idx}" }
+                    ) { _, rowItems ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { tile ->
+                                MixTileCard(
+                                    data = tile,
+                                    onClick = { handleTileClick(tile) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat((columnCount - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Explore Analytics CTA pill (inspired by reference screenshot)
+                item(key = "mix_explore_analytics_cta") {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            onClick = onOpenAnalytics,
+                            shape = CircleShape,
+                            color = Color(0xFF1A1610),
+                            border = BorderStroke(1.dp, Color(0xFF4A3D22)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("mix_explore_analytics_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Explore Analytics",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF5E6C8)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Subtle centered footer
+                item(key = "mix_footer") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "© 2026 SD Music v${BuildConfig.VERSION_NAME}",
+                            fontSize = 11.5.sp,
+                            color = Color.White.copy(alpha = 0.42f),
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Personalized for your taste",
+                            fontSize = 10.5.sp,
+                            color = Color.White.copy(alpha = 0.30f),
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             }
         }
-        }
 
-        // Floating Liquid Glass Top Header with live refractive blur
+        // Scroll-aware Top Header ("Mix for you"): seamless at top, frosted on scroll
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = bgColor,
-            blurRadius = 15.dp,
+            blurRadius = 18.dp,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
@@ -317,7 +301,7 @@ fun MixScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Mix",
+                    text = "Mix for you",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
@@ -328,9 +312,11 @@ fun MixScreen(
                 GlossyGlassSurface(
                     modifier = Modifier.height(44.dp),
                     shape = CircleShape,
-                    shadowElevation = 10.dp,
-                    frostedAlpha = if (isDark) 0.18f else 0.34f,
-                    specularStrength = 1.5f
+                    shadowElevation = 8.dp,
+                    frostedAlpha = if (isDark) 0.16f else 0.24f,
+                    specularStrength = 1.0f,
+                    backdropBlurState = headerBlurState,
+                    blurRadius = 18.dp
                 ) {
                     Row(
                         modifier = Modifier
@@ -370,63 +356,6 @@ fun MixScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MixQueueTrackRow(
-    item: MusicSearchItem,
-    isCurrent: Boolean,
-    isPlaying: Boolean = false,
-    hPad: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
-    onMenu: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .activeTrackHighlight(isCurrent, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(
-                start = hPad,
-                end = 4.dp,
-                top = 4.dp,
-                bottom = 4.dp
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        ArtworkImage(
-            url = item.thumbnail,
-            contentDescription = item.title,
-            modifier = Modifier.size(50.dp),
-            shape = ArtworkShape.ROUNDED,
-            decodeSizePx = 180
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = item.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        IconButton(onClick = onMenu) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "More options",
-                tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

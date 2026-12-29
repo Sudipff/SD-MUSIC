@@ -115,7 +115,8 @@ data class OfflineTrack(
 data class HistoryEntry(
     val track: QueueTrack,
     val playedAtMs: Long = System.currentTimeMillis(),
-    val playCount: Int = 1
+    val playCount: Int = 1,
+    val totalPlayedMs: Long = 0L
 )
 
 @Immutable

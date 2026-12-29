@@ -279,6 +279,10 @@
         "playCount": {
           "type": "integer"
         },
+        "totalPlayedMs": {
+          "type": "integer",
+          "description": "Optional cumulative listened duration in milliseconds."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -704,6 +708,59 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CollaborativeProfile": {
+      "title": "CollaborativeProfile",
+      "description": "Anonymized zero-PII taste vector used for collaborative filtering recommendations among signed-in listeners.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID."
+        },
+        "topArtists": {
+          "type": "array",
+          "description": "Normalized top artist names (max 12)."
+        },
+        "topLanguages": {
+          "type": "array",
+          "description": "Top language IDs (max 6)."
+        },
+        "topStyles": {
+          "type": "array",
+          "description": "Top style/genre IDs (max 6)."
+        },
+        "topVideoIds": {
+          "type": "array",
+          "description": "Most engaged track video IDs weighted by play duration (max 25)."
+        },
+        "likedVideoIds": {
+          "type": "array",
+          "description": "Recently liked track video IDs (max 25)."
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "topArtists",
+        "topLanguages",
+        "topStyles",
+        "topVideoIds",
+        "likedVideoIds",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -772,6 +829,12 @@
         "$ref": "#/entities/GlobalTrackHealthVote"
       },
       "description": "Per-user genuine permanent failure vote record keyed by reporter UID."
+    },
+    "/collaborative_profiles/{userId}": {
+      "schema": {
+        "$ref": "#/entities/CollaborativeProfile"
+      },
+      "description": "Anonymized taste vectors keyed by user UID for collaborative filtering."
     }
   }
 }

@@ -21,6 +21,10 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,13 +56,76 @@ import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 
-enum class BottomNavTab { HOME, MIX, LIBRARY, SEARCH }
+enum class BottomNavTab { HOME, MIX, ANALYTICS, LIBRARY, SEARCH }
 
 private val LIQUID_SKY_ACCENT = Color(0xFF8FD3FE)
 private val LIQUID_SKY_ACCENT_LIGHT = Color(0xFF0284C7)
 
 /**
- * Floating Liquid Glass Bottom Navigation Bar (`Home` | `Mix` | `Library`)
+ * Custom sparkle + rising line-chart icon matching the Analytics tab silhouette in the reference screenshot.
+ */
+private val AnalyticsSparkleIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AnalyticsSparkle",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Rising trend zigzag line
+        path(
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2.0f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4f, 18.5f)
+            lineTo(9.2f, 13.0f)
+            lineTo(13.2f, 16.0f)
+            lineTo(19.5f, 9.2f)
+        }
+        // Main top sparkle star
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(11.0f, 3.0f)
+            lineTo(11.85f, 5.65f)
+            lineTo(14.5f, 6.5f)
+            lineTo(11.85f, 7.35f)
+            lineTo(11.0f, 10.0f)
+            lineTo(10.15f, 7.35f)
+            lineTo(7.5f, 6.5f)
+            lineTo(10.15f, 5.65f)
+            close()
+        }
+        // Secondary small sparkle
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(16.2f, 3.2f)
+            lineTo(16.7f, 4.7f)
+            lineTo(18.2f, 5.2f)
+            lineTo(16.7f, 5.7f)
+            lineTo(16.2f, 7.2f)
+            lineTo(15.7f, 5.7f)
+            lineTo(14.2f, 5.2f)
+            lineTo(15.7f, 4.7f)
+            close()
+        }
+        // Tiny left sparkle dot
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(6.0f, 9.2f)
+            lineTo(6.4f, 10.4f)
+            lineTo(7.6f, 10.8f)
+            lineTo(6.4f, 11.2f)
+            lineTo(6.0f, 12.4f)
+            lineTo(5.6f, 11.2f)
+            lineTo(4.4f, 10.8f)
+            lineTo(5.6f, 10.4f)
+            close()
+        }
+    }.build()
+}
+
+/**
+ * Floating Liquid Glass Bottom Navigation Bar (`Home` | `Mix` | `Analytics` | `Library`)
  * paired with a separate floating circular Liquid Glass `Search` button on the right,
  * featuring a spring-driven sliding liquid glass active indicator pill.
  */
@@ -68,6 +136,7 @@ fun LiquidBottomNavBar(
     onSelectMix: () -> Unit,
     onSelectLibrary: () -> Unit,
     onSelectSearch: () -> Unit,
+    onSelectAnalytics: () -> Unit = {},
     backdropBlurState: BackdropBlurState? = null,
     navPillHideProgress: Float = 0f,
     modifier: Modifier = Modifier
@@ -82,7 +151,8 @@ fun LiquidBottomNavBar(
     val activeMainTabIndex = when (activeTab) {
         BottomNavTab.HOME -> 0
         BottomNavTab.MIX -> 1
-        BottomNavTab.LIBRARY -> 2
+        BottomNavTab.ANALYTICS -> 2
+        BottomNavTab.LIBRARY -> 3
         BottomNavTab.SEARCH -> -1
     }
     if (activeMainTabIndex >= 0) {
@@ -115,20 +185,20 @@ fun LiquidBottomNavBar(
         contentAlignment = Alignment.Center
     ) {
         val isNarrow = maxWidth < 360.dp
-        val barHeight = if (isNarrow) 54.dp else 58.dp
-        val searchButtonSize = if (isNarrow) 48.dp else 52.dp
-        val barHPad = if (isNarrow) 8.dp else 12.dp
-        val barGap = if (isNarrow) 8.dp else 12.dp
+        val barHeight = if (isNarrow) 58.dp else 64.dp
+        val searchButtonSize = if (isNarrow) 58.dp else 64.dp
+        val barHPad = if (isNarrow) 10.dp else 14.dp
+        val barGap = if (isNarrow) 8.dp else 10.dp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = barHPad)
-            .padding(top = 4.dp, bottom = 6.dp),
+            .padding(top = 6.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(barGap)
     ) {
-        // Main 3-tab Liquid Glass capsule pill (hides smoothly on scroll down while Search stays anchored)
+        // Main Liquid Glass capsule pill matching screenshot height (64.dp) and refractive optics
         GlossyGlassSurface(
             modifier = Modifier
                 .weight(1f)
@@ -144,23 +214,63 @@ fun LiquidBottomNavBar(
                 }
                 .testTag("liquid_bottom_nav_pill"),
             shape = CircleShape,
-            shadowElevation = 6.dp,
-            frostedAlpha = if (isDark) 0.14f else 0.26f,
-            specularStrength = 0.90f,
+            shadowElevation = 14.dp,
+            frostedAlpha = if (isDark) 0.14f else 0.24f,
+            specularStrength = 1.28f,
             backdropBlurState = backdropBlurState,
-            blurRadius = 36.dp
+            blurRadius = 22.dp
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (isNarrow) 4.dp else 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
-                val tabGap = if (isNarrow) 2.dp else 4.dp
-                val tabWidth = ((maxWidth - (tabGap * 2)) / 3f).coerceAtLeast(0.dp)
+                val tabGap = if (isNarrow) 1.dp else 2.dp
+                val tabWidth = ((maxWidth - (tabGap * 3)) / 4f).coerceAtLeast(0.dp)
                 val stepPx = with(density) { (tabWidth + tabGap).toPx() }
 
-                // Smoothly gliding active tab glass pill
+                // Smoothly gliding active tab optical glass lens pill (matches screenshot Home bubble)
                 if (indicatorAlpha > 0.01f) {
+                    val activePillFill = remember(isDark) {
+                        if (isDark) {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.White.copy(alpha = 0.28f),
+                                    0.34f to Color.White.copy(alpha = 0.11f),
+                                    0.74f to Color.Black.copy(alpha = 0.08f),
+                                    1.00f to Color.White.copy(alpha = 0.20f)
+                                )
+                            )
+                        } else {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.White.copy(alpha = 0.80f),
+                                    0.48f to Color.White.copy(alpha = 0.46f),
+                                    1.00f to Color.White.copy(alpha = 0.64f)
+                                )
+                            )
+                        }
+                    }
+                    val activePillRim = remember(isDark) {
+                        if (isDark) {
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.White.copy(alpha = 0.92f),
+                                    0.28f to Color.White.copy(alpha = 0.38f),
+                                    0.62f to Color.White.copy(alpha = 0.24f),
+                                    1.00f to Color.White.copy(alpha = 0.72f)
+                                )
+                            )
+                        } else {
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.98f),
+                                    Color.White.copy(alpha = 0.56f),
+                                    Color.Black.copy(alpha = 0.10f)
+                                )
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .width(tabWidth)
@@ -172,13 +282,52 @@ fun LiquidBottomNavBar(
                                 scaleY = indicatorScale
                             }
                             .clip(CircleShape)
-                            .background(
-                                if (isDark) Color.White.copy(alpha = 0.10f)
-                                else Color.Black.copy(alpha = 0.06f)
-                            )
+                            .background(activePillFill)
+                            .drawBehind {
+                                val r = size.width * 0.52f
+                                if (r > 1f) {
+                                    drawCircle(
+                                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = if (isDark) 0.24f else 0.46f),
+                                                Color.Transparent
+                                            ),
+                                            center = androidx.compose.ui.geometry.Offset(size.width * 0.34f, size.height * 0.14f),
+                                            radius = r
+                                        ),
+                                        radius = r,
+                                        center = androidx.compose.ui.geometry.Offset(size.width * 0.34f, size.height * 0.14f)
+                                    )
+                                }
+                                val inset = 1.2.dp.toPx()
+                                drawLine(
+                                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            Color.White.copy(alpha = if (isDark) 0.72f else 0.94f),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    start = androidx.compose.ui.geometry.Offset(size.width * 0.18f, inset),
+                                    end = androidx.compose.ui.geometry.Offset(size.width * 0.82f, inset),
+                                    strokeWidth = 1.1.dp.toPx()
+                                )
+                                drawLine(
+                                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            Color.White.copy(alpha = if (isDark) 0.30f else 0.52f),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    start = androidx.compose.ui.geometry.Offset(size.width * 0.24f, size.height - inset),
+                                    end = androidx.compose.ui.geometry.Offset(size.width * 0.76f, size.height - inset),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
                             .border(
-                                width = 0.85.dp,
-                                color = Color.White.copy(alpha = if (isDark) 0.18f else 0.42f),
+                                width = 1.35.dp,
+                                brush = activePillRim,
                                 shape = CircleShape
                             )
                     )
@@ -212,6 +361,18 @@ fun LiquidBottomNavBar(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("bottom_nav_mix")
+                    )
+                    LiquidNavTabItem(
+                        label = "Analytics",
+                        icon = AnalyticsSparkleIcon,
+                        selected = activeTab == BottomNavTab.ANALYTICS,
+                        accent = accent,
+                        inactiveColor = inactiveColor,
+                        compact = isNarrow,
+                        onClick = onSelectAnalytics,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("bottom_nav_analytics")
                     )
                     LiquidNavTabItem(
                         label = "Library",
@@ -255,11 +416,11 @@ fun LiquidBottomNavBar(
                 .pressScale(searchInteraction, pressedScale = 0.90f)
                 .testTag("bottom_nav_search_circle"),
             shape = CircleShape,
-            shadowElevation = 6.dp,
-            frostedAlpha = if (isDark) 0.14f else 0.26f,
-            specularStrength = 0.90f,
+            shadowElevation = 14.dp,
+            frostedAlpha = if (isDark) 0.14f else 0.24f,
+            specularStrength = 1.28f,
             backdropBlurState = backdropBlurState,
-            blurRadius = 36.dp
+            blurRadius = 22.dp
         ) {
             Box(
                 modifier = Modifier
@@ -278,7 +439,7 @@ fun LiquidBottomNavBar(
                     contentDescription = "Search",
                     tint = searchTint,
                     modifier = Modifier
-                        .size(if (isNarrow) 17.dp else 19.dp)
+                        .size(if (isNarrow) 23.dp else 26.dp)
                         .graphicsLayer {
                             scaleX = searchIconScale
                             scaleY = searchIconScale
@@ -333,18 +494,18 @@ private fun LiquidNavTabItem(
             contentDescription = label,
             tint = contentColor,
             modifier = Modifier
-                .size(if (compact) 17.dp else 19.dp)
+                .size(if (compact) 21.dp else 23.dp)
                 .graphicsLayer {
                     scaleX = iconScale
                     scaleY = iconScale
                 }
         )
-        Spacer(Modifier.height(1.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = if (compact) 9.5.sp else 10.sp,
-                lineHeight = 12.sp
+                fontSize = if (compact) 10.5.sp else 11.5.sp,
+                lineHeight = 14.sp
             ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
@@ -367,6 +528,7 @@ fun LiquidNavigationRail(
     onSelectMix: () -> Unit,
     onSelectLibrary: () -> Unit,
     onSelectSearch: () -> Unit,
+    onSelectAnalytics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
@@ -455,6 +617,17 @@ fun LiquidNavigationRail(
                         compact = isShort,
                         onClick = onSelectMix,
                         modifier = Modifier.testTag("nav_rail_mix")
+                    )
+                    LiquidNavRailItem(
+                        label = "Analytics",
+                        icon = AnalyticsSparkleIcon,
+                        selected = activeTab == BottomNavTab.ANALYTICS,
+                        accent = accent,
+                        inactiveColor = inactiveColor,
+                        isDark = isDark,
+                        compact = isShort,
+                        onClick = onSelectAnalytics,
+                        modifier = Modifier.testTag("nav_rail_analytics")
                     )
                     LiquidNavRailItem(
                         label = "Library",

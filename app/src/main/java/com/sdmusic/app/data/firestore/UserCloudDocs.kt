@@ -284,6 +284,7 @@ data class HistoryTrackDoc(
     val artistBrowseId: String? = null,
     val playedAtMs: Long = 0L,
     val playCount: Long = 1L,
+    val totalPlayedMs: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -302,7 +303,8 @@ data class HistoryTrackDoc(
         return HistoryEntry(
             track = track,
             playedAtMs = if (playedAtMs > 0L) playedAtMs else (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
-            playCount = playCount.coerceAtLeast(1L).toInt()
+            playCount = playCount.coerceAtLeast(1L).toInt(),
+            totalPlayedMs = (totalPlayedMs ?: 0L).coerceAtLeast(0L)
         )
     }
 
@@ -312,13 +314,17 @@ data class HistoryTrackDoc(
             userId: String,
             track: QueueTrack,
             playedAtMs: Long,
-            playCount: Int
+            playCount: Int,
+            totalPlayedMs: Long = 0L
         ): Map<String, Any> =
             FirestoreTrackMapHelper.baseTrackFields(track).apply {
                 put("userId", userId)
                 put("videoId", track.videoId)
                 put("playedAtMs", playedAtMs.coerceAtLeast(0L))
                 put("playCount", playCount.coerceIn(1, 1_000_000).toLong())
+                if (totalPlayedMs > 0L) {
+                    put("totalPlayedMs", totalPlayedMs.coerceIn(0L, 86_400_000_000L))
+                }
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             }.filterValues { it != null } as Map<String, Any>
@@ -327,11 +333,15 @@ data class HistoryTrackDoc(
         fun toUpdateMap(
             track: QueueTrack,
             playedAtMs: Long,
-            playCount: Int
+            playCount: Int,
+            totalPlayedMs: Long = 0L
         ): Map<String, Any> =
             FirestoreTrackMapHelper.baseTrackFields(track).apply {
                 put("playedAtMs", playedAtMs.coerceAtLeast(0L))
                 put("playCount", playCount.coerceIn(1, 1_000_000).toLong())
+                if (totalPlayedMs > 0L) {
+                    put("totalPlayedMs", totalPlayedMs.coerceIn(0L, 86_400_000_000L))
+                }
                 put("updatedAt", FieldValue.serverTimestamp())
             }.filterValues { it != null } as Map<String, Any>
     }

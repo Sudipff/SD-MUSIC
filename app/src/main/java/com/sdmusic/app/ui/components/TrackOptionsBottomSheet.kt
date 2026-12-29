@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdmusic.app.R
+import com.sdmusic.app.data.model.DownloadStatus
+import com.sdmusic.app.data.model.DownloadTask
 import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
@@ -69,7 +71,11 @@ fun TrackOptionsBottomSheet(
     onSetSleepTimerMinutes: (Int) -> Unit,
     onSetSleepTimerEndOfTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
-    onSetSpeedPitch: (Float, Float) -> Unit
+    onSetSpeedPitch: (Float, Float) -> Unit,
+    downloadTask: DownloadTask? = null,
+    onPauseDownload: (() -> Unit)? = null,
+    onResumeDownload: (() -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDark = isSdDarkTheme()
@@ -172,27 +178,69 @@ fun TrackOptionsBottomSheet(
                 }
             )
 
-            // 3. Download
+            // 3. Download (with queue pause/resume/cancel controls)
+            val taskStatus = downloadTask?.status
+            val pct = ((downloadTask?.progress ?: downloadProgress ?: 0f).coerceIn(0f, 1f) * 100).roundToInt()
             val downloadLabel = when {
+                taskStatus == DownloadStatus.DOWNLOADING -> "Downloading ($pct%) — Tap to pause"
+                taskStatus == DownloadStatus.QUEUED -> "Queued for download — Tap to pause"
+                taskStatus == DownloadStatus.PAUSED -> "Download paused ($pct%) — Tap to resume"
+                taskStatus == DownloadStatus.FAILED -> "Download failed — Tap to retry"
                 downloadProgress != null -> "Downloading (${(downloadProgress * 100).roundToInt()}%)"
                 isDownloaded -> "Downloaded (Tap to remove)"
                 else -> "Download"
             }
+            val downloadIcon = when {
+                taskStatus == DownloadStatus.DOWNLOADING || taskStatus == DownloadStatus.QUEUED -> Icons.Rounded.PauseCircleOutline
+                taskStatus == DownloadStatus.PAUSED -> Icons.Rounded.PlayCircleOutline
+                taskStatus == DownloadStatus.FAILED -> Icons.Rounded.Refresh
+                isDownloaded -> Icons.Rounded.DownloadDone
+                else -> Icons.Rounded.DownloadForOffline
+            }
+            val downloadTint = when {
+                taskStatus == DownloadStatus.DOWNLOADING || taskStatus == DownloadStatus.QUEUED -> SdAccentCyan
+                taskStatus == DownloadStatus.PAUSED -> SdAccentAmber
+                taskStatus == DownloadStatus.FAILED -> SdAccentCoral
+                isDownloaded -> Color(0xFF34D399)
+                else -> primaryText
+            }
             TrackOptionRow(
-                icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline,
-                iconTint = if (isDownloaded) Color(0xFF34D399) else primaryText,
+                icon = downloadIcon,
+                iconTint = downloadTint,
                 label = downloadLabel,
                 textColor = primaryText,
                 tag = "track_opt_download",
                 onClick = {
-                    if (isDownloaded) {
-                        showConfirmRemoveDownload = true
-                    } else {
-                        onDownloadOrRemove()
-                        onDismiss()
+                    when {
+                        taskStatus == DownloadStatus.DOWNLOADING || taskStatus == DownloadStatus.QUEUED -> {
+                            (onPauseDownload ?: onDownloadOrRemove).invoke()
+                            onDismiss()
+                        }
+                        taskStatus == DownloadStatus.PAUSED || taskStatus == DownloadStatus.FAILED -> {
+                            (onResumeDownload ?: onDownloadOrRemove).invoke()
+                            onDismiss()
+                        }
+                        isDownloaded -> showConfirmRemoveDownload = true
+                        else -> {
+                            onDownloadOrRemove()
+                            onDismiss()
+                        }
                     }
                 }
             )
+            if (onCancelDownload != null && taskStatus != null && taskStatus.isActiveOrPending) {
+                TrackOptionRow(
+                    icon = Icons.Rounded.Cancel,
+                    iconTint = SdAccentCoral,
+                    label = "Cancel download",
+                    textColor = SdAccentCoral,
+                    tag = "track_opt_cancel_download",
+                    onClick = {
+                        onCancelDownload()
+                        onDismiss()
+                    }
+                )
+            }
 
             // 4. Add to a playlist
             TrackOptionRow(

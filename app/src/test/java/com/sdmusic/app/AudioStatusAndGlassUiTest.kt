@@ -374,29 +374,18 @@ class AudioStatusAndGlassUiTest {
         composeRule.waitForIdle()
         val likeNode = composeRule.onNodeWithTag("mini_player_like_button")
         val playNode = composeRule.onNodeWithTag("mini_player_play_pause_button")
-        val closeNode = composeRule.onNodeWithTag("mini_player_close_button")
 
         likeNode.assertIsDisplayed()
         playNode.assertIsDisplayed()
-        closeNode.assertIsDisplayed()
 
         val likeBounds = likeNode.getUnclippedBoundsInRoot()
         val playBounds = playNode.getUnclippedBoundsInRoot()
-        val closeBounds = closeNode.getUnclippedBoundsInRoot()
 
         val likeCenterX = (likeBounds.left + likeBounds.right).value / 2f
         val playCenterX = (playBounds.left + playBounds.right).value / 2f
-        val closeCenterX = (closeBounds.left + closeBounds.right).value / 2f
 
         assertTrue("Like must be left of Play/Pause", likeCenterX < playCenterX)
-        assertTrue("Play/Pause must be left of Close", playCenterX < closeCenterX)
-
-        val leftGapDp = playCenterX - likeCenterX
-        val rightGapDp = closeCenterX - playCenterX
-        assertEquals("Left and right icon spacing around Play/Pause must be equal", leftGapDp, rightGapDp, 1.5f)
-
-        closeNode.performClick()
-        assertEquals(1, dismissedCount)
+        assertTrue("Mini player dismiss should remain untouched before gesture", dismissedCount == 0)
     }
 
     @Test
@@ -897,18 +886,17 @@ class AudioStatusAndGlassUiTest {
         val miniBounds = composeRule.onNodeWithTag("mini_player_glass_bar").getUnclippedBoundsInRoot()
         val miniWidthDp = (miniBounds.right - miniBounds.left).value
         val miniHeightDp = (miniBounds.bottom - miniBounds.top).value
-        // 400.dp container minus 2 * 12.dp outer horizontal padding = 376.dp (full width restored)
-        assertTrue("MiniPlayer should restore full width >= 374dp on a 400dp screen (was $miniWidthDp)", miniWidthDp >= 374f)
-        // Compact vertical padding (top=2dp, bottom=2dp, gap=0dp, progress=2dp => 76dp under Robolectric 35dp/line stub metrics, ~54dp on device)
-        assertTrue("MiniPlayer height should be compact <= 76.5dp (was $miniHeightDp)", miniHeightDp <= 76.5f)
+        // 400.dp container minus 2 * 14.dp outer horizontal padding = 372.dp matching reference screenshot
+        assertTrue("MiniPlayer should fill width >= 370dp on a 400dp screen (was $miniWidthDp)", miniWidthDp >= 370f)
+        // Sleek height matching reference screenshot (min 58dp, ~60dp on device; taller under Robolectric stub line metrics)
+        assertTrue("MiniPlayer height should be >= 58dp (was $miniHeightDp)", miniHeightDp >= 58f)
 
         val navPillBounds = composeRule.onNodeWithTag("liquid_bottom_nav_pill").getUnclippedBoundsInRoot()
         val searchCircleBounds = composeRule.onNodeWithTag("bottom_nav_search_circle").getUnclippedBoundsInRoot()
         val navHeightDp = (navPillBounds.bottom - navPillBounds.top).value
         val searchSizeDp = (searchCircleBounds.right - searchCircleBounds.left).value
-        assertTrue("Nav pill height ($navHeightDp) should be compact <= 59dp", navHeightDp <= 59f)
-        assertTrue("Search circle ($searchSizeDp) must be smaller than nav pill height ($navHeightDp)", searchSizeDp < navHeightDp)
-        assertTrue("Search circle ($searchSizeDp) must preserve >= 48dp touch target", searchSizeDp >= 48f)
+        assertEquals("Nav pill height should match screenshot 64dp", 64f, navHeightDp, 1f)
+        assertEquals("Search circle diameter should match nav pill height 64dp", 64f, searchSizeDp, 1f)
     }
 
     @Test

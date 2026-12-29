@@ -523,7 +523,7 @@ class FirestoreUserDataRepository(
                 opType = OperationType.UPDATE
                 try {
                     docRef.update(
-                        HistoryTrackDoc.toUpdateMap(entry.track, entry.playedAtMs, entry.playCount)
+                        HistoryTrackDoc.toUpdateMap(entry.track, entry.playedAtMs, entry.playCount, entry.totalPlayedMs)
                     ).await()
                 } catch (e: FirebaseFirestoreException) {
                     val missingOnServer = when (e.code) {
@@ -536,7 +536,7 @@ class FirestoreUserDataRepository(
                     if (missingOnServer) {
                         opType = OperationType.CREATE
                         docRef.set(
-                            HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+                            HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount, entry.totalPlayedMs)
                         ).await()
                     } else {
                         throw e
@@ -545,7 +545,7 @@ class FirestoreUserDataRepository(
             } else {
                 opType = OperationType.CREATE
                 docRef.set(
-                    HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount)
+                    HistoryTrackDoc.toCreateMap(uid, entry.track, entry.playedAtMs, entry.playCount, entry.totalPlayedMs)
                 ).await()
             }
             pruneOverflowHistoryEntries(uid)

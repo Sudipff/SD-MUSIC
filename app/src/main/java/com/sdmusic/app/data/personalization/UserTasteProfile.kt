@@ -29,11 +29,14 @@ data class UserTasteProfile(
     val heavilyPlayedVideoIds: Set<String> = emptySet(),
     val seedVideoIds: List<String> = emptyList(),
     val personalizedQueries: List<String> = emptyList(),
+    val collaborativeVideoIds: List<String> = emptyList(),
+    val matchedListenerCount: Int = 0,
     val summarySubtitle: String? = null,
     val signature: String = ""
 ) {
     val hasPersonalization: Boolean
-        get() = explicitLanguages.isNotEmpty() || seedVideoIds.isNotEmpty() || topArtists.isNotEmpty() || topLanguages.isNotEmpty() || topStyles.isNotEmpty()
+        get() = explicitLanguages.isNotEmpty() || seedVideoIds.isNotEmpty() || topArtists.isNotEmpty() ||
+            topLanguages.isNotEmpty() || topStyles.isNotEmpty() || collaborativeVideoIds.isNotEmpty()
 }
 
 /**
@@ -250,6 +253,7 @@ object UserTasteAnalyzer {
         libraryState: UserLibraryState,
         selectedLanguages: List<String>,
         activeTrack: QueueTrack? = null,
+        collaborative: CollaborativeRecommendationResult? = null,
         nowMs: Long = System.currentTimeMillis()
     ): UserTasteProfile {
         val langScores = HashMap<String, Double>()
@@ -307,7 +311,7 @@ object UserTasteAnalyzer {
             }
         }
 
-        // Listening history (playCount + recency)
+        // Listening history (playCount + recency + actual play duration / completion ratio)
         libraryState.history.forEach { entry ->
             val ageHours = ((nowMs - entry.playedAtMs).coerceAtLeast(0L)).toDouble() / 3_600_000.0
             val recencyBoost = when {
@@ -318,10 +322,36 @@ object UserTasteAnalyzer {
             }
             val countWeight = (entry.playCount.coerceIn(1, 25)).toDouble() * 1.65 +
                 ln((entry.playCount + 1).toDouble()) * 1.4
-            if (entry.playCount >= 3) {
+            val durationMs = (entry.track.durationSeconds?.toLong() ?: 0L) * 1000L
+            val totalPlayedMs = entry.totalPlayedMs.coerceAtLeast(0L)
+            val engagementMultiplier = when {
+                totalPlayedMs <= 0L -> 1.0 // Legacy entry without duration telemetry
+                totalPlayedMs < 20_000L && entry.playCount == 1 -> 0.35 // Quick skip
+                durationMs > 0L -> {
+                    val avgListenMs = totalPlayedMs.toDouble() / entry.playCount.coerceAtLeast(1)
+                    val completionRatio = (avgListenMs / durationMs.toDouble()).coerceIn(0.0, 2.0)
+                    when {
+                        completionRatio >= 0.85 -> 1.65
+                        completionRatio >= 0.50 -> 1.35
+                        completionRatio >= 0.25 -> 1.05
+                        else -> 0.55
+                    }
+                }
+                else -> {
+                    val avgListenSec = (totalPlayedMs / 1000.0) / entry.playCount.coerceAtLeast(1)
+                    when {
+                        avgListenSec >= 180.0 -> 1.6
+                        avgListenSec >= 90.0 -> 1.3
+                        avgListenSec >= 45.0 -> 1.05
+                        else -> 0.6
+                    }
+                }
+            }
+            val sustainedMinutesBonus = (totalPlayedMs.toDouble() / 180_000.0).coerceAtMost(4.5) * 0.9
+            if (entry.playCount >= 3 || totalPlayedMs >= 300_000L) {
                 heavilyPlayed.add(entry.track.videoId)
             }
-            ingestTrack(entry.track, countWeight + recencyBoost)
+            ingestTrack(entry.track, ((countWeight + recencyBoost) * engagementMultiplier) + sustainedMinutesBonus)
         }
 
         // Liked tracks (explicit strong preference, synced via Firebase Firestore)
@@ -340,6 +370,26 @@ object UserTasteAnalyzer {
         // Active track (current listening session context)
         if (activeTrack != null) {
             ingestTrack(activeTrack, 3.6)
+        }
+
+        // Collaborative filtering signals from listeners with similar taste
+        if (collaborative != null && collaborative.isNotEmpty) {
+            collaborative.recommendedArtists.forEachIndexed { idx, rawArtist ->
+                val norm = rawArtist.trim().lowercase()
+                if (norm.length >= 2 && norm !in dislikedArtistKeys && norm !in NON_ARTIST_TOKENS) {
+                    val collabWeight = (2.8 - idx * 0.3).coerceAtLeast(1.2)
+                    artistScores[norm] = (artistScores[norm] ?: 0.0) + collabWeight
+                    artistDisplayName.putIfAbsent(norm, rawArtist.trim().split(" ").joinToString(" ") { w ->
+                        w.replaceFirstChar { it.uppercase() }
+                    })
+                }
+            }
+            collaborative.recommendedStyles.forEachIndexed { idx, styleId ->
+                val norm = styleId.trim().lowercase()
+                if (norm.isNotEmpty()) {
+                    styleScores[norm] = (styleScores[norm] ?: 0.0) + (2.0 - idx * 0.3).coerceAtLeast(0.8)
+                }
+            }
         }
 
         val sortedLangs = langScores.entries
@@ -380,6 +430,16 @@ object UserTasteAnalyzer {
             topArtists = sortedArtists
         )
 
+        val collabVids = collaborative?.recommendedVideoIds
+            ?.filter { it.isNotBlank() && it !in dislikedIds }
+            .orEmpty()
+        val matchedCount = collaborative?.matchedListenerCount ?: 0
+        val effectiveSummary = when {
+            matchedCount > 0 && !summary.isNullOrBlank() -> "$summary · $matchedCount similar ${if (matchedCount == 1) "listener" else "listeners"}"
+            matchedCount > 0 -> "Tuned with $matchedCount similar ${if (matchedCount == 1) "listener" else "listeners"}"
+            else -> summary
+        }
+
         val signature = buildString {
             append(normalizedExplicitLangs.joinToString(","))
             append('|')
@@ -390,6 +450,8 @@ object UserTasteAnalyzer {
             append(sortedArtists.take(3).joinToString(",") { it.lowercase() })
             append('|')
             append(topSeeds.firstOrNull().orEmpty())
+            append('|')
+            append(collabVids.firstOrNull().orEmpty())
         }
 
         return UserTasteProfile(
@@ -406,7 +468,9 @@ object UserTasteAnalyzer {
             heavilyPlayedVideoIds = heavilyPlayed,
             seedVideoIds = topSeeds,
             personalizedQueries = queries,
-            summarySubtitle = summary,
+            collaborativeVideoIds = collabVids,
+            matchedListenerCount = matchedCount,
+            summarySubtitle = effectiveSummary,
             signature = signature
         )
     }

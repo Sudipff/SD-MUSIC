@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +41,7 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -61,6 +63,8 @@ fun AlbumDetailScreen(
     onAddToPlaylist: (QueueTrack) -> Unit = {}
 ) {
     val headerBlurState = rememberBackdropBlurState()
+    val listState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(listState)
     val bgColor = MaterialTheme.colorScheme.background
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -143,7 +147,6 @@ fun AlbumDetailScreen(
                     }
                 }
 
-                val listState = rememberLazyListState()
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
                         state = listState,
@@ -294,7 +297,37 @@ fun AlbumDetailScreen(
                     }
 
                     // Tracklist
-                    if (responsive.trackColumns >= 2) {
+                    if (visibleTracks.isEmpty()) {
+                        item(key = "album_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 40.dp)
+                                    .testTag("album_empty_state"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Album,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Text(
+                                    text = "No playable tracks in this album",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "These tracks may be unavailable in your region or filtered out.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else if (responsive.trackColumns >= 2) {
                         val rows = visibleTracks.mapIndexed { idx, tr -> idx to tr }.chunked(2)
                         itemsIndexed(
                             items = rows,
@@ -361,7 +394,8 @@ fun AlbumDetailScreen(
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBlurState,
             fallbackBackgroundColor = bgColor,
-            blurRadius = 24.dp,
+            blurRadius = 18.dp,
+            scrollFraction = headerScrollFraction,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {

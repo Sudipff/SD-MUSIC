@@ -76,7 +76,25 @@ service cloud.firestore {
     function isValidHistoryTrack(data) {
       return isValidTrackCommon(data) &&
              data.playedAtMs is int && data.playedAtMs >= 0 &&
-             data.playCount is int && data.playCount >= 1 && data.playCount <= 1000000;
+             data.playCount is int && data.playCount >= 1 && data.playCount <= 1000000 &&
+             (!('totalPlayedMs' in data) || (data.totalPlayedMs is int && data.totalPlayedMs >= 0 && data.totalPlayedMs <= 86400000000));
+    }
+
+    function isValidCollaborativeProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.topArtists is list && data.topArtists.size() <= 12 &&
+             (data.topArtists.size() == 0 || data.topArtists[0] is string) &&
+             data.topLanguages is list && data.topLanguages.size() <= 6 &&
+             (data.topLanguages.size() == 0 || data.topLanguages[0] is string) &&
+             data.topStyles is list && data.topStyles.size() <= 6 &&
+             (data.topStyles.size() == 0 || data.topStyles[0] is string) &&
+             data.topVideoIds is list && data.topVideoIds.size() <= 25 &&
+             (data.topVideoIds.size() == 0 || data.topVideoIds[0] is string) &&
+             data.likedVideoIds is list && data.likedVideoIds.size() <= 25 &&
+             (data.likedVideoIds.size() == 0 || data.likedVideoIds[0] is string) &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidDeletedLyrics(data) {
@@ -369,7 +387,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'videoId', 'title', 'artist', 'thumbnail',
                          'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
-                         'playedAtMs', 'playCount', 'createdAt', 'updatedAt'
+                         'playedAtMs', 'playCount', 'totalPlayedMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidHistoryTrack(incoming());
 
@@ -382,7 +400,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'artist', 'thumbnail',
                          'duration', 'durationSeconds', 'albumName', 'albumBrowseId', 'artistBrowseId',
-                         'playedAtMs', 'playCount', 'updatedAt'
+                         'playedAtMs', 'playCount', 'totalPlayedMs', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(videoId);
@@ -651,6 +669,38 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(videoId);
       }
+    }
+
+    match /collaborative_profiles/{userId} {
+      // Signed-in users can read anonymized taste vectors (no email/name/photo/PII)
+      // to compute collaborative filtering similarity on device.
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'topArtists', 'topLanguages', 'topStyles',
+                         'topVideoIds', 'likedVideoIds', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'topArtists', 'topLanguages', 'topStyles',
+                         'topVideoIds', 'likedVideoIds', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCollaborativeProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidCollaborativeProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'topArtists', 'topLanguages', 'topStyles',
+                         'topVideoIds', 'likedVideoIds', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
     }
   }
 }

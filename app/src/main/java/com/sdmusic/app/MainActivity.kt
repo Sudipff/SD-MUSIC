@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sdmusic.app.data.library.DownloadNotificationHelper
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.player.SdMusicPlaybackService
@@ -36,6 +37,7 @@ open class MainActivity : ComponentActivity() {
             if (track != null && (st.isPlaying || st.isBuffering || st.streamLoading)) {
                 SdMusicPlaybackService.ensureNotificationIfPlaying(this, track.title, track.artist)
             }
+            musicViewModel.refreshDownloadNotification()
         }
     }
 
@@ -52,6 +54,7 @@ open class MainActivity : ComponentActivity() {
             offlineDownloadManager = app.offlineDownloadManager,
             firestoreLikedTracksRepository = app.firestoreLikedTracksRepository,
             firestoreUserDataRepository = app.firestoreUserDataRepository,
+            collaborativeTasteRepository = app.collaborativeTasteRepository,
             listenTogetherRepository = app.listenTogetherRepository,
             listenTogetherSessionManager = app.listenTogetherSessionManager
         )
@@ -166,6 +169,10 @@ open class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(AppUpdateManager.EXTRA_JUST_UPDATED, false)) {
             intent.removeExtra(AppUpdateManager.EXTRA_JUST_UPDATED)
             musicViewModel.onAppResumedForUpdate(this)
+        }
+        if (intent.getBooleanExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS, false)) {
+            intent.removeExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS)
+            musicViewModel.openDownloadsSection()
         }
         val deepLinkUri = intent.data
         if (intent.action == Intent.ACTION_VIEW &&

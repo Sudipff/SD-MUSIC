@@ -5,7 +5,9 @@ import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.auth.AuthSession
+import com.sdmusic.app.data.model.DownloadedPlaylist
 import com.sdmusic.app.data.model.HistoryEntry
+import com.sdmusic.app.data.model.ListeningEvent
 import com.sdmusic.app.data.model.MusicAlbumRef
 import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.OfflineTrack
@@ -34,8 +36,10 @@ data class UserLibraryState(
     val dislikedIds: Set<String> = emptySet(),
     val playlists: List<UserPlaylist> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
+    val listeningEvents: List<ListeningEvent> = emptyList(),
     val offlineTracks: List<OfflineTrack> = emptyList(),
     val offlineIds: Set<String> = emptySet(),
+    val downloadedPlaylists: List<DownloadedPlaylist> = emptyList(),
     val deletedLyricsVideoIds: Set<String> = emptySet(),
     val unplayableVideoIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
@@ -89,6 +93,7 @@ class UserLibraryRepository(
 
     companion object {
         const val MAX_HISTORY_ENTRIES = 100
+        const val MAX_LISTENING_EVENTS = 3000
         private const val UNPLAYABLE_SCHEMA_VERSION = 2
 
         private const val FIRESTORE_DOC_OVERHEAD_BYTES = 32L
@@ -215,7 +220,9 @@ class UserLibraryRepository(
                     )
                 }
             }
-            val historyExtra = firestoreIntFieldBytes("playedAtMs") + firestoreIntFieldBytes("playCount")
+            val historyExtra = firestoreIntFieldBytes("playedAtMs") +
+                firestoreIntFieldBytes("playCount") +
+                firestoreIntFieldBytes("totalPlayedMs")
             for (entry in state.history) {
                 total += firestoreTrackDocBytes(
                     uid = uid,
@@ -266,8 +273,10 @@ class UserLibraryRepository(
                 val disliked = parseTrackList(root.optJSONArray("dislikedTracks"))
                 val playlists = parsePlaylists(root.optJSONArray("playlists"))
                 val history = normalizeHistory(parseHistory(root.optJSONArray("history")))
+                val listeningEvents = parseListeningEvents(root.optJSONArray("listeningEvents"))
                 val offline = parseOfflineTracks(root.optJSONArray("offlineTracks"))
                     .filter { File(it.localPath).exists() }
+                val downloadedPlaylists = parseDownloadedPlaylists(root.optJSONArray("downloadedPlaylists"))
                 val deletedLyrics = buildSet {
                     val arr = root.optJSONArray("deletedLyricsVideoIds")
                     if (arr != null) {
@@ -302,8 +311,10 @@ class UserLibraryRepository(
                     dislikedIds = disliked.mapTo(HashSet()) { it.videoId },
                     playlists = playlists,
                     history = history,
+                    listeningEvents = listeningEvents,
                     offlineTracks = offline,
                     offlineIds = offline.mapTo(HashSet()) { it.track.videoId },
+                    downloadedPlaylists = downloadedPlaylists,
                     deletedLyricsVideoIds = deletedLyrics,
                     unplayableVideoIds = unplayableIds,
                     lastSyncedAtMs = lastSynced,
@@ -323,7 +334,9 @@ class UserLibraryRepository(
                     put("dislikedTracks", encodeTrackList(snapshot.dislikedTracks))
                     put("playlists", encodePlaylists(snapshot.playlists))
                     put("history", encodeHistory(snapshot.history))
+                    put("listeningEvents", encodeListeningEvents(snapshot.listeningEvents))
                     put("offlineTracks", encodeOfflineTracks(snapshot.offlineTracks))
+                    put("downloadedPlaylists", encodeDownloadedPlaylists(snapshot.downloadedPlaylists))
                     put("deletedLyricsVideoIds", JSONArray(snapshot.deletedLyricsVideoIds.toList()))
                     put("unplayableVideoIds", JSONArray(snapshot.unplayableVideoIds.toList()))
                     put("unplayableSchemaVersion", UNPLAYABLE_SCHEMA_VERSION)
@@ -444,8 +457,14 @@ class UserLibraryRepository(
         val normalizedHistory = normalizeHistory(history)
         val now = System.currentTimeMillis()
         val updated = _state.updateAndGet { cur ->
+            val existingPlayedMsById = cur.history.associate { it.track.videoId to it.totalPlayedMs }
+            val merged = normalizedHistory.map { remote ->
+                val localPlayed = existingPlayedMsById[remote.track.videoId] ?: 0L
+                val bestPlayed = maxOf(remote.totalPlayedMs, localPlayed)
+                if (bestPlayed != remote.totalPlayedMs) remote.copy(totalPlayedMs = bestPlayed) else remote
+            }
             cur.copy(
-                history = normalizedHistory,
+                history = merged,
                 isSyncing = false,
                 lastSyncedAtMs = now,
                 syncStatusText = "Synced with Cloud",
@@ -748,22 +767,69 @@ class UserLibraryRepository(
 
     suspend fun recordHistory(track: QueueTrack, session: AuthSession?): HistoryEntry {
         val now = System.currentTimeMillis()
-        var createdEntry = HistoryEntry(track = track, playedAtMs = now, playCount = 1)
+        var createdEntry = HistoryEntry(track = track, playedAtMs = now, playCount = 1, totalPlayedMs = 0L)
         val updated = _state.updateAndGet { cur ->
             val existing = cur.history.firstOrNull { it.track.videoId == track.videoId }
             val nextCount = (existing?.playCount ?: 0) + 1
-            val entry = HistoryEntry(track = track, playedAtMs = now, playCount = nextCount)
+            val existingPlayedMs = existing?.totalPlayedMs ?: 0L
+            val entry = HistoryEntry(
+                track = track,
+                playedAtMs = now,
+                playCount = nextCount,
+                totalPlayedMs = existingPlayedMs
+            )
             createdEntry = entry
             val nextList = (listOf(entry) + cur.history.filterNot { it.track.videoId == track.videoId })
                 .take(MAX_HISTORY_ENTRIES)
-            cur.copy(history = nextList)
+            val event = ListeningEvent(
+                id = UUID.randomUUID().toString(),
+                videoId = track.videoId,
+                title = track.title,
+                artist = track.artist,
+                artists = track.artists,
+                albumName = track.album?.name,
+                albumBrowseId = track.album?.browseId,
+                thumbnail = track.thumbnail,
+                durationSeconds = track.durationSeconds,
+                listenedMs = 0L,
+                timestampMs = now
+            )
+            val nextEvents = (listOf(event) + cur.listeningEvents).take(MAX_LISTENING_EVENTS)
+            cur.copy(history = nextList, listeningEvents = nextEvents)
         }
         persistToDisk(updated)
         return createdEntry
     }
 
+    suspend fun recordPlayDuration(videoId: String, deltaMs: Long): HistoryEntry? {
+        if (videoId.isBlank() || deltaMs <= 0L) return null
+        val clampedDelta = deltaMs.coerceAtMost(30 * 60 * 1000L)
+        var updatedEntry: HistoryEntry? = null
+        val updated = _state.updateAndGet { cur ->
+            val idx = cur.history.indexOfFirst { it.track.videoId == videoId }
+            if (idx < 0) return@updateAndGet cur
+            val existing = cur.history[idx]
+            val nextPlayed = (existing.totalPlayedMs + clampedDelta).coerceAtLeast(0L)
+            val nextEntry = existing.copy(totalPlayedMs = nextPlayed)
+            updatedEntry = nextEntry
+            val nextList = cur.history.toMutableList().apply { set(idx, nextEntry) }
+            val evIdx = cur.listeningEvents.indexOfFirst { it.videoId == videoId }
+            val nextEvents = if (evIdx >= 0) {
+                cur.listeningEvents.toMutableList().apply {
+                    val ev = this[evIdx]
+                    set(evIdx, ev.copy(listenedMs = (ev.listenedMs + clampedDelta).coerceAtMost(30 * 60 * 1000L)))
+                }
+            } else cur.listeningEvents
+            cur.copy(history = nextList, listeningEvents = nextEvents)
+        }
+        if (updatedEntry != null) {
+            persistToDisk(updated)
+        }
+        return updatedEntry
+    }
+
     suspend fun clearHistory(session: AuthSession?) {
-        val updated = _state.updateAndGet { it.copy(history = emptyList()) }
+        val updated = _state.updateAndGet { it.copy(history = emptyList(), listeningEvents = emptyList()) }
         persistToDisk(updated)
     }
 
@@ -813,6 +879,72 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
+    }
+
+    suspend fun saveDownloadedPlaylist(playlist: DownloadedPlaylist) {
+        if (playlist.id.isBlank()) return
+        val normalized = playlist.copy(
+            title = playlist.title.ifBlank { "Playlist" },
+            trackIds = playlist.trackIds.filter { it.isNotBlank() }.distinct()
+        )
+        val updated = _state.updateAndGet { cur ->
+            val next = listOf(normalized) + cur.downloadedPlaylists.filterNot { it.id == normalized.id }
+            cur.copy(downloadedPlaylists = next)
+        }
+        persistToDisk(updated)
+    }
+
+    suspend fun removeDownloadedPlaylist(playlistId: String) {
+        if (playlistId.isBlank()) return
+        val updated = _state.updateAndGet { cur ->
+            val next = cur.downloadedPlaylists.filterNot { it.id == playlistId }
+            cur.copy(downloadedPlaylists = next)
+        }
+        persistToDisk(updated)
+    }
+
+    private fun encodeDownloadedPlaylists(items: List<DownloadedPlaylist>): JSONArray = JSONArray().apply {
+        items.forEach { pl ->
+            put(
+                JSONObject().apply {
+                    put("id", pl.id)
+                    put("title", pl.title)
+                    put("author", pl.author ?: "")
+                    put("thumbnail", pl.thumbnail)
+                    put("trackIds", JSONArray(pl.trackIds))
+                    put("downloadedAtMs", pl.downloadedAtMs)
+                }
+            )
+        }
+    }
+
+    private fun parseDownloadedPlaylists(arr: JSONArray?): List<DownloadedPlaylist> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<DownloadedPlaylist>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isBlank()) continue
+            val idsArr = obj.optJSONArray("trackIds")
+            val trackIds = ArrayList<String>()
+            if (idsArr != null) {
+                for (j in 0 until idsArr.length()) {
+                    idsArr.optString(j).trim().takeIf { it.isNotBlank() }?.let(trackIds::add)
+                }
+            }
+            out.add(
+                DownloadedPlaylist(
+                    id = id,
+                    title = obj.optString("title").ifBlank { "Playlist" },
+                    author = obj.optString("author").takeIf { it.isNotBlank() },
+                    thumbnail = obj.optString("thumbnail"),
+                    trackIds = trackIds.distinct(),
+                    downloadedAtMs = obj.optLong("downloadedAtMs", 0L).takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                )
+            )
+        }
+        return out
     }
 
     private fun encodeTrack(t: QueueTrack): JSONObject = JSONObject().apply {
@@ -912,6 +1044,7 @@ class UserLibraryRepository(
                     .put("track", encodeTrack(h.track))
                     .put("playedAtMs", h.playedAtMs)
                     .put("playCount", h.playCount)
+                    .put("totalPlayedMs", h.totalPlayedMs.coerceAtLeast(0L))
             )
         }
     }
@@ -926,11 +1059,76 @@ class UserLibraryRepository(
                     HistoryEntry(
                         track = track,
                         playedAtMs = obj.optLong("playedAtMs", System.currentTimeMillis()),
-                        playCount = obj.optInt("playCount", 1).coerceAtLeast(1)
+                        playCount = obj.optInt("playCount", 1).coerceAtLeast(1),
+                        totalPlayedMs = obj.optLong("totalPlayedMs", 0L).coerceAtLeast(0L)
                     )
                 )
             }
         }
+    }
+
+    private fun encodeListeningEvents(list: List<ListeningEvent>): JSONArray = JSONArray().apply {
+        list.take(MAX_LISTENING_EVENTS).forEach { ev ->
+            put(
+                JSONObject()
+                    .put("id", ev.id)
+                    .put("videoId", ev.videoId)
+                    .put("title", ev.title)
+                    .put("artist", ev.artist)
+                    .put("artists", JSONArray().apply {
+                        ev.artists.forEach { a ->
+                            put(JSONObject().put("name", a.name).put("browseId", a.browseId ?: ""))
+                        }
+                    })
+                    .put("albumName", ev.albumName ?: "")
+                    .put("albumBrowseId", ev.albumBrowseId ?: "")
+                    .put("thumbnail", ev.thumbnail)
+                    .put("durationSeconds", ev.durationSeconds ?: 0)
+                    .put("listenedMs", ev.listenedMs.coerceAtLeast(0L))
+                    .put("timestampMs", ev.timestampMs)
+                    .put("genre", ev.genre ?: "")
+                    .put("releaseYear", ev.releaseYear ?: 0)
+            )
+        }
+    }
+
+    private fun parseListeningEvents(arr: JSONArray?): List<ListeningEvent> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val vid = obj.optString("videoId").trim()
+                if (vid.isEmpty()) continue
+                val artistsArr = obj.optJSONArray("artists")
+                val artists = mutableListOf<MusicArtistRef>()
+                if (artistsArr != null) {
+                    for (j in 0 until artistsArr.length()) {
+                        val a = artistsArr.optJSONObject(j) ?: continue
+                        val n = a.optString("name").trim()
+                        if (n.isNotEmpty()) {
+                            artists.add(MusicArtistRef(n, a.optString("browseId").trim().ifBlank { null }))
+                        }
+                    }
+                }
+                add(
+                    ListeningEvent(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        videoId = vid,
+                        title = obj.optString("title", "Untitled"),
+                        artist = obj.optString("artist", "Unknown Artist"),
+                        artists = artists,
+                        albumName = obj.optString("albumName").trim().ifBlank { null },
+                        albumBrowseId = obj.optString("albumBrowseId").trim().ifBlank { null },
+                        thumbnail = obj.optString("thumbnail", ""),
+                        durationSeconds = obj.optInt("durationSeconds", 0).takeIf { it > 0 },
+                        listenedMs = obj.optLong("listenedMs", 0L).coerceAtLeast(0L),
+                        timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
+                        genre = obj.optString("genre").trim().ifBlank { null },
+                        releaseYear = obj.optInt("releaseYear", 0).takeIf { it in 1950..2030 }
+                    )
+                )
+            }
+        }.sortedByDescending { it.timestampMs }.take(MAX_LISTENING_EVENTS)
     }
 
     private fun encodeOfflineTracks(list: List<OfflineTrack>): JSONArray = JSONArray().apply {

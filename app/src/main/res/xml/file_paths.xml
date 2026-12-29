@@ -3,6 +3,9 @@
     <cache-path
         name="shared_qr"
         path="shared_qr/" />
+    <cache-path
+        name="shared_receipts"
+        path="shared_receipts/" />
     <files-path
         name="app_updates"
         path="updates/" />

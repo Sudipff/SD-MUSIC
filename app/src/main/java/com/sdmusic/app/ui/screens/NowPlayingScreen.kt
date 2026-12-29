@@ -1050,9 +1050,9 @@ private fun NowPlayingCompactHeader(
                 .fillMaxWidth()
                 .padding(horizontal = if (isNarrow) 8.dp else 12.dp, vertical = 4.dp),
             shape = RoundedCornerShape(22.dp),
-            shadowElevation = 10.dp,
-            frostedAlpha = 0.22f,
-            specularStrength = 1.45f,
+            shadowElevation = 8.dp,
+            frostedAlpha = 0.16f,
+            specularStrength = 1.0f,
             forceDarkGlass = true
         ) {
             Row(
@@ -1556,15 +1556,41 @@ private fun QueueActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bgBrush = remember(active) {
+        if (active) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.24f),
+                    ACTIVE_PASTEL_PILL,
+                    ACTIVE_PASTEL_PILL
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.11f),
+                    Color.White.copy(alpha = 0.16f)
+                )
+            )
+        }
+    }
+    val rimBrush = remember(active) {
+        Brush.linearGradient(
+            colors = if (active) {
+                listOf(Color.White.copy(alpha = 0.85f), ACTIVE_PASTEL_PILL.copy(alpha = 0.45f), Color.White.copy(alpha = 0.62f))
+            } else {
+                listOf(Color.White.copy(alpha = 0.56f), Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.36f))
+            }
+        )
+    }
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .height(44.dp)
             .clip(CircleShape)
-            .background(
-                if (active) ACTIVE_PASTEL_PILL
-                else Color.White.copy(alpha = 0.16f)
-            )
+            .background(bgBrush)
+            .border(1.dp, rimBrush, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2032,15 +2058,41 @@ private fun LyricsFloatingButton(
     tag: String,
     onClick: () -> Unit
 ) {
+    val bgBrush = remember(highlighted) {
+        if (highlighted) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.28f),
+                    ACTIVE_PASTEL_PILL,
+                    ACTIVE_PASTEL_PILL
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.30f),
+                    Color.White.copy(alpha = 0.14f),
+                    Color.White.copy(alpha = 0.20f)
+                )
+            )
+        }
+    }
+    val rimBrush = remember(highlighted) {
+        Brush.linearGradient(
+            colors = if (highlighted) {
+                listOf(Color.White.copy(alpha = 0.88f), ACTIVE_PASTEL_PILL.copy(alpha = 0.48f), Color.White.copy(alpha = 0.64f))
+            } else {
+                listOf(Color.White.copy(alpha = 0.64f), Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.42f))
+            }
+        )
+    }
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .size(44.dp)
             .clip(CircleShape)
-            .background(
-                if (highlighted) ACTIVE_PASTEL_PILL
-                else Color.White.copy(alpha = 0.22f)
-            )
+            .background(bgBrush)
+            .border(1.dp, rimBrush, CircleShape)
             .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center

@@ -668,6 +668,8 @@ class MusicApiClient(
     internal val configuredWriteTimeoutMillis: Int
         get() = meteredHttpClient.writeTimeoutMillis
 
+    internal val circuitBreaker: HostCircuitBreaker = HostCircuitBreaker()
+
     private val probeHttpClient: OkHttpClient by lazy {
         meteredHttpClient.newBuilder()
             .cache(null)
@@ -676,6 +678,15 @@ class MusicApiClient(
             .writeTimeout(6_000L, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val next = if (req.header("Accept-Encoding") == null) {
+                    req.newBuilder().header("Accept-Encoding", "identity").build()
+                } else {
+                    req
+                }
+                chain.proceed(next)
+            }
             .build()
     }
 
@@ -839,6 +850,13 @@ class MusicApiClient(
         headers: Map<String, String> = emptyMap(),
         bypassHttpCache: Boolean = false
     ): String {
+        if (!circuitBreaker.allowRequest(url)) {
+            throw AppException.HttpStatusException(
+                statusCode = 503,
+                endpoint = url,
+                message = "Service temporarily paused after repeated failures. Retrying shortly."
+            )
+        }
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", headers["User-Agent"] ?: USER_AGENT)
@@ -853,11 +871,17 @@ class MusicApiClient(
         try {
             return meteredHttpClient.newCall(builder.build()).awaitResponse { response ->
                 if (!response.isSuccessful) {
+                    if (HostCircuitBreaker.isTransientHttpStatus(response.code)) {
+                        circuitBreaker.recordFailure(url)
+                    } else {
+                        circuitBreaker.recordSuccess(url)
+                    }
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
                         endpoint = url
                     )
                 }
+                circuitBreaker.recordSuccess(url)
                 response.body?.string() ?: ""
             }
         } catch (e: CancellationException) {
@@ -865,10 +889,13 @@ class MusicApiClient(
         } catch (e: AppException) {
             throw e
         } catch (e: SocketTimeoutException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.TimeoutException(cause = e)
         } catch (e: InterruptedIOException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.TimeoutException(cause = e)
         } catch (e: IOException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.NetworkException(cause = e)
         }
     }
@@ -891,6 +918,13 @@ class MusicApiClient(
         payload: JSONObject,
         headers: Map<String, String>
     ): JSONObject {
+        if (!circuitBreaker.allowRequest(url)) {
+            throw AppException.HttpStatusException(
+                statusCode = 503,
+                endpoint = url,
+                message = "Service temporarily paused after repeated failures. Retrying shortly."
+            )
+        }
         val body = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
         val builder = Request.Builder()
             .url(url)
@@ -902,11 +936,17 @@ class MusicApiClient(
         try {
             return meteredHttpClient.newCall(builder.build()).awaitResponse { response ->
                 if (!response.isSuccessful) {
+                    if (HostCircuitBreaker.isTransientHttpStatus(response.code)) {
+                        circuitBreaker.recordFailure(url)
+                    } else {
+                        circuitBreaker.recordSuccess(url)
+                    }
                     throw AppException.HttpStatusException(
                         statusCode = response.code,
                         endpoint = url
                     )
                 }
+                circuitBreaker.recordSuccess(url)
                 val raw = response.body?.string() ?: "{}"
                 try {
                     JSONObject(raw.ifBlank { "{}" })
@@ -919,10 +959,13 @@ class MusicApiClient(
         } catch (e: AppException) {
             throw e
         } catch (e: SocketTimeoutException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.TimeoutException(cause = e)
         } catch (e: InterruptedIOException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.TimeoutException(cause = e)
         } catch (e: IOException) {
+            circuitBreaker.recordFailure(url)
             throw AppException.NetworkException(cause = e)
         }
     }
@@ -3737,6 +3780,9 @@ class MusicApiClient(
     )
 
     private suspend fun executeGaanaGetJson(url: String): Pair<Int, JSONObject> {
+        if (!circuitBreaker.allowRequest(url)) {
+            return 503 to JSONObject().put("error", "Gaana API temporarily paused after repeated failures")
+        }
         val request = Request.Builder()
             .url(url)
             .get()
@@ -3744,13 +3790,25 @@ class MusicApiClient(
             .header("Accept", "application/json")
             .header("Cache-Control", "no-cache")
             .build()
-        return meteredHttpClient.newCall(request).awaitResponse { response ->
-            val raw = response.body?.string().orEmpty()
-            val json = runCatching { JSONObject(raw.ifBlank { "{}" }) }
-                .getOrElse {
-                    JSONObject().put("error", raw.take(180).ifBlank { "HTTP ${response.code}" })
+        return try {
+            meteredHttpClient.newCall(request).awaitResponse { response ->
+                if (HostCircuitBreaker.isTransientHttpStatus(response.code)) {
+                    circuitBreaker.recordFailure(url)
+                } else {
+                    circuitBreaker.recordSuccess(url)
                 }
-            response.code to json
+                val raw = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw.ifBlank { "{}" }) }
+                    .getOrElse {
+                        JSONObject().put("error", raw.take(180).ifBlank { "HTTP ${response.code}" })
+                    }
+                response.code to json
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            circuitBreaker.recordFailure(url)
+            throw e
         }
     }
 

@@ -26,6 +26,7 @@ import com.sdmusic.app.data.firestore.ListenTogetherParticipant
 import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.firestore.ListenTogetherRole
 import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
+import com.sdmusic.app.data.firestore.CollaborativeTasteRepository
 import com.sdmusic.app.data.firestore.GlobalTrackHealthDoc
 import com.sdmusic.app.data.firestore.TrackAudioStatusDoc
 import com.sdmusic.app.data.library.DeviceAudioScanner
@@ -36,6 +37,11 @@ import com.sdmusic.app.data.library.resolveOfflineDisplayArtwork
 import com.sdmusic.app.data.library.toHomeSearchItem
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
+import com.sdmusic.app.data.personalization.CollaborativeFilteringEngine
+import com.sdmusic.app.data.personalization.CollaborativeRecommendationResult
+import com.sdmusic.app.data.personalization.CrossPlaylistRecommendationEngine
+import com.sdmusic.app.data.personalization.CuratedMoodPlaylist
+import com.sdmusic.app.data.personalization.MoodActivityPlaylists
 import com.sdmusic.app.data.personalization.UserTasteAnalyzer
 import com.sdmusic.app.data.personalization.UserTasteProfile
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
@@ -79,6 +85,7 @@ import java.util.concurrent.ConcurrentHashMap
 sealed interface MusicScreen {
     data object Home : MusicScreen
     data object Mix : MusicScreen
+    data object Analytics : MusicScreen
     data object Library : MusicScreen
     data object Search : MusicScreen
     data object NowPlaying : MusicScreen
@@ -256,7 +263,8 @@ class MusicViewModel(
         networkMonitor = networkMonitor,
         authClient = authClient,
         sessionStore = null
-    )
+    ),
+    private val collaborativeTasteRepository: CollaborativeTasteRepository? = null
 ) : ViewModel() {
 
     fun updateHomeScroll(index: Int, offset: Int) {
@@ -384,6 +392,7 @@ class MusicViewModel(
 
     val libraryState: StateFlow<UserLibraryState> = userLibraryRepository.state
     val downloadProgress: StateFlow<Map<String, Float>> = offlineDownloadManager.downloadProgress
+    val downloadTasks: StateFlow<Map<String, DownloadTask>> = offlineDownloadManager.downloadTasks
 
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
@@ -437,6 +446,7 @@ class MusicViewModel(
     private var noticeJob: Job? = null
     private var gaanaLoadJob: Job? = null
     private var gaanaLoadMoreJob: Job? = null
+    private var gaanaSearchDebounceJob: Job? = null
     private var gaanaStreamJob: Job? = null
     private var lastLoadedFeedKey: String = ""
     private var lastLoadedTasteSignature: String = ""
@@ -445,6 +455,14 @@ class MusicViewModel(
     private var lastSearchSource: MusicSearchSource? = null
     private var lastSpotlightTrack: MusicSearchItem? = null
     private var cloudSyncJob: Job? = null
+    private var collaborativeRefreshJob: Job? = null
+    private var crossPlaylistRefreshJob: Job? = null
+    private var crossPlaylistCycle: Int = 0
+    private var latestCollaborativeResult: CollaborativeRecommendationResult? = null
+    private var lastCollaborativePublishedSignature: String = ""
+    private var durationTrackerVideoId: String? = null
+    private var durationTrackerLastPosMs: Long = 0L
+    private var durationTrackerPendingMs: Long = 0L
     private var activeCloudSyncUid: String? = null
     private var authStateUnsubscribe: (() -> Unit)? = null
     private val initialLibraryLoadJob: Job
@@ -490,6 +508,9 @@ class MusicViewModel(
         playerController.markLifecycleCallbackOwner(this)
         listenTogetherSessionManager.onNotice = { msg -> showNotice(msg) }
         listenTogetherSessionManager.onErrorNotice = { msg -> showErrorNotice(msg) }
+        offlineDownloadManager.onNotice = { msg, isError ->
+            if (isError) showErrorNotice(msg) else showNotice(msg)
+        }
         listenTogetherSessionManager.onAuthLoading = { loading ->
             _authState.update { it.copy(isLoading = loading, errorMessage = null, statusMessage = null) }
         }
@@ -589,6 +610,48 @@ class MusicViewModel(
                 }
         }
 
+        // Track genuine playback duration per song (excluding pauses and seeks) so
+        // listening history & recommendations reward songs the user listens through.
+        viewModelScope.launch(vmErrorHandler) {
+            combine(
+                playerController.state.map { it.activeTrack?.videoId to it.isPlaying }.distinctUntilChanged(),
+                playerController.progressState.map { (it.currentTimeSec * 1000.0).toLong().coerceAtLeast(0L) }
+                    .distinctUntilChanged()
+            ) { (videoId, isPlaying), posMs ->
+                Triple(videoId, isPlaying, posMs)
+            }.collect { (videoId, isPlaying, posMs) ->
+                val prevId = durationTrackerVideoId
+                if (videoId != prevId) {
+                    if (!prevId.isNullOrBlank() && durationTrackerPendingMs >= 1_000L) {
+                        val flushId = prevId
+                        val flushMs = durationTrackerPendingMs
+                        durationTrackerPendingMs = 0L
+                        flushPlayDuration(flushId, flushMs)
+                    } else {
+                        durationTrackerPendingMs = 0L
+                    }
+                    durationTrackerVideoId = videoId
+                    durationTrackerLastPosMs = posMs
+                    return@collect
+                }
+                if (videoId.isNullOrBlank()) return@collect
+                val delta = posMs - durationTrackerLastPosMs
+                durationTrackerLastPosMs = posMs
+                if (isPlaying && delta in 1L..6_000L) {
+                    durationTrackerPendingMs += delta
+                    if (durationTrackerPendingMs >= 15_000L) {
+                        val flushMs = durationTrackerPendingMs
+                        durationTrackerPendingMs = 0L
+                        flushPlayDuration(videoId, flushMs)
+                    }
+                } else if (!isPlaying && durationTrackerPendingMs >= 2_000L) {
+                    val flushMs = durationTrackerPendingMs
+                    durationTrackerPendingMs = 0L
+                    flushPlayDuration(videoId, flushMs)
+                }
+            }
+        }
+
         viewModelScope.launch(vmErrorHandler) {
             initialLibraryLoadJob.join()
             preferences
@@ -611,7 +674,7 @@ class MusicViewModel(
 
         // Configure in-app update completion & error callbacks and check GitHub releases cleanly.
         appUpdateManager.onInAppDownloadCompleteNotice = { manifest ->
-            showNotice("SD MUSIC v${manifest.versionName} downloaded · Ready to install!")
+            showNotice("Update v${manifest.versionName} ready")
         }
         appUpdateManager.onDownloadFailedNotice = { message ->
             showErrorNotice(message)
@@ -646,13 +709,13 @@ class MusicViewModel(
 
     fun checkForAppUpdate(isManual: Boolean = true) {
         if (!networkMonitor.checkCurrentConnectivity()) {
-            if (isManual) showErrorNotice("You're offline. Connect to the internet to check for updates.")
+            if (isManual) showErrorNotice("You're offline")
             return
         }
         viewModelScope.launch(vmErrorHandler) {
             when (val result = appUpdateManager.checkForUpdate(isManual = isManual)) {
                 is AppUpdateStatus.UpToDate -> {
-                    if (isManual) showNotice("SD MUSIC v${result.currentVersionName} is up to date.")
+                    if (isManual) showNotice("Up to date (v${result.currentVersionName})")
                 }
                 is AppUpdateStatus.Error -> {
                     if (isManual) showErrorNotice(result.message)
@@ -668,12 +731,12 @@ class MusicViewModel(
 
     fun moveAppUpdateDownloadToBackground() {
         appUpdateManager.moveDownloadToBackground()
-        showNotice("Downloading update in background...")
+        showNotice("Downloading update...")
     }
 
     fun cancelAppUpdateDownload() {
         appUpdateManager.cancelDownload()
-        showNotice("Update download cancelled")
+        showNotice("Download cancelled")
     }
 
     fun openAppUpdateDownloadProgress() {
@@ -684,13 +747,13 @@ class MusicViewModel(
         val outcome = appUpdateManager.installDownloadedApk(context)
         when (outcome) {
             AppUpdateManager.InstallLaunchOutcome.NEEDS_INSTALL_PERMISSION -> {
-                showNotice("Allow SD MUSIC to install updates, then return to continue.")
+                showNotice("Allow install permission")
             }
             AppUpdateManager.InstallLaunchOutcome.APK_MISSING -> {
-                showErrorNotice("Downloaded installer not found. Please download again.")
+                showErrorNotice("Installer missing — retry")
             }
             AppUpdateManager.InstallLaunchOutcome.FAILED -> {
-                showErrorNotice("Unable to open Android package installer.")
+                showErrorNotice("Can't open installer")
             }
             else -> Unit
         }
@@ -700,7 +763,7 @@ class MusicViewModel(
     fun onAppResumedForUpdate(activity: Activity) {
         val updatedVersion = appUpdateManager.onAppResumed(activity)
         if (!updatedVersion.isNullOrBlank()) {
-            showNotice("SD MUSIC updated to v$updatedVersion!")
+            showNotice("Updated to v$updatedVersion")
         }
     }
 
@@ -798,7 +861,7 @@ class MusicViewModel(
     fun updateDisplayName(newName: String) {
         val trimmed = newName.trim().take(60)
         if (trimmed.isBlank()) {
-            showErrorNotice("Display name cannot be empty.")
+            showErrorNotice("Enter a display name")
             return
         }
         viewModelScope.launch(vmErrorHandler) {
@@ -1073,6 +1136,63 @@ class MusicViewModel(
                         purgeHiddenTracksFromUiAndQueue()
                     }
             }
+            // 9. Collaborative filtering sync (zero-PII taste vectors)
+            launch {
+                refreshCollaborativeRecommendations(uid, forcePublish = true)
+            }
+        }
+    }
+
+    private suspend fun flushPlayDuration(videoId: String, deltaMs: Long) {
+        if (videoId.isBlank() || deltaMs <= 0L) return
+        val updatedEntry = userLibraryRepository.recordPlayDuration(videoId, deltaMs) ?: return
+        activeUid()?.let { uid ->
+            firestoreUserDataRepository.saveHistoryEntry(uid, updatedEntry)
+        }
+    }
+
+    private fun refreshCollaborativeRecommendations(uid: String, forcePublish: Boolean = false) {
+        val repo = collaborativeTasteRepository ?: return
+        if (uid.isBlank()) return
+        collaborativeRefreshJob?.cancel()
+        collaborativeRefreshJob = viewModelScope.launch(vmErrorHandler) {
+            try {
+                val baseProfile = withContext(Dispatchers.Default) {
+                    UserTasteAnalyzer.buildProfile(
+                        libraryState = userLibraryRepository.state.value,
+                        selectedLanguages = preferences.value.selectedLanguages,
+                        activeTrack = playerState.value.activeTrack
+                    )
+                }
+                val ownVector = CollaborativeFilteringEngine.toVector(uid, baseProfile)
+                val shouldPublish = forcePublish || baseProfile.signature != lastCollaborativePublishedSignature
+                if (shouldPublish && (ownVector.topArtists.isNotEmpty() || ownVector.topVideoIds.isNotEmpty() || ownVector.likedVideoIds.isNotEmpty())) {
+                    repo.publishOwnProfile(ownVector).onSuccess {
+                        lastCollaborativePublishedSignature = baseProfile.signature
+                    }
+                }
+                val peers = repo.fetchPeerProfiles(currentUserId = uid, limit = 40L).getOrDefault(emptyList())
+                if (peers.isEmpty()) return@launch
+                val heardIds = userLibraryRepository.state.value.history.mapTo(HashSet()) { it.track.videoId }
+                val collab = withContext(Dispatchers.Default) {
+                    CollaborativeFilteringEngine.recommend(
+                        target = ownVector,
+                        peers = peers,
+                        alreadyHeardVideoIds = heardIds,
+                        dislikedVideoIds = baseProfile.dislikedVideoIds,
+                        dislikedArtists = baseProfile.dislikedArtists
+                    )
+                }
+                if (collab.isNotEmpty) {
+                    latestCollaborativeResult = collab
+                    val enriched = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                    _uiState.update { it.copy(tasteSummary = enriched.summarySubtitle) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-critical recommendation enhancement; ignore transient failures.
+            }
         }
     }
 
@@ -1092,6 +1212,10 @@ class MusicViewModel(
     private fun stopObservingCloudAccount() {
         cloudSyncJob?.cancel()
         cloudSyncJob = null
+        collaborativeRefreshJob?.cancel()
+        collaborativeRefreshJob = null
+        latestCollaborativeResult = null
+        lastCollaborativePublishedSignature = ""
         activeCloudSyncUid = null
     }
 
@@ -1295,10 +1419,28 @@ class MusicViewModel(
     }
 
     fun updateGaanaSearchQuery(query: String) {
+        val previousSubmitted = _gaanaState.value.submittedQuery
         _gaanaState.update { it.copy(searchQuery = query) }
+        gaanaSearchDebounceJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            if (previousSubmitted.isNotEmpty()) {
+                gaanaSearchDebounceJob = viewModelScope.launch(vmErrorHandler) {
+                    delay(250L)
+                    refreshGaanaHealthAndTracks(_gaanaState.value.selectedLanguage)
+                }
+            }
+            return
+        }
+        if (trimmed == previousSubmitted) return
+        gaanaSearchDebounceJob = viewModelScope.launch(vmErrorHandler) {
+            delay(400L)
+            submitGaanaSearch(query)
+        }
     }
 
     fun selectGaanaLanguage(language: String) {
+        gaanaSearchDebounceJob?.cancel()
         val safeLang = language.trim().lowercase().ifBlank { "hindi" }
         _gaanaState.update { it.copy(selectedLanguage = safeLang, searchQuery = "", submittedQuery = "") }
         refreshGaanaHealthAndTracks(safeLang)
@@ -1400,6 +1542,7 @@ class MusicViewModel(
     }
 
     fun submitGaanaSearch(rawQuery: String = _gaanaState.value.searchQuery) {
+        gaanaSearchDebounceJob?.cancel()
         val clean = rawQuery.trim()
         if (clean.isEmpty()) {
             refreshGaanaHealthAndTracks(_gaanaState.value.selectedLanguage)
@@ -1620,7 +1763,7 @@ class MusicViewModel(
                         streamResponse = direct,
                         gaanaErrorNote = null
                     )
-                    showNotice("Playing \"${match.title}\" via ${direct.source.name}")
+                    showNotice("Playing via ${direct.source.name}")
                 } else {
                     playGaanaTrackViaFallback(match)
                 }
@@ -1673,7 +1816,7 @@ class MusicViewModel(
                         streamResponse = directFallback,
                         gaanaErrorNote = "Gaana failed ($gaanaErr) — playing via ${directFallback.source.name} fallback"
                     )
-                    showNotice("Gaana unavailable — playing via ${directFallback.source.name}")
+                    showNotice("Playing via ${directFallback.source.name}")
                 } else {
                     _gaanaState.update {
                         it.copy(
@@ -1711,7 +1854,7 @@ class MusicViewModel(
                     streamResponse = directFallback,
                     gaanaErrorNote = "Playing via ${directFallback.source.name} fallback"
                 )
-                showNotice("Playing fallback for \"${match.title}\"")
+                showNotice("Playing alternative")
                 return@launch
             }
             val query = listOf(match.title, match.artists).filter { it.isNotBlank() }.joinToString(" ")
@@ -1734,7 +1877,7 @@ class MusicViewModel(
             val track = found?.toQueueTrack()
             if (track != null) {
                 playTracksQueue(listOf(track), 0, openPlayer = true)
-                showNotice("Playing fallback for \"${match.title}\"")
+                showNotice("Playing alternative")
             } else {
                 _gaanaState.update {
                     it.copy(
@@ -1742,7 +1885,7 @@ class MusicViewModel(
                         lastFailedMatch = match
                     )
                 }
-                showErrorNotice("No fallback track found for \"${match.title}\".")
+                showErrorNotice("Track unavailable")
             }
         }
     }
@@ -1845,7 +1988,7 @@ class MusicViewModel(
                 } else {
                     pushScreen(MusicScreen.Library)
                     if (!link.titleHint.isNullOrBlank()) {
-                        showNotice("Opened playlist link: ${link.titleHint}")
+                        showNotice("Playlist opened")
                     }
                 }
             }
@@ -2198,14 +2341,14 @@ class MusicViewModel(
         }
 
         if (newlyAdded && showNotice) {
-            showErrorNotice("Hid \"${track.title}\" (marked unplayable)")
+            showErrorNotice("Track hidden")
         }
     }
 
     fun openAlbum(browseId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
-            showErrorNotice("Album details are not available for this item.")
+            showErrorNotice("Album unavailable")
             return
         }
         pushScreen(MusicScreen.Album(cleanId, titleHint))
@@ -2241,7 +2384,7 @@ class MusicViewModel(
     fun openArtist(browseId: String, nameHint: String? = null, forceRefresh: Boolean = false) {
         val cleanId = browseId.trim()
         if (!MusicApiClient.isValidBrowseId(cleanId)) {
-            showErrorNotice("Artist profile is not available for this item.")
+            showErrorNotice("Artist unavailable")
             return
         }
         pushScreen(MusicScreen.Artist(cleanId, nameHint))
@@ -2273,10 +2416,75 @@ class MusicViewModel(
         }
     }
 
+    fun openMoodActivityPlaylist(playlist: CuratedMoodPlaylist, forceRefresh: Boolean = false) {
+        pushScreen(MusicScreen.Playlist(playlist.id, playlist.title))
+        detailJob?.cancel()
+        _uiState.update { it.copy(playlistLoading = true, playlistError = null, playlistDetails = null) }
+        detailJob = viewModelScope.launch(vmErrorHandler) {
+            try {
+                val prefs = preferences.value
+                val cycle = if (forceRefresh) homeRefreshCycle + 1 else homeRefreshCycle
+                val query = playlist.buildQuery(prefs.selectedLanguages, refreshCycle = cycle)
+                val searchResp = repository.search(
+                    source = prefs.searchSource,
+                    query = query,
+                    filter = if (prefs.searchSource == MusicSearchSource.YTMUSIC) "songs" else "videos",
+                    bypassCache = forceRefresh
+                )
+                val hiddenIds = effectiveHiddenIds()
+                val rawItems = searchResp.results
+                    .filter { it.videoId != null && it.videoId !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(it) }
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                val ranked = withContext(Dispatchers.Default) {
+                    UserTasteAnalyzer.rankAndDiversify(rawItems, tasteProfile)
+                }
+                val tracks = ranked.mapNotNull { item ->
+                    val vid = item.videoId ?: return@mapNotNull null
+                    MusicAlbumTrack(
+                        videoId = vid,
+                        title = item.title,
+                        artists = item.artists,
+                        duration = item.duration,
+                        durationSeconds = item.durationSeconds,
+                        thumbnail = item.thumbnail,
+                        isExplicit = item.isExplicit
+                    )
+                }.distinctBy { it.videoId }
+                val details = MusicPlaylistDetails(
+                    playlistId = playlist.id,
+                    browseId = playlist.id,
+                    title = playlist.title,
+                    author = "Curated · ${playlist.subtitle}",
+                    thumbnail = tracks.firstOrNull()?.thumbnail.orEmpty(),
+                    trackCount = "${tracks.size} tracks",
+                    tracks = tracks
+                )
+                _uiState.update { it.copy(playlistDetails = details, playlistLoading = false, playlistError = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        playlistLoading = false,
+                        playlistError = ErrorMapper.toUiError(
+                            e,
+                            fallbackMessage = "Unable to load ${playlist.title}.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun openPlaylist(playlistId: String, titleHint: String? = null, forceRefresh: Boolean = false) {
+        MoodActivityPlaylists.ALL.firstOrNull { it.id == playlistId }?.let { curated ->
+            openMoodActivityPlaylist(curated, forceRefresh = forceRefresh)
+            return
+        }
         val cleanId = playlistId.removePrefix("VL").trim()
         if (!MusicApiClient.isValidPlaylistId(cleanId)) {
-            showErrorNotice("Playlist details are not available for this item.")
+            showErrorNotice("Playlist unavailable")
             return
         }
         pushScreen(MusicScreen.Playlist(cleanId, titleHint))
@@ -2337,12 +2545,12 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSearchSource(source, editedAtMs = editMs)
-                showNotice("Music source switched to ${source.displayName}")
+                showNotice("Source: ${source.displayName}")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not save music source preference.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2356,14 +2564,14 @@ class MusicViewModel(
                     MUSIC_LANGUAGE_OPTIONS.firstOrNull { it.id == id }?.label ?: id
                 }
                 showNotice(
-                    if (labels.isNotEmpty()) "Prioritizing ${labels.joinToString(", ")} songs"
-                    else "Music languages reset to All Languages"
+                    if (labels.isNotEmpty()) "Languages: ${labels.joinToString(", ")}"
+                    else "All languages"
                 )
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not update language preference.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2373,12 +2581,12 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setSelectedLanguages(emptyList(), editedAtMs = editMs)
-                showNotice("Music languages reset to All Languages")
+                showNotice("All languages")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not reset language preferences.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2392,7 +2600,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not save theme preference.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2408,7 +2616,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not save liquid glass preference.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2421,7 +2629,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not save liquid glass opacity preference.")
+                showErrorNotice("Couldn't save setting")
             }
         }
     }
@@ -2451,17 +2659,11 @@ class MusicViewModel(
                 val protectedKey = playerController.currentActiveCacheKey()
                 StorageCacheManager.clearAudioCache(context, protectedCacheKey = protectedKey)
                 refreshStorageCacheStats(context)
-                showNotice(
-                    if (!protectedKey.isNullOrBlank()) {
-                        "Audio cache cleared (playing song kept)"
-                    } else {
-                        "Audio cache cleared"
-                    }
-                )
+                showNotice("Audio cache cleared")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not clear audio cache.")
+                showErrorNotice("Couldn't clear cache")
             }
         }
     }
@@ -2475,7 +2677,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not clear image cache.")
+                showErrorNotice("Couldn't clear cache")
             }
         }
     }
@@ -2485,11 +2687,11 @@ class MusicViewModel(
             try {
                 StorageCacheManager.clearDiscoveryCache(repository)
                 refreshStorageCacheStats(context)
-                showNotice("Discovery cache cleared")
+                showNotice("Feed cache cleared")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not clear discovery cache.")
+                showErrorNotice("Couldn't clear cache")
             }
         }
     }
@@ -2503,7 +2705,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not clear network cache.")
+                showErrorNotice("Couldn't clear cache")
             }
         }
     }
@@ -2518,17 +2720,11 @@ class MusicViewModel(
                     protectedAudioCacheKey = protectedKey
                 )
                 refreshStorageCacheStats(context)
-                showNotice(
-                    if (!protectedKey.isNullOrBlank()) {
-                        "All cache cleared (playing song & offline tracks kept)"
-                    } else {
-                        "All cache cleared"
-                    }
-                )
+                showNotice("Cache cleared")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not clear cache.")
+                showErrorNotice("Couldn't clear cache")
             }
         }
     }
@@ -2538,12 +2734,12 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setAppMode(mode, editedAtMs = editMs)
-                showNotice("Switched to ${getAppModeLabel(mode)}")
+                showNotice("Mode: ${getAppModeLabel(mode)}")
                 persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not switch app mode.")
+                showErrorNotice("Couldn't switch mode")
             }
         }
     }
@@ -2553,12 +2749,11 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             try {
                 val added = preferencesRepository.toggleFavoriteTrack(videoId)
-                val label = title.ifBlank { "Track" }
-                showNotice(if (added) "Saved \"$label\" to favorites" else "Removed \"$label\" from favorites")
+                showNotice(if (added) "Added to favorites" else "Removed from favorites")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showErrorNotice("Could not update favorite status.")
+                showErrorNotice("Couldn't update favorite")
             }
         }
     }
@@ -2579,8 +2774,89 @@ class MusicViewModel(
         UserTasteAnalyzer.buildProfile(
             libraryState = userLibraryRepository.state.value,
             selectedLanguages = preferences.value.selectedLanguages,
-            activeTrack = playerState.value.activeTrack
+            activeTrack = playerState.value.activeTrack,
+            collaborative = latestCollaborativeResult
         )
+
+    private fun scheduleCrossPlaylistRecommendations(
+        mood: String,
+        prefs: MusicUserPreferences,
+        bypassCache: Boolean,
+        iteration: Int
+    ) {
+        crossPlaylistRefreshJob?.cancel()
+        crossPlaylistRefreshJob = viewModelScope.launch(vmErrorHandler) {
+            try {
+                val librarySnapshot = userLibraryRepository.state.value
+                val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
+                if (!tasteProfile.hasPersonalization &&
+                    librarySnapshot.history.isEmpty() &&
+                    librarySnapshot.listeningEvents.isEmpty() &&
+                    librarySnapshot.playlists.isEmpty()
+                ) {
+                    return@launch
+                }
+
+                val hiddenIds = effectiveHiddenIds()
+                val excludeIds = HashSet<String>(hiddenIds).apply {
+                    addAll(seenRecVideoIds)
+                    addAll(tasteProfile.dislikedVideoIds)
+                }
+
+                val discovered = CrossPlaylistRecommendationEngine.discoverFromPlaylists(
+                    libraryState = librarySnapshot,
+                    tasteProfile = tasteProfile,
+                    mood = mood,
+                    iteration = iteration,
+                    excludeVideoIds = excludeIds,
+                    searchPlaylists = { query ->
+                        repository.search(
+                            source = prefs.searchSource,
+                            query = query,
+                            filter = "playlists",
+                            bypassCache = bypassCache
+                        ).results
+                    },
+                    fetchPlaylistDetails = { pid ->
+                        repository.getPlaylistDetails(pid, bypassCache = bypassCache)
+                    },
+                    maxResults = 16
+                )
+                if (!discovered.isNotEmpty) return@launch
+
+                val freshItems = discovered.items.filter { item ->
+                    val vid = item.videoId
+                    vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
+                }
+                if (freshItems.isEmpty()) return@launch
+
+                val markerPage = 99_200 + iteration
+                _uiState.update { cur ->
+                    val withoutOld = cur.recBatches.filterNot { it.page >= 99_200 }
+                    val newBatch = RecommendationBatch(
+                        page = markerPage,
+                        label = discovered.shelfLabel,
+                        items = freshItems
+                    )
+                    cur.copy(recBatches = listOf(newBatch) + withoutOld)
+                }
+                if (lastLoadedFeedKey.isNotBlank()) {
+                    repository.updateCachedHomeFeed(lastLoadedFeedKey) { existing ->
+                        val updatedBatches = _uiState.value.recBatches
+                        existing.copy(recBatches = updatedBatches)
+                    }
+                }
+                schedulePlayabilityPrecheck(
+                    isHome = true,
+                    candidates = freshItems
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-fatal enhancement shelf; keep primary Home recommendations untouched.
+            }
+        }
+    }
 
     fun loadInitialDiscovery(
         bypassCache: Boolean = false,
@@ -2721,6 +2997,14 @@ class MusicViewModel(
                             isHome = true,
                             candidates = listOfNotNull(safeSpotlight?.track) + cachedSpotlight + cleanMixes
                         )
+                        if (cleanBatches.none { it.page >= 99_200 }) {
+                            scheduleCrossPlaylistRecommendations(
+                                mood = mood,
+                                prefs = prefs,
+                                bypassCache = false,
+                                iteration = crossPlaylistCycle
+                            )
+                        }
                         return@launch
                     }
                 }
@@ -2985,6 +3269,12 @@ class MusicViewModel(
                                 isHome = true,
                                 candidates = listOfNotNull(safeSpotlight?.track) + currentUi.spotlightTracks + currentUi.songMixes
                             )
+                            scheduleCrossPlaylistRecommendations(
+                                mood = mood,
+                                prefs = prefs,
+                                bypassCache = bypassCache,
+                                iteration = crossPlaylistCycle
+                            )
                         }
                     }
                 }
@@ -3060,6 +3350,18 @@ class MusicViewModel(
     }
 
     private fun homeCatalogQuery(mood: String, languages: List<String>, queryIndex: Int): String {
+        val tasteProfile = buildCurrentTasteProfile()
+        val personalized = tasteProfile.personalizedQueries
+        val collabArtists = latestCollaborativeResult?.recommendedArtists.orEmpty()
+        if (mood == "all" && queryIndex % 3 == 1) {
+            if (collabArtists.isNotEmpty() && (queryIndex / 3) % 2 == 1) {
+                val artist = collabArtists[(queryIndex / 6).mod(collabArtists.size)]
+                return "$artist top songs"
+            }
+            if (personalized.isNotEmpty()) {
+                return personalized[(queryIndex / 3).mod(personalized.size)]
+            }
+        }
         val normalizedLangs = languages
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() && it != "all" }
@@ -3155,6 +3457,7 @@ class MusicViewModel(
 
                 val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                 var ytError: Exception? = null
+                val bypassRecCache = homeRefreshCycle > 0
                 while (currentPage != null && attempts < 2 && !appended) {
                     attempts++
                     val data = try {
@@ -3163,7 +3466,8 @@ class MusicViewModel(
                             page = currentPage,
                             mood = st.selectedMood,
                             languages = prefs.selectedLanguages,
-                            tasteProfile = tasteProfile
+                            tasteProfile = tasteProfile,
+                            bypassCache = bypassRecCache
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -3196,6 +3500,89 @@ class MusicViewModel(
                     }
                 }
 
+                // Append a real collaborative recommendation shelf from listeners with similar habits.
+                val collabArtist = latestCollaborativeResult?.recommendedArtists?.firstOrNull()
+                if (!collabArtist.isNullOrBlank() && st.recBatches.none { it.page == 99_001 }) {
+                    val collabItems = runCatching {
+                        repository.search(
+                            source = prefs.searchSource,
+                            query = "$collabArtist popular songs",
+                            filter = if (prefs.searchSource == MusicSearchSource.YTMUSIC) "songs" else "videos",
+                            bypassCache = bypassRecCache
+                        ).results
+                    }.getOrDefault(emptyList()).filter { item ->
+                        val vid = item.videoId
+                        vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
+                    }.take(12)
+                    if (collabItems.isNotEmpty()) {
+                        val listenerCount = latestCollaborativeResult?.matchedListenerCount ?: 0
+                        val label = if (listenerCount > 0) {
+                            "Listeners like you ($listenerCount)"
+                        } else {
+                            "Listeners like you"
+                        }
+                        _uiState.update { s ->
+                            s.copy(
+                                recBatches = s.recBatches + RecommendationBatch(
+                                    page = 99_001,
+                                    label = label,
+                                    items = collabItems
+                                )
+                            )
+                        }
+                        appended = true
+                    }
+                }
+
+                // Discover similar songs from inside remote and user playlists based on listening history
+                val crossPlaylistMarker = 99_200 + crossPlaylistCycle
+                if (st.recBatches.none { it.page >= 99_200 }) {
+                    val discovered = runCatching {
+                        val excludeIds = HashSet<String>(hiddenIds).apply {
+                            addAll(seenRecVideoIds)
+                            addAll(tasteProfile.dislikedVideoIds)
+                        }
+                        CrossPlaylistRecommendationEngine.discoverFromPlaylists(
+                            libraryState = userLibraryRepository.state.value,
+                            tasteProfile = tasteProfile,
+                            mood = st.selectedMood,
+                            iteration = crossPlaylistCycle,
+                            excludeVideoIds = excludeIds,
+                            searchPlaylists = { query ->
+                                repository.search(
+                                    source = prefs.searchSource,
+                                    query = query,
+                                    filter = "playlists",
+                                    bypassCache = bypassRecCache
+                                ).results
+                            },
+                            fetchPlaylistDetails = { pid ->
+                                repository.getPlaylistDetails(pid, bypassCache = bypassRecCache)
+                            },
+                            maxResults = 16
+                        )
+                    }.getOrNull()
+                    if (discovered != null && discovered.isNotEmpty) {
+                        val freshPlaylistTracks = discovered.items.filter { item ->
+                            val vid = item.videoId
+                            vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
+                        }
+                        if (freshPlaylistTracks.isNotEmpty()) {
+                            crossPlaylistCycle += 1
+                            _uiState.update { s ->
+                                s.copy(
+                                    recBatches = s.recBatches + RecommendationBatch(
+                                        page = crossPlaylistMarker,
+                                        label = discovered.shelfLabel,
+                                        items = freshPlaylistTracks
+                                    )
+                                )
+                            }
+                            appended = true
+                        }
+                    }
+                }
+
                 val catalogFresh = catalogDeferred.await()
                 if (catalogFresh.isNotEmpty()) {
                     val catalogPageMarker = 10_000 + homeCatalogQueryIdx * 100 + homeCatalogPage
@@ -3208,7 +3595,11 @@ class MusicViewModel(
                             s.copy(
                                 recBatches = s.recBatches + RecommendationBatch(
                                     page = catalogPageMarker,
-                                    label = "More picks for you",
+                                    label = if (homeCatalogQueryIdx % 3 == 1 && latestCollaborativeResult?.isNotEmpty == true) {
+                                        "Picked for your taste"
+                                    } else {
+                                        "More picks for you"
+                                    },
                                     items = dedupedCatalog
                                 )
                             )
@@ -3221,10 +3612,16 @@ class MusicViewModel(
                     throw ytError
                 }
 
+                // Keep infinite scroll alive seamlessly by wrapping catalog rotation if needed.
+                if (homeCatalogQueryIdx > 24) {
+                    homeCatalogQueryIdx = 0
+                    homeCatalogPage = 1
+                }
+
                 _uiState.update {
                     it.copy(
-                        recNextPage = latestNextPage,
-                        recHasMore = latestHasMore || catalogFresh.isNotEmpty() || homeCatalogQueryIdx < 12,
+                        recNextPage = latestNextPage ?: 1,
+                        recHasMore = true,
                         recLoadingMore = false,
                         recLoadMoreError = null
                     )
@@ -3394,6 +3791,12 @@ class MusicViewModel(
             try {
                 when (val screen = st.currentScreen) {
                     is MusicScreen.Playlist -> {
+                        val curated = MoodActivityPlaylists.ALL.firstOrNull { it.id == screen.playlistId }
+                        if (curated != null) {
+                            homeRefreshCycle += 1
+                            openMoodActivityPlaylist(curated, forceRefresh = true)
+                            return@launch
+                        }
                         val currentPlaylist = st.playlistDetails
                         if (currentPlaylist == null) {
                             openPlaylist(screen.playlistId, screen.titleHint)
@@ -3463,10 +3866,11 @@ class MusicViewModel(
                     }
 
                     is MusicScreen.Home -> {
+                        activeUid()?.let { refreshCollaborativeRecommendations(it, forcePublish = false) }
                         val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
                         val tasteShifted = tasteProfile.signature != lastLoadedTasteSignature
-                        if ((st.songMixes.isEmpty() && st.homeSections.isEmpty()) || tasteShifted) {
-                            homeRefreshCycle = 0
+                        if (st.songMixes.isEmpty() && st.homeSections.isEmpty()) {
+                            homeRefreshCycle += 1
                             recentHomeShownVideoIds.clear()
                             recentHomeShownArtistIds.clear()
                             loadInitialDiscovery(bypassCache = true)
@@ -3477,6 +3881,10 @@ class MusicViewModel(
                         spotlightMetadataJob?.cancel()
 
                         homeRefreshCycle += 1
+                        if (tasteShifted) {
+                            homeCatalogQueryIdx += 1
+                            homeCatalogPage = 1
+                        }
                         val cycle = homeRefreshCycle
                         val mood = st.selectedMood
                         val feedKey = "${prefs.searchSource.apiValue}|$mood|${prefs.selectedLanguages.joinToString(",")}"
@@ -3670,6 +4078,13 @@ class MusicViewModel(
                                         isHome = true,
                                         candidates = listOfNotNull(currentUi.discoverSpotlight?.track) + currentUi.spotlightTracks + currentUi.songMixes
                                     )
+                                    crossPlaylistCycle += 1
+                                    scheduleCrossPlaylistRecommendations(
+                                        mood = mood,
+                                        prefs = prefs,
+                                        bypassCache = true,
+                                        iteration = crossPlaylistCycle
+                                    )
                                 }
                             }
                         }
@@ -3824,6 +4239,9 @@ class MusicViewModel(
     fun submitSearch(queryOverride: String? = null) {
         val q = (queryOverride ?: _uiState.value.searchQuery).trim()
         if (q.isEmpty()) return
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.recordSearchQuery(q)
+        }
         _uiState.update { st ->
             val nextStack = if (st.currentScreen is MusicScreen.Search) {
                 st.navStack
@@ -3838,6 +4256,19 @@ class MusicViewModel(
             )
         }
         executeSearch(q, keepSuggestionsOpen = false)
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.removeSearchHistoryItem(query)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch(vmErrorHandler) {
+            preferencesRepository.clearSearchHistory()
+            showNotice("History cleared")
+        }
     }
 
     fun executeSearch(
@@ -4258,23 +4689,23 @@ class MusicViewModel(
         when (item.type) {
             MusicItemType.ALBUM -> {
                 val bid = item.browseId
-                if (bid.isNullOrBlank()) showErrorNotice("Album details are unavailable.")
+                if (bid.isNullOrBlank()) showErrorNotice("Album unavailable")
                 else openAlbum(bid, item.title)
             }
             MusicItemType.ARTIST -> {
                 val bid = item.browseId
-                if (bid.isNullOrBlank()) showErrorNotice("Artist profile is unavailable.")
+                if (bid.isNullOrBlank()) showErrorNotice("Artist unavailable")
                 else openArtist(bid, item.title)
             }
             MusicItemType.PLAYLIST -> {
                 val pid = item.playlistId ?: item.browseId?.removePrefix("VL")
-                if (pid.isNullOrBlank()) showErrorNotice("Playlist details are unavailable.")
+                if (pid.isNullOrBlank()) showErrorNotice("Playlist unavailable")
                 else openPlaylist(pid, item.title)
             }
             MusicItemType.SONG, MusicItemType.VIDEO -> {
                 val track = item.toQueueTrack()
                 if (track == null || isTrackHidden(track.videoId)) {
-                    showErrorNotice("This track cannot be played.")
+                    showErrorNotice("Track unavailable")
                     return
                 }
                 if (playerState.value.activeTrack?.videoId == track.videoId &&
@@ -4329,7 +4760,7 @@ class MusicViewModel(
     fun playAllSongMixes() {
         val mixes = _uiState.value.songMixes
         if (mixes.isEmpty()) {
-            showErrorNotice("No playable tracks found in this collection.")
+            showErrorNotice("No playable tracks")
             return
         }
         val hiddenIds = effectiveHiddenIds()
@@ -4361,7 +4792,7 @@ class MusicViewModel(
         val targetTrack = tracks.getOrNull(startIndex)
         val filtered = tracks.filter { it.videoId !in hiddenIds }
         if (filtered.isEmpty()) {
-            showErrorNotice("No playable tracks found in this collection.")
+            showErrorNotice("No playable tracks")
             return
         }
         val resolvedIdx = if (targetTrack != null) {
@@ -4390,22 +4821,28 @@ class MusicViewModel(
     fun playNext(item: MusicSearchItem) {
         val track = item.toQueueTrack()
         if (track == null || isTrackHidden(track.videoId)) {
-            showErrorNotice("This item cannot be queued.")
+            showErrorNotice("Can't queue item")
             return
         }
         playerController.playTrackNext(track)
-        showNotice("Playing \"${item.title}\" next")
+        showNotice("Playing next")
     }
 
     fun addToQueue(item: MusicSearchItem) {
         val track = item.toQueueTrack()
         if (track == null || isTrackHidden(track.videoId)) {
-            showErrorNotice("This item cannot be added to the queue.")
+            showErrorNotice("Can't queue item")
             return
         }
         playerController.addTrackToQueue(track)
-        showNotice("Added \"${item.title}\" to queue")
+        showNotice("Added to queue")
     }
+
+    private val _analyticsRange = MutableStateFlow(AnalyticsTimeRange.LAST_7_DAYS)
+    val analyticsRange: StateFlow<AnalyticsTimeRange> = _analyticsRange.asStateFlow()
+
+    private val _analyticsPeriodOffset = MutableStateFlow(0)
+    val analyticsPeriodOffset: StateFlow<Int> = _analyticsPeriodOffset.asStateFlow()
 
     fun openHomeTab() {
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Home)) }
@@ -4415,8 +4852,44 @@ class MusicViewModel(
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Mix)) }
     }
 
+    fun openAnalyticsTab() {
+        _uiState.update { it.copy(navStack = listOf(MusicScreen.Analytics)) }
+    }
+
+    fun setAnalyticsRange(range: AnalyticsTimeRange) {
+        if (_analyticsRange.value != range) {
+            _analyticsRange.value = range
+            _analyticsPeriodOffset.value = 0
+        }
+    }
+
+    fun stepAnalyticsPeriod(delta: Int) {
+        if (_analyticsRange.value == AnalyticsTimeRange.ALL_TIME) return
+        _analyticsPeriodOffset.update { (it + delta).coerceAtLeast(0) }
+    }
+
+    fun searchForQuery(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        openSearchScreen()
+        onSearchQueryChanged(clean)
+        submitSearch(clean)
+    }
+
+    private val _openDownloadsToken = MutableStateFlow(0)
+    val openDownloadsToken: StateFlow<Int> = _openDownloadsToken.asStateFlow()
+
     fun openLibraryTab() {
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
+    }
+
+    fun openDownloadsSection() {
+        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
+        _openDownloadsToken.update { it + 1 }
+    }
+
+    fun refreshDownloadNotification() {
+        offlineDownloadManager.refreshSystemNotification(force = true)
     }
 
     fun openSearchScreen() {
@@ -4475,16 +4948,14 @@ class MusicViewModel(
                 }
                 cloudResult.onSuccess {
                     showNotice(
-                        if (added) "Added \"${track.title}\" to Liked Songs"
-                        else "Removed from Liked Songs"
+                        if (added) "Added to Liked"
+                        else "Removed from Liked"
                     )
-                }.onFailure { err ->
-                    showErrorNotice(
-                        "Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}"
-                    )
+                }.onFailure {
+                    showErrorNotice("Saved locally · Sync failed")
                 }
             } else {
-                showNotice(if (added) "Added \"${track.title}\" to Liked Songs" else "Removed from Liked Songs")
+                showNotice(if (added) "Added to Liked" else "Removed from Liked")
             }
         }
     }
@@ -4509,12 +4980,12 @@ class MusicViewModel(
                 }
             }
             if (added) {
-                showNotice("Disliked \"${track.title}\" — recommended less often")
+                showNotice("Disliked")
                 if (playerState.value.activeTrack?.videoId == track.videoId) {
                     playerController.playNextTrack()
                 }
             } else {
-                showNotice("Removed dislike for \"${track.title}\"")
+                showNotice("Dislike removed")
             }
         }
     }
@@ -4523,24 +4994,112 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             if (track.videoId in libraryState.value.offlineIds) {
                 offlineDownloadManager.deleteDownload(track.videoId)
-                showNotice("Removed offline download for \"${track.title}\"")
+                showNotice("Download removed")
                 return@launch
             }
-            if (track.videoId in downloadProgress.value) {
-                showNotice("Already downloading \"${track.title}\"...")
+            val existingTask = downloadTasks.value[track.videoId]
+            if (existingTask?.status == DownloadStatus.DOWNLOADING || existingTask?.status == DownloadStatus.QUEUED) {
+                showNotice("Already queued")
                 return@launch
             }
-            showNotice("Downloading \"${track.title}\" for offline playback...")
+            if (existingTask?.status == DownloadStatus.PAUSED) {
+                offlineDownloadManager.resumeDownload(track.videoId)
+                showNotice("Download resumed")
+                return@launch
+            }
+            showNotice("Queued for download")
             val activeStreams = playerState.value.streamData
                 ?.takeIf { it.videoId == track.videoId && !playerState.value.isPlayingOffline }
                 ?.streams
                 .orEmpty()
-            val result = offlineDownloadManager.downloadTrack(track, preferredStreams = activeStreams)
-            result.onSuccess {
-                showNotice("Saved \"${track.title}\" to Library -> Downloads")
-            }.onFailure { err ->
-                showErrorNotice(err.message ?: "Download failed. Try again.")
+            offlineDownloadManager.enqueueTrack(track, preferredStreams = activeStreams)
+        }
+    }
+
+    fun downloadPlaylistTracks(tracks: List<QueueTrack>) {
+        val pending = tracks
+            .distinctBy { it.videoId }
+            .filter {
+                it.videoId.isNotBlank() &&
+                    it.videoId !in libraryState.value.offlineIds &&
+                    downloadTasks.value[it.videoId]?.status != DownloadStatus.DOWNLOADING &&
+                    downloadTasks.value[it.videoId]?.status != DownloadStatus.QUEUED
             }
+        if (pending.isEmpty()) {
+            showNotice("Already downloaded")
+            return
+        }
+        pending.forEach { track ->
+            val activeStreams = playerState.value.streamData
+                ?.takeIf { it.videoId == track.videoId && !playerState.value.isPlayingOffline }
+                ?.streams
+                .orEmpty()
+            offlineDownloadManager.enqueueTrack(track, preferredStreams = activeStreams)
+        }
+        showNotice("Queued ${pending.size} download${if (pending.size == 1) "" else "s"}")
+    }
+
+    fun downloadPlaylist(
+        playlistId: String,
+        title: String,
+        tracks: List<QueueTrack>,
+        author: String? = null,
+        thumbnail: String = ""
+    ) {
+        val clean = tracks.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+        if (clean.isEmpty()) {
+            showNotice("No tracks to download")
+            return
+        }
+        offlineDownloadManager.enqueuePlaylist(
+            playlistId = playlistId,
+            title = title,
+            tracks = clean,
+            author = author,
+            thumbnail = thumbnail
+        )
+    }
+
+    fun pauseDownload(videoId: String) {
+        offlineDownloadManager.pauseDownload(videoId)
+    }
+
+    fun resumeDownload(videoId: String) {
+        offlineDownloadManager.resumeDownload(videoId)
+    }
+
+    fun cancelDownload(videoId: String) {
+        offlineDownloadManager.cancelDownload(videoId)
+    }
+
+    fun pausePlaylistDownload(playlistId: String) {
+        offlineDownloadManager.pausePlaylist(playlistId)
+    }
+
+    fun resumePlaylistDownload(playlistId: String) {
+        offlineDownloadManager.resumePlaylist(playlistId)
+    }
+
+    fun cancelPlaylistDownload(playlistId: String) {
+        offlineDownloadManager.cancelPlaylist(playlistId)
+    }
+
+    fun pauseAllDownloads() {
+        offlineDownloadManager.pauseAll()
+    }
+
+    fun resumeAllDownloads() {
+        offlineDownloadManager.resumeAll()
+    }
+
+    fun cancelAllDownloads() {
+        offlineDownloadManager.cancelAll()
+    }
+
+    fun deleteDownloadedPlaylist(playlistId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            offlineDownloadManager.deleteDownloadedPlaylist(playlistId)
+            showNotice("Playlist download removed")
         }
     }
 
@@ -4553,9 +5112,9 @@ class MusicViewModel(
                 offlineDownloadManager.deleteDownload(track.videoId)
             }
             if (targets.size == 1) {
-                showNotice("Removed offline download for \"${targets.first().title}\"")
+                showNotice("Download removed")
             } else {
-                showNotice("Removed ${targets.size} offline downloads")
+                showNotice("Removed ${targets.size} downloads")
             }
         }
     }
@@ -4568,12 +5127,12 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.savePlaylistFull(uid, created)
-                    .onSuccess { showNotice("Created playlist \"${created.name}\"") }
-                    .onFailure { err ->
-                        showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                    .onSuccess { showNotice("Playlist created") }
+                    .onFailure {
+                        showErrorNotice("Saved locally · Sync failed")
                     }
             } else {
-                showNotice("Created playlist \"${created.name}\"")
+                showNotice("Playlist created")
             }
         }
     }
@@ -4585,18 +5144,18 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.savePlaylistFull(uid, saved.playlist)
-                    .onFailure { err ->
-                        showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                    .onFailure {
+                        showErrorNotice("Saved locally · Sync failed")
                         return@launch
                     }
             }
             val msg = when {
                 saved.alreadyExisted && saved.addedTracksCount > 0 ->
-                    "Updated \"${saved.playlist.name}\" (+${saved.addedTracksCount} songs)"
+                    "+${saved.addedTracksCount} added"
                 saved.alreadyExisted ->
-                    "\"${saved.playlist.name}\" is already saved in Library"
+                    "Already saved"
                 else ->
-                    "Saved \"${saved.playlist.name}\" to Library"
+                    "Saved to Library"
             }
             showNotice(msg)
         }
@@ -4609,8 +5168,8 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.renamePlaylist(uid, playlistId, newName)
-                    .onFailure { err ->
-                        showErrorNotice("Renamed locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                    .onFailure {
+                        showErrorNotice("Renamed locally · Sync failed")
                         return@launch
                     }
             }
@@ -4625,8 +5184,8 @@ class MusicViewModel(
             val uid = activeUid()
             if (uid != null) {
                 firestoreUserDataRepository.deletePlaylist(uid, playlistId)
-                    .onFailure { err ->
-                        showErrorNotice("Deleted locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                    .onFailure {
+                        showErrorNotice("Deleted locally · Sync failed")
                         return@launch
                     }
             }
@@ -4643,14 +5202,14 @@ class MusicViewModel(
                 val pl = addRes.playlist
                 if (uid != null && pl != null) {
                     firestoreUserDataRepository.addTrackToPlaylist(uid, pl, track, addRes.position)
-                        .onFailure { err ->
-                            showErrorNotice("Saved locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                        .onFailure {
+                            showErrorNotice("Saved locally · Sync failed")
                             return@launch
                         }
                 }
-                showNotice("Added \"${track.title}\" to $playlistName")
+                showNotice("Added to $playlistName")
             } else {
-                showNotice("\"${track.title}\" is already in $playlistName")
+                showNotice("Already in $playlistName")
             }
         }
     }
@@ -4661,12 +5220,12 @@ class MusicViewModel(
             userLibraryRepository.removeTrackFromPlaylist(playlistId, videoId, session)
             activeUid()?.let { uid ->
                 firestoreUserDataRepository.removeTrackFromPlaylist(uid, playlistId, videoId)
-                    .onFailure { err ->
-                        showErrorNotice("Removed locally, Cloud sync failed: ${err.localizedMessage ?: "Try again"}")
+                    .onFailure {
+                        showErrorNotice("Removed locally · Sync failed")
                         return@launch
                     }
             }
-            showNotice("Removed track from playlist")
+            showNotice("Removed from playlist")
         }
     }
 
@@ -4677,7 +5236,7 @@ class MusicViewModel(
             activeUid()?.let { uid ->
                 firestoreUserDataRepository.clearHistory(uid)
             }
-            showNotice("Listening history cleared")
+            showNotice("History cleared")
         }
     }
 
@@ -4685,7 +5244,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val user = authClient.currentUser()
             if (user == null || user.id.isBlank()) {
-                showNotice("Sign in with Google to sync library & settings with Cloud")
+                showNotice("Sign in to sync")
                 openLogin()
                 return@launch
             }
@@ -4756,9 +5315,7 @@ class MusicViewModel(
                     }
                 }
                 startObservingCloudAccount(uid)
-                showNotice(
-                    "Synced · ${snapshot.likedTracks.size} likes, ${snapshot.playlists.size} playlists & settings"
-                )
+                showNotice("Synced")
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Cloud sync failed"
                 userLibraryRepository.setCloudSyncStatus(
@@ -4784,14 +5341,14 @@ class MusicViewModel(
         if (preferences.value.appIconStyle == style &&
             com.sdmusic.app.core.platform.AppIconSwitcher.isStyleActive(appContext, style)
         ) {
-            showNotice("App icon is already ${style.label}.")
+            showNotice("Already using ${style.label}")
             return
         }
         val editMs = beginLocalPreferencesEdit()
         com.sdmusic.app.core.platform.AppIconSwitcher.apply(appContext, style)
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAppIconStyle(style, editedAtMs = editMs)
-            showNotice("App icon updated to ${style.label}. Launcher may take a moment to refresh.")
+            showNotice("Icon set to ${style.label}")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4843,8 +5400,8 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setStrictPlaylistMatch(enabled, editedAtMs = editMs)
             showNotice(
-                if (enabled) "Strict playlist match enabled"
-                else "Strict playlist match turned off"
+                if (enabled) "Strict match on"
+                else "Strict match off"
             )
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
@@ -4855,8 +5412,8 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setKeepPlaybackWhenAppClosed(enabled, editedAtMs = editMs)
             showNotice(
-                if (enabled) "Background playback on app close enabled"
-                else "Music will stop when app is closed"
+                if (enabled) "Background play on"
+                else "Background play off"
             )
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
@@ -4868,8 +5425,8 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setAutoSaveSongsEnabled(enabled)
             showNotice(
-                if (enabled) "Songs auto save enabled (up to 2 GB)"
-                else "Songs auto save turned off"
+                if (enabled) "Auto save on"
+                else "Auto save off"
             )
         }
     }
@@ -4886,7 +5443,7 @@ class MusicViewModel(
         val editMs = beginLocalPreferencesEdit()
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setPreferredAudioQuality(kbps, editedAtMs = editMs)
-            showNotice("Audio quality set to $kbps kbps")
+            showNotice("Quality: $kbps kbps")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4900,7 +5457,7 @@ class MusicViewModel(
                 activeUid()?.let { uid -> firestoreUserDataRepository.unmarkLyricsDeleted(uid, vid) }
             }
             playerController.setLyricsProvider(provider, reloadNow = true)
-            showNotice("Lyrics provider: ${provider.label}")
+            showNotice("Lyrics: ${provider.label}")
             persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
         }
     }
@@ -4912,7 +5469,7 @@ class MusicViewModel(
             if (playerState.value.activeTrack?.videoId == videoId) {
                 playerController.deleteCurrentTrackLyrics()
             }
-            showNotice("Lyrics deleted for this song")
+            showNotice("Lyrics deleted")
         }
     }
 
@@ -4928,32 +5485,32 @@ class MusicViewModel(
 
     fun startRadioFromTrack(track: QueueTrack) {
         if (isTrackHidden(track.videoId)) {
-            showErrorNotice("This track is unavailable.")
+            showErrorNotice("Track unavailable")
             return
         }
         runPlaybackControlOrWarn("start a different song") {
             playerController.startRadioFromTrack(track)
             openNowPlaying()
-            showNotice("Starting radio from \"${track.title}\"")
+            showNotice("Starting radio")
         }
     }
 
     fun playNextTrack(track: QueueTrack) {
         if (isTrackHidden(track.videoId)) {
-            showErrorNotice("This track is unavailable.")
+            showErrorNotice("Track unavailable")
             return
         }
         playerController.playTrackNext(track)
-        showNotice("Playing \"${track.title}\" next")
+        showNotice("Playing next")
     }
 
     fun addTrackToQueueDirect(track: QueueTrack) {
         if (isTrackHidden(track.videoId)) {
-            showErrorNotice("This track is unavailable.")
+            showErrorNotice("Track unavailable")
             return
         }
         playerController.addTrackToQueue(track)
-        showNotice("Added \"${track.title}\" to queue")
+        showNotice("Added to queue")
     }
 
     fun showNotice(message: String) {
@@ -5409,7 +5966,8 @@ class MusicViewModel(
         private val firestoreLikedTracksRepository: FirestoreLikedTracksRepository,
         private val firestoreUserDataRepository: FirestoreUserDataRepository,
         private val listenTogetherRepository: ListenTogetherRepository,
-        private val listenTogetherSessionManager: ListenTogetherSessionManager
+        private val listenTogetherSessionManager: ListenTogetherSessionManager,
+        private val collaborativeTasteRepository: CollaborativeTasteRepository? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -5425,7 +5983,8 @@ class MusicViewModel(
                 firestoreLikedTracksRepository = firestoreLikedTracksRepository,
                 firestoreUserDataRepository = firestoreUserDataRepository,
                 listenTogetherRepository = listenTogetherRepository,
-                listenTogetherSessionManager = listenTogetherSessionManager
+                listenTogetherSessionManager = listenTogetherSessionManager,
+                collaborativeTasteRepository = collaborativeTasteRepository
             ) as T
         }
     }

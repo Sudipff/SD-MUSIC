@@ -89,6 +89,7 @@ import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -154,6 +155,32 @@ fun HomeDiscoverScreen(
             .distinctUntilChanged()
             .collect { (index, offset) ->
                 onUpdateHomeScroll(index, offset)
+            }
+    }
+    LaunchedEffect(
+        listState,
+        uiState.isOffline,
+        uiState.recHasMore,
+        uiState.recLoadingInitial,
+        uiState.recLoadingMore,
+        uiState.songMixes.size,
+        uiState.homeSections.size,
+        uiState.recBatches.size
+    ) {
+        if (uiState.isOffline || !uiState.recHasMore || uiState.recLoadingInitial || uiState.recLoadingMore) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 4 && lastVisible >= total - 3
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd && !uiState.isOffline && uiState.recHasMore && !uiState.recLoadingMore && !uiState.recLoadingInitial) {
+                    onLoadMore()
+                }
             }
     }
     val pullRefreshState = rememberPullToRefreshState()
@@ -544,6 +571,45 @@ fun HomeDiscoverScreen(
                                 hPad = hPad,
                                 brush = shimmerBrush
                             )
+                        }
+                    }
+                } else if (filteredSongMixes.isEmpty() && filteredSections.isEmpty() && uiState.recError == null) {
+                    item(key = "home_online_empty_state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad, vertical = 48.dp)
+                                .testTag("home_empty_state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = "Nothing to show right now",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Refresh to load trending tracks and personalized shelves.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = onRetryDiscovery,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_empty_refresh_button")
+                            ) {
+                                Text("Refresh Feed", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -1112,11 +1178,13 @@ fun HomeDiscoverScreen(
             }
         }
 
-        // Full-width refractive Liquid Glass Top Header blurring scrolling cards underneath
+        // Scroll-aware Liquid Glass Top Header: blends seamlessly at top, frosts on scroll
+        val headerScrollFraction = rememberHeaderScrollFraction(listState)
         LiquidGlassTopHeaderBar(
             backdropBlurState = headerBackdropBlurState,
             fallbackBackgroundColor = screenBackgroundColor,
-            blurRadius = 15.dp,
+            blurRadius = 18.dp,
+            scrollFraction = headerScrollFraction,
             compactLandscapeTopPadding = isCompactLandscapeHeader,
             onHeightChanged = { headerHeightPx = it },
             modifier = Modifier
@@ -1130,6 +1198,7 @@ fun HomeDiscoverScreen(
                 activeParentId = activeParentId,
                 isDark = isDark,
                 isCompactLandscape = isCompactLandscapeHeader,
+                backdropBlurState = headerBackdropBlurState,
                 onToggleMoodRail = {
                     moodRailExpanded = !moodRailExpanded
                 },
@@ -1153,7 +1222,7 @@ fun HomeDiscoverScreen(
                         start = hPad,
                         end = hPad,
                         top = if (isCompactLandscapeHeader) 1.dp else 8.dp,
-                        bottom = if (isCompactLandscapeHeader) 1.dp else 6.dp
+                        bottom = if (isCompactLandscapeHeader) 1.dp else 8.dp
                     )
             )
         }
@@ -1168,6 +1237,7 @@ private fun HomeFloatingLiquidHeader(
     activeParentId: String? = null,
     isDark: Boolean,
     isCompactLandscape: Boolean = false,
+    backdropBlurState: BackdropBlurState? = null,
     onToggleMoodRail: () -> Unit,
     onSelectAll: () -> Unit,
     onSelectMood: (String) -> Unit,
@@ -1203,22 +1273,27 @@ private fun HomeFloatingLiquidHeader(
         animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "home_all_pill_text"
     )
-    val pillHeight = if (isCompactLandscape) 35.dp else 40.dp
-    val avatarSize = if (isCompactLandscape) 38.dp else 44.dp
-    val moodChipHeight = if (isCompactLandscape) 29.dp else 33.dp
-    val headerGap = if (isCompactLandscape) 6.dp else 8.dp
+    val pillHeight = if (isCompactLandscape) 36.dp else 42.dp
+    val avatarSize = if (isCompactLandscape) 38.dp else 46.dp
+    val moodChipHeight = if (isCompactLandscape) 30.dp else 35.dp
+    val headerGap = if (isCompactLandscape) 7.dp else 10.dp
+    val chipTextStyle = if (isCompactLandscape) {
+        MaterialTheme.typography.labelMedium
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
 
     Row(
         modifier = modifier.testTag("home_liquid_top_header"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left circular User Avatar
+        // Left circular User Avatar (matches screenshot 46.dp circle)
         Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .size(avatarSize)
                 .clip(CircleShape)
-                .border(1.dp, Color.White.copy(alpha = if (isDark) 0.25f else 0.6f), CircleShape)
+                .border(1.dp, Color.White.copy(alpha = if (isDark) 0.28f else 0.65f), CircleShape)
                 .background(if (isDark) Color(0xFF1E2430) else Color(0xFFE2E8F0))
                 .clickable(onClick = onOpenAccount)
                 .testTag("home_avatar_button"),
@@ -1230,30 +1305,31 @@ private fun HomeFloatingLiquidHeader(
                     contentDescription = "Account",
                     modifier = Modifier.fillMaxSize(),
                     shape = ArtworkShape.CIRCLE,
-                    decodeSizePx = 128
+                    decodeSizePx = 160
                 )
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Person,
                     contentDescription = "Account",
-                    tint = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
-                    modifier = Modifier.size(if (isCompactLandscape) 20.dp else 24.dp)
+                    tint = if (isDark) Color(0xFFE2E8F0) else Color(0xFF334155),
+                    modifier = Modifier.size(if (isCompactLandscape) 21.dp else 25.dp)
                 )
             }
         }
 
         Spacer(modifier = Modifier.width(headerGap))
 
-        // Permanently sized "All" filter pill (no size expansion on selection)
+        // "All" filter pill matching screenshot exact proportions & pastel sky-blue active fill
         GlossyGlassSurface(
             modifier = Modifier
                 .height(pillHeight)
                 .testTag("home_pill_all"),
             shape = CircleShape,
-            shadowElevation = 4.dp,
-            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.10f else 0.20f,
-            specularStrength = if (allSelected) 0.25f else 0.90f,
-            backdropBlurState = null
+            shadowElevation = if (allSelected) 2.dp else 6.dp,
+            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.14f else 0.24f,
+            specularStrength = if (allSelected) 0.08f else 1.15f,
+            backdropBlurState = if (allSelected) null else backdropBlurState,
+            blurRadius = 18.dp
         ) {
             Box(
                 modifier = Modifier
@@ -1261,13 +1337,13 @@ private fun HomeFloatingLiquidHeader(
                     .fillMaxHeight()
                     .background(allPillBg)
                     .clickable(onClick = onSelectAll)
-                    .padding(horizontal = if (isCompactLandscape) 12.dp else 15.dp),
+                    .padding(horizontal = if (isCompactLandscape) 14.dp else 20.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "All",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
+                    style = chipTextStyle,
+                    fontWeight = FontWeight.SemiBold,
                     color = allPillTextColor,
                     maxLines = 1,
                     softWrap = false
@@ -1323,14 +1399,15 @@ private fun HomeFloatingLiquidHeader(
                     GlossyGlassSurface(
                         modifier = Modifier
                             .height(pillHeight)
-                            .widthIn(max = 152.dp)
+                            .widthIn(max = 158.dp)
                             .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f))
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
-                        shadowElevation = 4.dp,
-                        frostedAlpha = if (hasCategorySelected) 0.0f else if (isDark) 0.10f else 0.20f,
-                        specularStrength = if (hasCategorySelected) 0.25f else 0.90f,
-                        backdropBlurState = null
+                        shadowElevation = if (hasCategorySelected) 2.dp else 6.dp,
+                        frostedAlpha = if (hasCategorySelected) 0.0f else if (isDark) 0.14f else 0.24f,
+                        specularStrength = if (hasCategorySelected) 0.08f else 1.15f,
+                        backdropBlurState = if (hasCategorySelected) null else backdropBlurState,
+                        blurRadius = 18.dp
                     ) {
                         Box(
                             modifier = Modifier
@@ -1338,7 +1415,7 @@ private fun HomeFloatingLiquidHeader(
                                 .fillMaxHeight()
                                 .background(moodPillBg)
                                 .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = if (isCompactLandscape) 14.dp else 20.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             AnimatedContent(
@@ -1351,8 +1428,8 @@ private fun HomeFloatingLiquidHeader(
                             ) { label ->
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    style = chipTextStyle,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = moodPillTextColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1369,10 +1446,11 @@ private fun HomeFloatingLiquidHeader(
                         .height(pillHeight)
                         .testTag("home_expanded_mood_rail"),
                     shape = CircleShape,
-                    shadowElevation = 5.dp,
-                    frostedAlpha = if (isDark) 0.10f else 0.22f,
-                    specularStrength = 0.90f,
-                    backdropBlurState = null
+                    shadowElevation = 6.dp,
+                    frostedAlpha = if (isDark) 0.14f else 0.24f,
+                    specularStrength = 1.15f,
+                    backdropBlurState = backdropBlurState,
+                    blurRadius = 18.dp
                 ) {
                     LazyRow(
                         state = moodListState,
@@ -1480,8 +1558,8 @@ private fun HomeFloatingLiquidHeader(
                 ) { it / 2 },
             label = "home_right_actions_visibility"
         ) {
-            val actionCapsuleHeight = if (isCompactLandscape) 38.dp else 44.dp
-            val actionButtonSize = if (isCompactLandscape) 36.dp else 40.dp
+            val actionCapsuleHeight = if (isCompactLandscape) 38.dp else 48.dp
+            val actionButtonSize = if (isCompactLandscape) 36.dp else 44.dp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(modifier = Modifier.width(headerGap))
                 GlossyGlassSurface(
@@ -1489,17 +1567,18 @@ private fun HomeFloatingLiquidHeader(
                         .height(actionCapsuleHeight)
                         .testTag("home_right_actions_pill"),
                     shape = CircleShape,
-                    shadowElevation = 5.dp,
-                    frostedAlpha = if (isDark) 0.10f else 0.22f,
-                    specularStrength = 0.90f,
-                    backdropBlurState = null
+                    shadowElevation = 6.dp,
+                    frostedAlpha = if (isDark) 0.14f else 0.24f,
+                    specularStrength = 1.15f,
+                    backdropBlurState = backdropBlurState,
+                    blurRadius = 18.dp
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -1516,8 +1595,8 @@ private fun HomeFloatingLiquidHeader(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Listen Together",
-                                tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(if (isCompactLandscape) 20.dp else 22.dp)
+                                tint = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                modifier = Modifier.size(if (isCompactLandscape) 21.dp else 24.dp)
                             )
                         }
                         Box(
@@ -1535,8 +1614,8 @@ private fun HomeFloatingLiquidHeader(
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
                                 contentDescription = "Settings",
-                                tint = if (isDark) Color.White else Color(0xFF0F172A),
-                                modifier = Modifier.size(if (isCompactLandscape) 19.dp else 21.dp)
+                                tint = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                modifier = Modifier.size(if (isCompactLandscape) 20.dp else 23.dp)
                             )
                         }
                     }

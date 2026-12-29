@@ -18,6 +18,8 @@
     <string name="update_install_action">Install Now</string>
     <string name="update_notification_channel_name">App Updates</string>
     <string name="update_notification_channel_description">Download progress and ready-to-install alerts for SD MUSIC updates</string>
+    <string name="download_notification_channel_name">Downloads</string>
+    <string name="download_notification_channel_description">Progress and completion notifications for offline song downloads</string>
     <string name="update_restart_title">Restart to Apply Update</string>
     <string name="update_restart_body">The update has been triggered. Restart SD MUSIC now to finish applying the latest version.</string>
     <string name="update_restart_action">Restart App</string>
