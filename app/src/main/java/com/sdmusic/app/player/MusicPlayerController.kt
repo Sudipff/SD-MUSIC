@@ -452,16 +452,17 @@ class MusicPlayerController(
         }
 
         private fun tryRecoverPrequeuedTrackEvent(mediaId: String?): Boolean {
-            if (mediaId.isNullOrEmpty() || userPausedPlayback || _state.value.streamLoading) return false
-            val prequeued = prequeuedNextTrack ?: return false
-            if (mediaId != prequeued.videoId) return false
-            val recovered = handleAutoTransitionToPrequeuedTrack(
-                MediaItem.Builder().setMediaId(mediaId).build()
-            )
-            if (recovered) return true
+            if (mediaId.isNullOrEmpty() || userPausedPlayback || isListenTogetherGuest || _state.value.streamLoading) return false
+            val prequeued = prequeuedNextTrack
+            if (prequeued != null && mediaId == prequeued.videoId) {
+                val recovered = handleAutoTransitionToPrequeuedTrack(
+                    MediaItem.Builder().setMediaId(mediaId).build()
+                )
+                if (recovered) return true
+            }
             val queue = _state.value.queue
             val matchedIdx = queue.indexOfFirst { it.videoId == mediaId }
-            if (matchedIdx in queue.indices) {
+            if (matchedIdx in queue.indices && mediaId != _state.value.activeTrack?.videoId) {
                 loadAndPlayTrack(
                     track = queue[matchedIdx],
                     nextQueue = queue,
@@ -567,7 +568,16 @@ class MusicPlayerController(
             if (!isEventForCurrentTrack()) {
                 val mediaId = currentPlayer()?.currentMediaItem?.mediaId
                 if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
-                    tryRecoverPrequeuedTrackEvent(mediaId)
+                    val recovered = tryRecoverPrequeuedTrackEvent(mediaId)
+                    if (!recovered &&
+                        playbackState == Player.STATE_ENDED &&
+                        !userPausedPlayback &&
+                        !isListenTogetherGuest &&
+                        !_state.value.streamLoading &&
+                        shouldAutoAdvanceOnTrackEnd()
+                    ) {
+                        handleTrackEnded()
+                    }
                 }
                 return
             }
@@ -4061,7 +4071,33 @@ class MusicPlayerController(
         val nextStreamIdx = prequeuedNextStreamIdx
         val nextIsOffline = prequeuedNextIsOffline
         val preferredIdx = prequeuedNextShuffleIdx
+        val isStaleOnlinePrequeue = !nextIsOffline && isPrequeuedNextUrlStale()
         val nextOption = nextStreamData.streams.getOrNull(nextStreamIdx) ?: return false
+
+        val preInspectPlayer = rawPlayer(SdMusicPlaybackService.activePlayerFlow.value ?: currentPlayer())
+        if (isStaleOnlinePrequeue &&
+            preInspectPlayer?.isPlaying != true &&
+            preInspectPlayer?.playbackState != Player.STATE_READY
+        ) {
+            // URL expired while waiting in prequeue; immediately re-resolve a fresh URL instead of stalling.
+            val curQueue = _state.value.queue
+            val resolvedIdx = when {
+                preferredIdx != null && preferredIdx in curQueue.indices && curQueue[preferredIdx].videoId == nextTrack.videoId -> preferredIdx
+                else -> curQueue.indexOfFirst { it.videoId == nextTrack.videoId }.takeIf { it >= 0 } ?: _state.value.currentTrackIndex
+            }
+            maybeTriggerAutoSaveForActiveTrack(forceListened = true)
+            clearPrequeuedNextTrackFields()
+            consecutiveAutoSkipCount = 0
+            loadAndPlayTrack(
+                track = nextTrack,
+                nextQueue = curQueue.ifEmpty { listOf(nextTrack) },
+                indexInQueue = resolvedIdx.coerceAtLeast(0),
+                transitionDirection = 1,
+                forceBypassCache = true,
+                preserveParentSource = true
+            )
+            return true
+        }
 
         // Finalize outgoing track stats/auto-save before switching active track metadata.
         maybeTriggerAutoSaveForActiveTrack(forceListened = true)
@@ -4191,7 +4227,10 @@ class MusicPlayerController(
             } else {
                 scheduleOfflineReconnectCheck(nextTrack.videoId, newSessionId, allowOnlineRetry = true)
             }
-        } else if (!nowPlaying && inspect?.playWhenReady == true && nowState == Player.STATE_READY) {
+        } else if (!nowPlaying && !userPausedPlayback && !isListenTogetherGuest) {
+            if (player != null && inspect?.playWhenReady == false) {
+                player.playWhenReady = true
+            }
             attemptAutoPlayRecovery("autoTransitionReady")
         }
         val manifestMime = resolveAdaptiveManifestMimeType(nextOption.mimeType, nextOption.url)
@@ -4489,11 +4528,15 @@ class MusicPlayerController(
                     }
                     val res = resolvedRes ?: continue
                     if (shouldPrequeueInPlayer && canPrequeueNextTrack()) {
+                        val chosenNextIdx = pickFastStartStreamIndex(
+                            streams = res.streams,
+                            preferLowerBitrate = isConstrainedBandwidthNow()
+                        )
                         syncPrequeuedNextMediaItemInPlayer(
                             expectedActiveTrackId = activeTrackId,
                             nextTrack = candidate,
                             nextStreamData = res,
-                            nextStreamIdx = 0,
+                            nextStreamIdx = chosenNextIdx,
                             isOfflineSource = false,
                             nextQueueIdx = idx,
                             sessionId = sessionId
@@ -5195,7 +5238,47 @@ class MusicPlayerController(
                                 pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
                                 loadAndPlayTrack(fallbackQueue[fallbackIdx], fallbackQueue, fallbackIdx, transitionDirection = 1, isAutoSkip = isAutoSkip, preserveParentSource = true)
                             } else if (!userPausedPlayback && !isListenTogetherGuest) {
-                                scheduleOfflineReconnectCheck(active.videoId, playbackSessionCounter.get(), allowOnlineRetry = true)
+                                // Last-resort search fallback so endless radio never stalls on a single-track queue
+                                val querySeed = "${active.artist} ${active.title}".trim().ifBlank { active.title.trim() }
+                                val emergencyTracks = if (querySeed.isNotBlank() && (networkMonitor?.checkCurrentConnectivity() ?: true)) {
+                                    runCatching {
+                                        withTimeoutOrNull(8_000L) {
+                                            withContext(Dispatchers.IO) {
+                                                val resp = repository.search(querySeed, MusicSearchSource.YTMUSIC, "songs")
+                                                val existingIds = _state.value.queue.mapTo(HashSet()) { it.videoId }
+                                                resp.results.mapNotNull { it.toQueueTrack() }
+                                                    .filter { it.videoId !in existingIds && isTrackHidden?.invoke(it.videoId) != true }
+                                                    .take(10)
+                                            }
+                                        }.orEmpty()
+                                    }.getOrDefault(emptyList())
+                                } else {
+                                    emptyList()
+                                }
+                                if (emergencyTracks.isNotEmpty() && isActive && !userPausedPlayback && !_state.value.sleepTimerEndOfTrack) {
+                                    var merged: List<QueueTrack> = emptyList()
+                                    var playIdx = -1
+                                    _state.update { cur ->
+                                        val existingIds = cur.queue.mapTo(HashSet()) { it.videoId }
+                                        val fresh = emergencyTracks.filter { it.videoId !in existingIds }
+                                        if (fresh.isEmpty()) {
+                                            merged = cur.queue
+                                            cur
+                                        } else {
+                                            playIdx = cur.queue.size
+                                            merged = cur.queue + fresh
+                                            cur.copy(queue = merged)
+                                        }
+                                    }
+                                    if (playIdx in merged.indices) {
+                                        pendingTrackSyncAction = ListenTogetherSyncAction.NEXT
+                                        loadAndPlayTrack(merged[playIdx], merged, playIdx, transitionDirection = 1, isAutoSkip = isAutoSkip, preserveParentSource = true)
+                                    } else {
+                                        scheduleOfflineReconnectCheck(active.videoId, playbackSessionCounter.get(), allowOnlineRetry = true)
+                                    }
+                                } else {
+                                    scheduleOfflineReconnectCheck(active.videoId, playbackSessionCounter.get(), allowOnlineRetry = true)
+                                }
                             }
                         }
                     } finally {

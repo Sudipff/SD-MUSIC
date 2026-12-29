@@ -2993,18 +2993,6 @@ class MusicViewModel(
                                 recLoadMoreError = null
                             )
                         }
-                        schedulePlayabilityPrecheck(
-                            isHome = true,
-                            candidates = listOfNotNull(safeSpotlight?.track) + cachedSpotlight + cleanMixes
-                        )
-                        if (cleanBatches.none { it.page >= 99_200 }) {
-                            scheduleCrossPlaylistRecommendations(
-                                mood = mood,
-                                prefs = prefs,
-                                bypassCache = false,
-                                iteration = crossPlaylistCycle
-                            )
-                        }
                         return@launch
                     }
                 }
@@ -4485,10 +4473,6 @@ class MusicViewModel(
                         searchLoadMoreError = null
                     )
                 }
-                schedulePlayabilityPrecheck(
-                    isHome = false,
-                    candidates = initialPage
-                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

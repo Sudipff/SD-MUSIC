@@ -234,6 +234,7 @@ private data class BackdropBlurSourceElement(
 
 private object BackdropBlurCoordinator {
     var activeRecordDepth: Int = 0
+    val activeSources: LinkedHashSet<BackdropBlurState> = LinkedHashSet()
 }
 
 private class BackdropBlurSourceNode(
@@ -251,7 +252,9 @@ private class BackdropBlurSourceNode(
             state.sourceOriginInWindow = nextOrigin
             state.sourceSizePx = nextSize
             state.sourceVersion++
-            state.notifySourceDrawn()
+            if (!state.isRecording) {
+                state.notifySourceDrawn()
+            }
         }
     }
 
@@ -260,9 +263,13 @@ private class BackdropBlurSourceNode(
             drawContent()
             return
         }
+        if (!size.width.isFinite() || !size.height.isFinite()) {
+            drawContent()
+            return
+        }
         val w = size.width.roundToInt()
         val h = size.height.roundToInt()
-        if (w <= 0 || h <= 0 || state.isRecording) {
+        if (w <= 0 || h <= 0 || state.isRecording || state in BackdropBlurCoordinator.activeSources) {
             drawContent()
             return
         }
@@ -272,6 +279,8 @@ private class BackdropBlurSourceNode(
         state.sourceSizePx = targetSize
         state.isRecording = true
         BackdropBlurCoordinator.activeRecordDepth++
+        BackdropBlurCoordinator.activeSources.add(state)
+        var recordedOk = false
         try {
             // IMPORTANT: Call DrawScope's GraphicsLayer.record(size) member extension (NOT the
             // 4-arg GraphicsLayer.record(density, layoutDirection, size, block)) so Compose swaps
@@ -284,9 +293,18 @@ private class BackdropBlurSourceNode(
             }
             state.hasRecorded = true
             state.sourceVersion++
+            recordedOk = true
+        } catch (_: Exception) {
+            state.hasRecorded = false
         } finally {
             state.isRecording = false
-            BackdropBlurCoordinator.activeRecordDepth--
+            BackdropBlurCoordinator.activeSources.remove(state)
+            BackdropBlurCoordinator.activeRecordDepth = (BackdropBlurCoordinator.activeRecordDepth - 1).coerceAtLeast(0)
+        }
+
+        if (!recordedOk) {
+            drawContent()
+            return
         }
 
         drawLayer(state.graphicsLayer)
@@ -363,8 +381,9 @@ private class BackdropBlurTargetNode(
     private var lastBlurredScaledW: Int = -1
     private var lastBlurredScaledH: Int = -1
     private var lastBlurredFallbackColor: Color = Color.Unspecified
+    private var isRecordingTarget: Boolean = false
     private val invalidator: () -> Unit = {
-        if (isAttached) {
+        if (isAttached && !isRecordingTarget && !state.isRecording) {
             invalidateDraw()
         }
     }
@@ -433,8 +452,12 @@ private class BackdropBlurTargetNode(
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             state.hasRecorded &&
             !state.isRecording &&
+            !isRecordingTarget &&
+            state !in BackdropBlurCoordinator.activeSources &&
             srcOrigin.isSpecified &&
             tgtOrigin.isSpecified &&
+            size.width.isFinite() &&
+            size.height.isFinite() &&
             size.width > 1f &&
             size.height > 1f &&
             blurRadius > 0.05.dp
@@ -481,26 +504,36 @@ private class BackdropBlurTargetNode(
                 scaledH != lastBlurredScaledH ||
                 fallbackBackgroundColor != lastBlurredFallbackColor
 
+            var canDrawBlurred = !needsRecord
             if (needsRecord) {
-                targetLayer.record(size = IntSize(scaledW, scaledH)) {
-                    if (fallbackBackgroundColor != Color.Unspecified) {
-                        drawRect(color = fallbackBackgroundColor)
-                    }
-                    scale(scaleX = downsample, scaleY = downsample, pivot = Offset.Zero) {
-                        translate(left = dx + padLeft, top = dy + padTop) {
-                            drawLayer(state.graphicsLayer)
+                isRecordingTarget = true
+                try {
+                    targetLayer.record(size = IntSize(scaledW, scaledH)) {
+                        if (fallbackBackgroundColor != Color.Unspecified) {
+                            drawRect(color = fallbackBackgroundColor)
+                        }
+                        scale(scaleX = downsample, scaleY = downsample, pivot = Offset.Zero) {
+                            translate(left = dx + padLeft, top = dy + padTop) {
+                                drawLayer(state.graphicsLayer)
+                            }
                         }
                     }
+                    lastBlurredVersion = currentVersion
+                    lastBlurredDx = dx
+                    lastBlurredDy = dy
+                    lastBlurredScaledW = scaledW
+                    lastBlurredScaledH = scaledH
+                    lastBlurredFallbackColor = fallbackBackgroundColor
+                    canDrawBlurred = true
+                } catch (_: Exception) {
+                    lastBlurredVersion = -1L
+                    canDrawBlurred = false
+                } finally {
+                    isRecordingTarget = false
                 }
-                lastBlurredVersion = currentVersion
-                lastBlurredDx = dx
-                lastBlurredDy = dy
-                lastBlurredScaledW = scaledW
-                lastBlurredScaledH = scaledH
-                lastBlurredFallbackColor = fallbackBackgroundColor
             }
 
-            if (blurAlpha > 0.001f) {
+            if (canDrawBlurred && blurAlpha > 0.001f) {
                 clipRect {
                     translate(left = -padLeft, top = -padTop) {
                         scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
@@ -559,8 +592,10 @@ fun GlossyGlassSurface(
 ) {
     val isDark = forceDarkGlass || isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
-    val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
-    val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
+    val rawIntensity = LocalLiquidGlassIntensity.current
+    val rawOpacity = LocalLiquidGlassOpacity.current
+    val glassIntensity = (if (rawIntensity.isFinite()) rawIntensity else 1f).coerceIn(0f, 1.5f)
+    val glassOpacity = (if (rawOpacity.isFinite()) rawOpacity else GLASS_OPACITY_DEFAULT_ANCHOR).coerceIn(0f, 1.0f)
     val glassSurface = if (forceDarkGlass) Color(0xFF141218) else scheme.surface
     val glassBackground = if (forceDarkGlass) Color(0xFF0A090D) else scheme.background
     val effectiveBlurRadius = (blurRadius.value * glassIntensity).coerceAtLeast(0f).dp
@@ -831,11 +866,14 @@ fun LiquidGlassTopHeaderBar(
     val headerTopInsetModifier = Modifier
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
         .padding(top = if (compactLandscapeTopPadding) 0.dp else 2.dp)
-    val glassIntensity = LocalLiquidGlassIntensity.current.coerceIn(0f, 1.5f)
-    val glassOpacity = LocalLiquidGlassOpacity.current.coerceIn(0f, 1.0f)
+    val rawIntensity = LocalLiquidGlassIntensity.current
+    val rawOpacity = LocalLiquidGlassOpacity.current
+    val glassIntensity = (if (rawIntensity.isFinite()) rawIntensity else 1f).coerceIn(0f, 1.5f)
+    val glassOpacity = (if (rawOpacity.isFinite()) rawOpacity else GLASS_OPACITY_DEFAULT_ANCHOR).coerceIn(0f, 1.0f)
+    val safeScrollFraction = (if (scrollFraction.isFinite()) scrollFraction else 1f).coerceIn(0f, 1f)
 
     val animatedScrollFraction by animateFloatAsState(
-        targetValue = scrollFraction.coerceIn(0f, 1f),
+        targetValue = safeScrollFraction,
         animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "header_scroll_reveal"
     )
@@ -1044,9 +1082,9 @@ fun GlassIconButton(
             )
             .clip(shape)
             .then(
-                if (useLiveBlur) {
+                if (useLiveBlur && backdropBlurState != null) {
                     Modifier.backdropBlurTarget(
-                        state = backdropBlurState!!,
+                        state = backdropBlurState,
                         blurRadius = blurRadius,
                         fallbackBackgroundColor = scheme.background
                     )

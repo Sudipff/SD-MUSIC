@@ -449,8 +449,8 @@ fun SettingsScreen(
                         frostedAlpha = if (colors.isDark) 0.24f else 0.34f,
                         specularStrength = 1.20f,
                         accentTint = colors.skyAccent,
-                        backdropBlurState = headerBlurState,
-                        blurRadius = 16.dp,
+                        backdropBlurState = null,
+                        blurRadius = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -1848,27 +1848,29 @@ private fun SettingsLiquidGlassRow(
     val defaultOpacity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
     val defaultOpacityPercent = (defaultOpacity * 100f).roundToInt()
 
-    var localIntensity by remember { mutableFloatStateOf(intensity.coerceIn(0f, 1.5f)) }
+    val safeIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1.5f) else defaultIntensity
+    var localIntensity by remember { mutableFloatStateOf(safeIntensity) }
     var isDraggingIntensity by remember { mutableStateOf(false) }
     var pendingIntensity by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(intensity) {
         if (isDraggingIntensity) return@LaunchedEffect
         val pending = pendingIntensity
-        if (pending == null || abs(intensity - pending) < 0.005f) {
+        if (pending == null || abs(safeIntensity - pending) < 0.005f) {
             pendingIntensity = null
-            localIntensity = intensity.coerceIn(0f, 1.5f)
+            localIntensity = safeIntensity
         }
     }
 
-    var localOpacity by remember { mutableFloatStateOf(opacity.coerceIn(0f, 1f)) }
+    val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else defaultOpacity
+    var localOpacity by remember { mutableFloatStateOf(safeOpacity) }
     var isDraggingOpacity by remember { mutableStateOf(false) }
     var pendingOpacity by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(opacity) {
         if (isDraggingOpacity) return@LaunchedEffect
         val pending = pendingOpacity
-        if (pending == null || abs(opacity - pending) < 0.005f) {
+        if (pending == null || abs(safeOpacity - pending) < 0.005f) {
             pendingOpacity = null
-            localOpacity = opacity.coerceIn(0f, 1f)
+            localOpacity = safeOpacity
         }
     }
 

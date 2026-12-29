@@ -90,7 +90,9 @@ fun AnalyticsScreen(
                 putExtra(Intent.EXTRA_SUBJECT, "SD Music Listening Receipt")
                 putExtra(Intent.EXTRA_TEXT, text)
             }
-            context.startActivity(Intent.createChooser(sendIntent, "Share listening receipt"))
+            runCatching {
+                context.startActivity(Intent.createChooser(sendIntent, "Share listening receipt"))
+            }
         }
     }
 

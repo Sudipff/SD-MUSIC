@@ -152,7 +152,7 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = hPad, end = hPad - 4.dp, top = 4.dp, bottom = 2.dp),
+                            .padding(start = hPad, end = (hPad - 4.dp).coerceAtLeast(0.dp), top = 4.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {

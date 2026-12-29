@@ -1207,12 +1207,8 @@ private fun ApplePlayerCoverStage(
         ) { target ->
             var frozenArtworkUrl by remember(target.videoId) { mutableStateOf(currentArtworkUrl) }
             var frozenTitle by remember(target.videoId) { mutableStateOf(currentTitle) }
-            if (target.videoId == trackId) {
-                frozenArtworkUrl = currentArtworkUrl
-                frozenTitle = currentTitle
-            }
-            val slotArtworkUrl = frozenArtworkUrl
-            val slotTitle = frozenTitle
+            val slotArtworkUrl = if (target.videoId == trackId) currentArtworkUrl else frozenArtworkUrl
+            val slotTitle = if (target.videoId == trackId) currentTitle else frozenTitle
             val slotIsVideo = target.videoId == trackId && currentIsVideo
             val slotVideoError = target.videoId == trackId && currentVideoError
             val slotBeatScale = if (target.videoId == trackId) currentBeatScale else 1f
@@ -1221,7 +1217,11 @@ private fun ApplePlayerCoverStage(
             }
             var previousCacheKey by remember(target.videoId) { mutableStateOf(slotCacheKey) }
             SideEffect {
-                if (slotCacheKey != null) {
+                if (target.videoId == trackId) {
+                    if (frozenArtworkUrl != currentArtworkUrl) frozenArtworkUrl = currentArtworkUrl
+                    if (frozenTitle != currentTitle) frozenTitle = currentTitle
+                }
+                if (slotCacheKey != null && previousCacheKey != slotCacheKey) {
                     previousCacheKey = slotCacheKey
                 }
             }

@@ -324,7 +324,9 @@ object ReceiptImageExporter {
             }
         }
         withContext(Dispatchers.Main) {
-            context.startActivity(Intent.createChooser(shareIntent, "Share your receipt"))
+            runCatching {
+                context.startActivity(Intent.createChooser(shareIntent, "Share your receipt"))
+            }
         }
     }
 }

@@ -374,18 +374,32 @@ class AudioStatusAndGlassUiTest {
         composeRule.waitForIdle()
         val likeNode = composeRule.onNodeWithTag("mini_player_like_button")
         val playNode = composeRule.onNodeWithTag("mini_player_play_pause_button")
+        val closeNode = composeRule.onNodeWithTag("mini_player_close_button")
 
         likeNode.assertIsDisplayed()
         playNode.assertIsDisplayed()
+        closeNode.assertIsDisplayed()
 
         val likeBounds = likeNode.getUnclippedBoundsInRoot()
         val playBounds = playNode.getUnclippedBoundsInRoot()
+        val closeBounds = closeNode.getUnclippedBoundsInRoot()
 
         val likeCenterX = (likeBounds.left + likeBounds.right).value / 2f
         val playCenterX = (playBounds.left + playBounds.right).value / 2f
+        val closeCenterX = (closeBounds.left + closeBounds.right).value / 2f
 
         assertTrue("Like must be left of Play/Pause", likeCenterX < playCenterX)
-        assertTrue("Mini player dismiss should remain untouched before gesture", dismissedCount == 0)
+        assertTrue("Play/Pause must be left of Close", playCenterX < closeCenterX)
+        assertEquals(
+            "Like->Play and Play->Close spacing should be equal",
+            playCenterX - likeCenterX,
+            closeCenterX - playCenterX,
+            2f
+        )
+        assertEquals(0, dismissedCount)
+        closeNode.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, dismissedCount)
     }
 
     @Test

@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
@@ -218,7 +219,7 @@ fun MiniPlayerBar(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // Clean 2-action cluster matching screenshot: Heart · Play/Pause (48.dp touch targets preserved)
+                    // Clean 3-action cluster: Heart · Play/Pause · Close (equal spacing, 48.dp touch targets preserved)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(0.dp)
@@ -235,7 +236,7 @@ fun MiniPlayerBar(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = if (isLiked) "Remove from liked" else "Like song",
                                 tint = if (isLiked) Color(0xFFFB7185) else primaryTextColor,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -270,16 +271,32 @@ fun MiniPlayerBar(
                                         imageVector = Icons.Rounded.Pause,
                                         contentDescription = "Pause",
                                         tint = primaryTextColor,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(26.dp)
                                     )
                                     else -> Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = "Play",
                                         tint = primaryTextColor,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
                             }
+                        }
+
+                        val closeInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            onClick = onDismiss,
+                            interactionSource = closeInteraction,
+                            modifier = Modifier
+                                .pressScale(closeInteraction, pressedScale = 0.88f)
+                                .testTag("mini_player_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close player",
+                                tint = primaryTextColor.copy(alpha = 0.84f),
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }

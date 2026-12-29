@@ -157,32 +157,6 @@ fun HomeDiscoverScreen(
                 onUpdateHomeScroll(index, offset)
             }
     }
-    LaunchedEffect(
-        listState,
-        uiState.isOffline,
-        uiState.recHasMore,
-        uiState.recLoadingInitial,
-        uiState.recLoadingMore,
-        uiState.songMixes.size,
-        uiState.homeSections.size,
-        uiState.recBatches.size
-    ) {
-        if (uiState.isOffline || !uiState.recHasMore || uiState.recLoadingInitial || uiState.recLoadingMore) {
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val total = layout.totalItemsCount
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            total > 4 && lastVisible >= total - 3
-        }
-            .distinctUntilChanged()
-            .collect { nearEnd ->
-                if (nearEnd && !uiState.isOffline && uiState.recHasMore && !uiState.recLoadingMore && !uiState.recLoadingInitial) {
-                    onLoadMore()
-                }
-            }
-    }
     val pullRefreshState = rememberPullToRefreshState()
 
     var moodRailExpanded by remember { mutableStateOf(false) }
@@ -1260,12 +1234,26 @@ private fun HomeFloatingLiquidHeader(
     }
 
     val allPillBg by animateColorAsState(
-        targetValue = if (allSelected) HOME_SKY_PILL else Color.Transparent,
+        targetValue = if (allSelected) {
+            HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+        } else {
+            Color.Transparent
+        },
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "home_all_pill_bg"
     )
+    val allPillBorder by animateColorAsState(
+        targetValue = if (allSelected) {
+            HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "home_all_pill_border"
+    )
     val allPillTextColor by animateColorAsState(
         targetValue = when {
+            allSelected && isDark -> HOME_SKY_PILL
             allSelected -> HOME_SKY_TEXT
             isDark -> Color.White
             else -> Color(0xFF0F172A)
@@ -1273,15 +1261,11 @@ private fun HomeFloatingLiquidHeader(
         animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "home_all_pill_text"
     )
-    val pillHeight = if (isCompactLandscape) 36.dp else 42.dp
+    val pillHeight = if (isCompactLandscape) 31.dp else 35.dp
     val avatarSize = if (isCompactLandscape) 38.dp else 46.dp
-    val moodChipHeight = if (isCompactLandscape) 30.dp else 35.dp
+    val moodChipHeight = if (isCompactLandscape) 25.dp else 29.dp
     val headerGap = if (isCompactLandscape) 7.dp else 10.dp
-    val chipTextStyle = if (isCompactLandscape) {
-        MaterialTheme.typography.labelMedium
-    } else {
-        MaterialTheme.typography.labelLarge
-    }
+    val chipTextStyle = MaterialTheme.typography.labelMedium
 
     Row(
         modifier = modifier.testTag("home_liquid_top_header"),
@@ -1319,25 +1303,31 @@ private fun HomeFloatingLiquidHeader(
 
         Spacer(modifier = Modifier.width(headerGap))
 
-        // "All" filter pill matching screenshot exact proportions & pastel sky-blue active fill
+        // "All" filter pill with translucent tinted fill and crisp border when selected
         GlossyGlassSurface(
             modifier = Modifier
                 .height(pillHeight)
                 .testTag("home_pill_all"),
             shape = CircleShape,
-            shadowElevation = if (allSelected) 2.dp else 6.dp,
-            frostedAlpha = if (allSelected) 0.0f else if (isDark) 0.14f else 0.24f,
-            specularStrength = if (allSelected) 0.08f else 1.15f,
-            backdropBlurState = if (allSelected) null else backdropBlurState,
+            shadowElevation = if (allSelected) 3.dp else 6.dp,
+            frostedAlpha = if (allSelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+            specularStrength = if (allSelected) 0.45f else 1.15f,
+            backdropBlurState = backdropBlurState,
             blurRadius = 18.dp
         ) {
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .fillMaxHeight()
+                    .clip(CircleShape)
                     .background(allPillBg)
+                    .border(
+                        width = if (allSelected) 1.2.dp else 0.dp,
+                        color = allPillBorder,
+                        shape = CircleShape
+                    )
                     .clickable(onClick = onSelectAll)
-                    .padding(horizontal = if (isCompactLandscape) 14.dp else 20.dp),
+                    .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1379,12 +1369,26 @@ private fun HomeFloatingLiquidHeader(
                     moodOptions.firstOrNull { it.id == selectedMood }?.label ?: "Mood"
                 }
                 val moodPillBg by animateColorAsState(
-                    targetValue = if (hasCategorySelected) HOME_SKY_PILL else Color.Transparent,
+                    targetValue = if (hasCategorySelected) {
+                        HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+                    } else {
+                        Color.Transparent
+                    },
                     animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
                     label = "home_mood_pill_bg"
                 )
+                val moodPillBorder by animateColorAsState(
+                    targetValue = if (hasCategorySelected) {
+                        HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    label = "home_mood_pill_border"
+                )
                 val moodPillTextColor by animateColorAsState(
                     targetValue = when {
+                        hasCategorySelected && isDark -> HOME_SKY_PILL
                         hasCategorySelected -> HOME_SKY_TEXT
                         isDark -> Color.White
                         else -> Color(0xFF0F172A)
@@ -1399,23 +1403,29 @@ private fun HomeFloatingLiquidHeader(
                     GlossyGlassSurface(
                         modifier = Modifier
                             .height(pillHeight)
-                            .widthIn(max = 158.dp)
+                            .widthIn(max = 148.dp)
                             .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f))
                             .testTag("home_pill_mood"),
                         shape = CircleShape,
-                        shadowElevation = if (hasCategorySelected) 2.dp else 6.dp,
-                        frostedAlpha = if (hasCategorySelected) 0.0f else if (isDark) 0.14f else 0.24f,
-                        specularStrength = if (hasCategorySelected) 0.08f else 1.15f,
-                        backdropBlurState = if (hasCategorySelected) null else backdropBlurState,
+                        shadowElevation = if (hasCategorySelected) 3.dp else 6.dp,
+                        frostedAlpha = if (hasCategorySelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
+                        specularStrength = if (hasCategorySelected) 0.45f else 1.15f,
+                        backdropBlurState = backdropBlurState,
                         blurRadius = 18.dp
                     ) {
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .fillMaxHeight()
+                                .clip(CircleShape)
                                 .background(moodPillBg)
+                                .border(
+                                    width = if (hasCategorySelected) 1.2.dp else 0.dp,
+                                    color = moodPillBorder,
+                                    shape = CircleShape
+                                )
                                 .clickable(onClick = onToggleMoodRail)
-                                .padding(horizontal = if (isCompactLandscape) 14.dp else 20.dp),
+                                .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             AnimatedContent(
@@ -1465,16 +1475,21 @@ private fun HomeFloatingLiquidHeader(
                                     .minimumInteractiveComponentSize()
                                     .height(moodChipHeight)
                                     .clip(CircleShape)
-                                    .background(HOME_SKY_PILL)
+                                    .background(HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f),
+                                        shape = CircleShape
+                                    )
                                     .clickable(onClick = onToggleMoodRail)
-                                    .padding(horizontal = 12.dp),
+                                    .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Mood",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = HOME_SKY_TEXT
+                                    color = if (isDark) HOME_SKY_PILL else HOME_SKY_TEXT
                                 )
                             }
                         }
@@ -1483,8 +1498,8 @@ private fun HomeFloatingLiquidHeader(
                             val isPlayingMood = activeParentId == ActiveSourceKeys.mix(mood.id)
                             val chipBg by animateColorAsState(
                                 targetValue = when {
-                                    isPlayingMood -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.24f)
-                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.28f else 0.42f)
+                                    isPlayingMood -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.20f)
+                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
                                     else -> Color.Transparent
                                 },
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
@@ -1493,7 +1508,7 @@ private fun HomeFloatingLiquidHeader(
                             val chipBorder by animateColorAsState(
                                 targetValue = when {
                                     isPlayingMood -> MaterialTheme.colorScheme.primary
-                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.65f else 0.85f)
+                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
                                     else -> Color.Transparent
                                 },
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
@@ -1518,7 +1533,7 @@ private fun HomeFloatingLiquidHeader(
                                     .background(chipBg)
                                     .border(1.dp, chipBorder, CircleShape)
                                     .clickable { onSelectMood(mood.id) }
-                                    .padding(horizontal = 12.dp)
+                                    .padding(horizontal = 10.dp)
                                     .testTag("home_mood_chip_${mood.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
