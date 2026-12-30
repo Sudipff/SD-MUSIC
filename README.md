@@ -1,5 +1,7 @@
 # SD MUSIC — Standalone Kotlin Android App
 
+Keywords: SD MUSIC, Android Music Player, Kotlin Music App, Jetpack Compose Music Player, Open Source Android App, Offline Music Player Android, Music Streaming App Kotlin, Android Audio Player, Github Music Project, Material Design Music App, Android MP3 Player, Custom Music Controller Android, ExoPlayer Android Kotlin, Material 3 Music Player, Android Sound Player, Lyrics Support Android App, Lightweight Music Player Android, Free Music Player Android, Playlist Manager Android, Android Media Player.
+
 **SD MUSIC** is a standalone native Android music player written in **Kotlin** and **Jetpack Compose**, isolating and porting the full music discovery, streaming, lyrics, metadata, and playback engine into an independent Android project (`com.sdmusic.app`).
 
 ## Features
