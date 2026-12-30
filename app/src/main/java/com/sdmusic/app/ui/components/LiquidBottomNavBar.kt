@@ -239,29 +239,31 @@ fun LiquidBottomNavBar(
         val searchInteractive = searchHideFactor < 0.5f
 
         if (hideFactor < 0.98f) {
-            // Main Liquid Glass capsule pill matching screenshot height (64.dp) and refractive optics
-            GlossyGlassSurface(
+            Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth()
                     .padding(end = searchButtonSize + barGap)
                     .height(barHeight)
                     .graphicsLayer {
-                        if (hideFactor > 0.001f) {
-                            translationY = hideTranslationY
-                            alpha = hideAlpha
-                            scaleX = hideScale
-                            scaleY = hideScale
-                        }
+                        translationY = hideTranslationY
+                        alpha = hideAlpha
+                        scaleX = hideScale
+                        scaleY = hideScale
                     }
-                    .testTag("liquid_bottom_nav_pill"),
-                shape = CircleShape,
-                shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.16f else 0.26f,
-                specularStrength = if (isDark) 1.08f else 1.28f,
-                backdropBlurState = backdropBlurState,
-                blurRadius = 22.dp
             ) {
+                // Main Liquid Glass capsule pill matching MiniPlayerBar frosted transparency
+                GlossyGlassSurface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("liquid_bottom_nav_pill"),
+                    shape = CircleShape,
+                    shadowElevation = 14.dp,
+                    frostedAlpha = if (isDark) 0.24f else 0.34f,
+                    specularStrength = if (isDark) 1.08f else 1.28f,
+                    backdropBlurState = backdropBlurState,
+                    blurRadius = 22.dp
+                ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -434,6 +436,7 @@ fun LiquidBottomNavBar(
                     )
                 }
                 }
+                }
             }
         }
 
@@ -458,27 +461,29 @@ fun LiquidBottomNavBar(
                 label = "nav_search_scale"
             )
 
-            GlossyGlassSurface(
+            Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .size(searchButtonSize)
                     .graphicsLayer {
-                        if (searchHideFactor > 0.001f) {
-                            translationY = searchHideTranslationY
-                            alpha = searchHideAlpha
-                            scaleX = searchHideScale
-                            scaleY = searchHideScale
-                        }
+                        translationY = searchHideTranslationY
+                        alpha = searchHideAlpha
+                        scaleX = searchHideScale
+                        scaleY = searchHideScale
                     }
-                    .pressScale(searchInteraction, pressedScale = 0.90f)
-                    .testTag("bottom_nav_search_circle"),
-                shape = CircleShape,
-                shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.16f else 0.26f,
-                specularStrength = if (isDark) 1.08f else 1.28f,
-                backdropBlurState = backdropBlurState,
-                blurRadius = 22.dp
             ) {
+                GlossyGlassSurface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pressScale(searchInteraction, pressedScale = 0.90f)
+                        .testTag("bottom_nav_search_circle"),
+                    shape = CircleShape,
+                    shadowElevation = 14.dp,
+                    frostedAlpha = if (isDark) 0.24f else 0.34f,
+                    specularStrength = if (isDark) 1.08f else 1.28f,
+                    backdropBlurState = backdropBlurState,
+                    blurRadius = 22.dp
+                ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -519,6 +524,7 @@ fun LiquidBottomNavBar(
                         )
                     }
                 }
+                }
             }
         }
 
@@ -542,7 +548,7 @@ fun LiquidBottomNavBar(
                     .testTag("bottom_nav_docked_home_circle"),
                 shape = CircleShape,
                 shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                frostedAlpha = if (isDark) 0.24f else 0.34f,
                 specularStrength = if (isDark) 1.08f else 1.28f,
                 backdropBlurState = backdropBlurState,
                 blurRadius = 22.dp

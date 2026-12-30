@@ -47,6 +47,9 @@ import com.sdmusic.app.data.personalization.UserTasteProfile
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
+import com.sdmusic.app.data.update.AppNotificationItem
+import com.sdmusic.app.data.update.AppNotificationStore
+import com.sdmusic.app.data.update.AppNotificationUiState
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
@@ -98,6 +101,7 @@ sealed interface MusicScreen {
     data object Login : MusicScreen
     data object ListenTogether : MusicScreen
     data object Gaana : MusicScreen
+    data object Notifications : MusicScreen
 }
 
 @Immutable
@@ -266,7 +270,8 @@ class MusicViewModel(
         authClient = authClient,
         sessionStore = null
     ),
-    private val collaborativeTasteRepository: CollaborativeTasteRepository? = null
+    private val collaborativeTasteRepository: CollaborativeTasteRepository? = null,
+    private val appNotificationStore: AppNotificationStore = AppNotificationStore()
 ) : ViewModel() {
 
     fun updateHomeScroll(index: Int, offset: Int) {
@@ -400,6 +405,7 @@ class MusicViewModel(
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
     val updateState: StateFlow<AppUpdateUiState> = appUpdateManager.uiState
+    val notificationState: StateFlow<AppNotificationUiState> = appNotificationStore.state
 
     private val _uiState = MutableStateFlow(MusicBrowserUiState())
     val uiState: StateFlow<MusicBrowserUiState> = _uiState.asStateFlow()
@@ -676,16 +682,26 @@ class MusicViewModel(
 
         // Configure in-app update completion & error callbacks and check GitHub releases cleanly.
         appUpdateManager.onInAppDownloadCompleteNotice = { manifest ->
+            appNotificationStore.recordUpdateReadyToInstall(manifest)
             showNotice("Update v${manifest.versionName} ready")
         }
         appUpdateManager.onDownloadFailedNotice = { message ->
+            appNotificationStore.recordAlert(
+                id = "update_dl_failed_${message.hashCode()}",
+                title = "Update download failed",
+                message = message
+            )
             showErrorNotice(message)
         }
         viewModelScope.launch(vmErrorHandler) {
             delay(1_200L)
             val isOnline = withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
             if (isOnline) {
-                appUpdateManager.checkForUpdate(isManual = false)
+                val result = appUpdateManager.checkForUpdate(isManual = false)
+                if (result is AppUpdateStatus.Available) {
+                    appNotificationStore.recordReleaseAvailable(result.manifest)
+                }
+                refreshNotifications(silent = true)
             }
         }
     }
@@ -705,7 +721,10 @@ class MusicViewModel(
         }
         if (!networkMonitor.checkCurrentConnectivity()) return
         viewModelScope.launch(vmErrorHandler) {
-            appUpdateManager.checkForUpdate(isManual = false)
+            val result = appUpdateManager.checkForUpdate(isManual = false)
+            if (result is AppUpdateStatus.Available) {
+                appNotificationStore.recordReleaseAvailable(result.manifest)
+            }
         }
     }
 
@@ -716,6 +735,9 @@ class MusicViewModel(
         }
         viewModelScope.launch(vmErrorHandler) {
             when (val result = appUpdateManager.checkForUpdate(isManual = isManual)) {
+                is AppUpdateStatus.Available -> {
+                    appNotificationStore.recordReleaseAvailable(result.manifest)
+                }
                 is AppUpdateStatus.UpToDate -> {
                     if (isManual) showNotice("Up to date (v${result.currentVersionName})")
                 }
@@ -724,6 +746,66 @@ class MusicViewModel(
                 }
                 else -> Unit
             }
+        }
+    }
+
+    fun openNotifications() {
+        appNotificationStore.pruneExpired()
+        pushScreen(MusicScreen.Notifications)
+        refreshNotifications(silent = true)
+    }
+
+    fun refreshNotifications(silent: Boolean = false) {
+        appNotificationStore.pruneExpired()
+        if (!networkMonitor.checkCurrentConnectivity()) {
+            if (!silent) showErrorNotice("You're offline")
+            return
+        }
+        viewModelScope.launch(vmErrorHandler) {
+            appNotificationStore.setRefreshing(true)
+            try {
+                val releases = appUpdateManager.fetchRecentReleases(limit = 10)
+                if (releases.isNotEmpty()) {
+                    appNotificationStore.mergeReleases(releases)
+                }
+                val currentStatus = appUpdateManager.uiState.value.status
+                when (currentStatus) {
+                    is AppUpdateStatus.Available -> appNotificationStore.recordReleaseAvailable(currentStatus.manifest)
+                    is AppUpdateStatus.ReadyToInstall -> appNotificationStore.recordUpdateReadyToInstall(currentStatus.manifest)
+                    else -> Unit
+                }
+                appNotificationStore.pruneExpired()
+            } finally {
+                appNotificationStore.setRefreshing(false)
+            }
+        }
+    }
+
+    fun markNotificationRead(id: String) {
+        appNotificationStore.markRead(id)
+    }
+
+    fun markAllNotificationsRead() {
+        appNotificationStore.markAllRead()
+    }
+
+    fun handleNotificationAction(item: AppNotificationItem, onOpenExternalUrl: (String) -> Unit) {
+        val status = appUpdateManager.uiState.value.status
+        val matchingVersion = item.versionName?.trim()
+        val activeManifestVersion = when (status) {
+            is AppUpdateStatus.Available -> status.manifest.versionName
+            is AppUpdateStatus.ReadyToInstall -> status.manifest.versionName
+            is AppUpdateStatus.Downloading -> status.manifest.versionName
+            is AppUpdateStatus.ReadyToRestart -> status.manifest.versionName
+            else -> null
+        }
+        if (!matchingVersion.isNullOrBlank() && matchingVersion == activeManifestVersion) {
+            showPendingUpdatePrompt()
+            return
+        }
+        val safeUrl = item.actionUrl?.let { AppUpdateManager.validateSafeHttpsUrl(it) }
+        if (safeUrl != null) {
+            onOpenExternalUrl(safeUrl)
         }
     }
 
@@ -765,8 +847,10 @@ class MusicViewModel(
     fun onAppResumedForUpdate(activity: Activity) {
         val updatedVersion = appUpdateManager.onAppResumed(activity)
         if (!updatedVersion.isNullOrBlank()) {
+            appNotificationStore.recordAppUpdated(updatedVersion)
             showNotice("Updated to v$updatedVersion")
         }
+        appNotificationStore.pruneExpired()
         listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
     }
 
@@ -4891,32 +4975,37 @@ class MusicViewModel(
         val track = pState.activeTrack ?: return
         val parentId = pState.activeParentId?.trim()
         val parentTitle = pState.activeParentTitle
-        if (parentId.isNullOrBlank()) {
-            showNotice("This song is not playing from a playlist")
-            return
-        }
 
         val baseStack = _uiState.value.navStack
             .dropLastWhile { it is MusicScreen.NowPlaying }
             .ifEmpty { listOf(MusicScreen.Home) }
         val nextLibraryToken = maxOf(_libraryFocusTarget.value.token, _openDownloadsToken.value) + 1
 
+        if (parentId.isNullOrBlank()) {
+            fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+            return
+        }
+
         when {
             parentId.startsWith("pl:") -> {
                 val cleanId = parentId.removePrefix("pl:").removePrefix("VL").trim()
                 if (cleanId.isBlank()) {
-                    showErrorNotice("Playlist unavailable")
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
                     return
                 }
                 val isCurated = MoodActivityPlaylists.ALL.any { it.id == cleanId }
                 if (!isCurated && !MusicApiClient.isValidPlaylistId(cleanId)) {
-                    showErrorNotice("Playlist unavailable")
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
                     return
                 }
-                val existingIdx = baseStack.indexOfLast { it is MusicScreen.Playlist && it.playlistId == cleanId }
+                val existingIdx = baseStack.indexOfLast {
+                    it is MusicScreen.Playlist && it.playlistId.removePrefix("VL").trim() == cleanId
+                }
                 if (existingIdx >= 0) {
                     val trimmedStack = baseStack.take(existingIdx + 1)
-                    if (_uiState.value.playlistDetails?.playlistId?.removePrefix("VL") == cleanId) {
+                    val cachedPlaylist = _uiState.value.playlistDetails
+                    val isSameCached = cachedPlaylist?.playlistId?.removePrefix("VL")?.trim() == cleanId
+                    if (isSameCached && cachedPlaylist.tracks.isNotEmpty()) {
                         _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
                     } else {
                         _uiState.update {
@@ -4925,7 +5014,7 @@ class MusicViewModel(
                                 showSuggestions = false
                             )
                         }
-                        openPlaylist(cleanId, parentTitle)
+                        openPlaylist(cleanId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
                     _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
@@ -4936,16 +5025,33 @@ class MusicViewModel(
 
             parentId.startsWith("upl:") -> {
                 val uplId = parentId.removePrefix("upl:").trim()
-                if (libraryState.value.playlists.any { it.id == uplId }) {
-                    _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
-                    _libraryFocusTarget.value = LibraryFocusTarget(
-                        filter = LibraryFilter.PLAYLISTS,
-                        userPlaylistId = uplId,
-                        targetVideoId = track.videoId,
-                        token = nextLibraryToken
-                    )
-                } else {
-                    showErrorNotice("Playlist not found")
+                val matchingDlPlaylist = libraryState.value.downloadedPlaylists.firstOrNull {
+                    it.id == uplId || (!parentTitle.isNullOrBlank() && it.title == parentTitle && track.videoId in it.trackIds)
+                }
+                when {
+                    libraryState.value.playlists.any { it.id == uplId } ||
+                        (uplId.isNotBlank() && libraryState.value.playlists.isEmpty()) -> {
+                        // Also keep target playlist open when playlists are still syncing after refresh/restart.
+                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _libraryFocusTarget.value = LibraryFocusTarget(
+                            filter = LibraryFilter.PLAYLISTS,
+                            userPlaylistId = uplId,
+                            targetVideoId = track.videoId,
+                            token = nextLibraryToken
+                        )
+                    }
+                    matchingDlPlaylist != null -> {
+                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _libraryFocusTarget.value = LibraryFocusTarget(
+                            filter = LibraryFilter.DOWNLOADS,
+                            downloadedPlaylistId = matchingDlPlaylist.id,
+                            targetVideoId = track.videoId,
+                            token = nextLibraryToken
+                        )
+                    }
+                    else -> {
+                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    }
                 }
             }
 
@@ -4960,32 +5066,72 @@ class MusicViewModel(
                 } ?: youTubeLibraryState.value.selectedPlaylist?.takeIf {
                     it.id.removePrefix("VL") == targetYtId
                 }
-                if (ytPlaylist != null) {
-                    if (youTubeLibraryState.value.selectedPlaylist?.id != ytPlaylist.id) {
-                        openYouTubePlaylist(ytPlaylist)
+                when {
+                    ytPlaylist != null -> {
+                        val needsReload = youTubeLibraryState.value.selectedPlaylist?.id != ytPlaylist.id ||
+                            (youTubeLibraryState.value.selectedPlaylistTracks.isEmpty() && !youTubeLibraryState.value.isLoadingTracks)
+                        if (needsReload) {
+                            openYouTubePlaylist(ytPlaylist)
+                        }
+                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _libraryFocusTarget.value = LibraryFocusTarget(
+                            filter = LibraryFilter.PLAYLISTS,
+                            keepYouTubePlaylistOpen = true,
+                            targetVideoId = track.videoId,
+                            token = nextLibraryToken
+                        )
                     }
-                    _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
-                    _libraryFocusTarget.value = LibraryFocusTarget(
-                        filter = LibraryFilter.PLAYLISTS,
-                        keepYouTubePlaylistOpen = true,
-                        targetVideoId = track.videoId,
-                        token = nextLibraryToken
-                    )
-                } else {
-                    showErrorNotice("Playlist not found")
+                    targetYtId == "LM" && !ytAccessToken.isNullOrBlank() -> {
+                        val likedSummary = YouTubePlaylistSummary(
+                            id = "LM",
+                            title = parentTitle?.takeIf(String::isNotBlank) ?: "Liked Music"
+                        )
+                        openYouTubePlaylist(likedSummary)
+                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _libraryFocusTarget.value = LibraryFocusTarget(
+                            filter = LibraryFilter.PLAYLISTS,
+                            keepYouTubePlaylistOpen = true,
+                            targetVideoId = track.videoId,
+                            token = nextLibraryToken
+                        )
+                    }
+                    targetYtId != "LM" && targetYtId.isNotBlank() && !ytAccessToken.isNullOrBlank() -> {
+                        val summary = YouTubePlaylistSummary(
+                            id = targetYtId,
+                            title = parentTitle?.takeIf(String::isNotBlank) ?: "Playlist"
+                        )
+                        openYouTubePlaylist(summary)
+                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _libraryFocusTarget.value = LibraryFocusTarget(
+                            filter = LibraryFilter.PLAYLISTS,
+                            keepYouTubePlaylistOpen = true,
+                            targetVideoId = track.videoId,
+                            token = nextLibraryToken
+                        )
+                    }
+                    targetYtId != "LM" && MusicApiClient.isValidPlaylistId(targetYtId) -> {
+                        _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                        openPlaylist(targetYtId, parentTitle)
+                        _scrollToActiveTrackToken.update { it + 1 }
+                    }
+                    else -> {
+                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    }
                 }
             }
 
             parentId.startsWith("alb:") -> {
                 val browseId = parentId.removePrefix("alb:").trim()
                 if (!MusicApiClient.isValidBrowseId(browseId)) {
-                    showErrorNotice("Album unavailable")
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
                     return
                 }
                 val existingIdx = baseStack.indexOfLast { it is MusicScreen.Album && it.browseId == browseId }
                 if (existingIdx >= 0) {
                     val trimmedStack = baseStack.take(existingIdx + 1)
-                    if (_uiState.value.albumDetails?.browseId == browseId) {
+                    val cachedAlbum = _uiState.value.albumDetails
+                    val isSameCached = cachedAlbum?.browseId == browseId
+                    if (isSameCached && cachedAlbum.tracks.isNotEmpty()) {
                         _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
                     } else {
                         _uiState.update {
@@ -4994,7 +5140,7 @@ class MusicViewModel(
                                 showSuggestions = false
                             )
                         }
-                        openAlbum(browseId, parentTitle)
+                        openAlbum(browseId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
                     _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
@@ -5006,13 +5152,15 @@ class MusicViewModel(
             parentId.startsWith("art:") -> {
                 val browseId = parentId.removePrefix("art:").trim()
                 if (!MusicApiClient.isValidBrowseId(browseId)) {
-                    showErrorNotice("Artist unavailable")
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
                     return
                 }
                 val existingIdx = baseStack.indexOfLast { it is MusicScreen.Artist && it.browseId == browseId }
                 if (existingIdx >= 0) {
                     val trimmedStack = baseStack.take(existingIdx + 1)
-                    if (_uiState.value.artistDetails?.browseId == browseId) {
+                    val cachedArtist = _uiState.value.artistDetails
+                    val isSameCached = cachedArtist?.browseId == browseId
+                    if (isSameCached && cachedArtist.topSongs.isNotEmpty()) {
                         _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
                     } else {
                         _uiState.update {
@@ -5021,7 +5169,7 @@ class MusicViewModel(
                                 showSuggestions = false
                             )
                         }
-                        openArtist(browseId, parentTitle)
+                        openArtist(browseId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
                     _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
@@ -5079,6 +5227,65 @@ class MusicViewModel(
                 _scrollToActiveTrackToken.update { it + 1 }
             }
 
+            else -> {
+                fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+            }
+        }
+    }
+
+    private fun fallbackOpenPlayingTrackSource(
+        track: QueueTrack,
+        pState: MusicPlayerUiState,
+        baseStack: List<MusicScreen>,
+        nextLibraryToken: Int
+    ) {
+        val albumBrowseId = pState.songDetails?.album?.browseId?.trim()
+        val albumTitle = pState.songDetails?.album?.name
+        val containingUserPlaylist = libraryState.value.playlists.firstOrNull { pl ->
+            pl.tracks.any { it.videoId == track.videoId }
+        }
+        val artistRef = pState.songDetails?.artists?.firstOrNull { ref ->
+            val id = ref.browseId?.trim()
+            !id.isNullOrBlank() && MusicApiClient.isValidBrowseId(id)
+        }
+        val artistBrowseId = artistRef?.browseId?.trim()
+
+        when {
+            !albumBrowseId.isNullOrBlank() && MusicApiClient.isValidBrowseId(albumBrowseId) -> {
+                _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                openAlbum(albumBrowseId, albumTitle)
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
+            containingUserPlaylist != null -> {
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.PLAYLISTS,
+                    userPlaylistId = containingUserPlaylist.id,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+            track.videoId in libraryState.value.likedIds -> {
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.LIKED,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+            track.videoId in libraryState.value.offlineIds -> {
+                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _libraryFocusTarget.value = LibraryFocusTarget(
+                    filter = LibraryFilter.DOWNLOADS,
+                    targetVideoId = track.videoId,
+                    token = nextLibraryToken
+                )
+            }
+            !artistBrowseId.isNullOrBlank() -> {
+                _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                openArtist(artistBrowseId, artistRef?.name ?: track.artist)
+                _scrollToActiveTrackToken.update { it + 1 }
+            }
             else -> {
                 showNotice("This song is not playing from a playlist")
             }
@@ -6164,7 +6371,8 @@ class MusicViewModel(
         private val firestoreUserDataRepository: FirestoreUserDataRepository,
         private val listenTogetherRepository: ListenTogetherRepository,
         private val listenTogetherSessionManager: ListenTogetherSessionManager,
-        private val collaborativeTasteRepository: CollaborativeTasteRepository? = null
+        private val collaborativeTasteRepository: CollaborativeTasteRepository? = null,
+        private val appNotificationStore: AppNotificationStore = AppNotificationStore()
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -6181,7 +6389,8 @@ class MusicViewModel(
                 firestoreUserDataRepository = firestoreUserDataRepository,
                 listenTogetherRepository = listenTogetherRepository,
                 listenTogetherSessionManager = listenTogetherSessionManager,
-                collaborativeTasteRepository = collaborativeTasteRepository
+                collaborativeTasteRepository = collaborativeTasteRepository,
+                appNotificationStore = appNotificationStore
             ) as T
         }
     }

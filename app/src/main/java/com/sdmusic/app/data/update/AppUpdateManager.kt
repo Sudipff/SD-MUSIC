@@ -1082,6 +1082,86 @@ class AppUpdateManager(
         )
     }
 
+    suspend fun fetchRecentReleases(limit: Int = 10): List<AppReleaseSummary> {
+        val safeEndpoint = validateSafeHttpsUrl(versionFileUrl) ?: return emptyList()
+        val listUrl = when {
+            safeEndpoint.endsWith("/releases/latest", ignoreCase = true) ->
+                safeEndpoint.removeSuffix("/latest") + "?per_page=${limit.coerceIn(1, 20)}"
+            safeEndpoint.contains("/releases", ignoreCase = true) -> safeEndpoint
+            else -> return emptyList()
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(listUrl)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Cache-Control", "no-cache")
+                    .header("User-Agent", "SD-MUSIC-Android/$currentVersionName")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .get()
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyList()
+                    if (validateSafeHttpsUrl(response.request.url.toString()) == null) return@use emptyList()
+                    val body = response.body ?: return@use emptyList()
+                    val source = body.source()
+                    if (source.request(MAX_MANIFEST_BYTES + 1L)) return@use emptyList()
+                    val rawJson = source.readUtf8().trim()
+                    if (rawJson.isEmpty()) return@use emptyList()
+                    parseGitHubReleaseSummaries(rawJson)
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    internal fun parseGitHubReleaseSummaries(rawJson: String): List<AppReleaseSummary> {
+        val trimmed = rawJson.trim()
+        val objects = if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        } else {
+            listOf(JSONObject(trimmed))
+        }
+        return objects.mapNotNull { obj ->
+            if (obj.optBoolean("draft", false)) return@mapNotNull null
+            val manifest = parseGitHubReleaseObject(obj)
+            val publishedRaw = obj.optString("published_at", "").ifBlank {
+                obj.optString("created_at", "")
+            }
+            val publishedAtMs = parseIsoTimestampMs(publishedRaw) ?: return@mapNotNull null
+            val rawName = obj.optString("name", "").trim()
+            val title = if (rawName.isNotBlank()) rawName else "New update: SD MUSIC v${manifest.versionName}"
+            AppReleaseSummary(
+                versionName = manifest.versionName,
+                title = title,
+                releaseNotes = manifest.releaseNotes,
+                publishedAtMs = publishedAtMs,
+                releaseUrl = obj.optString("html_url", "").trim().let { validateSafeHttpsUrl(it) }
+                    ?: manifest.updateUrl
+            )
+        }
+    }
+
+    private fun parseIsoTimestampMs(raw: String): Long? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.parse(trimmed)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return null
+    }
+
     enum class InstallLaunchOutcome {
         INSTALLER_LAUNCHED,
         NEEDS_INSTALL_PERMISSION,

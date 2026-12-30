@@ -478,12 +478,18 @@ class MusicPlayerController(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
+            if (mediaItem != null &&
+                reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+                    !userPausedPlayback)
+            ) {
                 if (handleAutoTransitionToPrequeuedTrack(mediaItem)) {
                     return
                 }
                 val activeId = _state.value.activeTrack?.videoId
                 if (!userPausedPlayback &&
+                    !isListenTogetherGuest &&
                     !_state.value.streamLoading &&
                     mediaItem.mediaId.isNotEmpty() &&
                     activeId != null &&
@@ -512,7 +518,23 @@ class MusicPlayerController(
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
-            if (!isEventForCurrentTrack()) return
+            if (!isEventForCurrentTrack()) {
+                if (!userPausedPlayback &&
+                    !isListenTogetherGuest &&
+                    !_state.value.streamLoading &&
+                    events.containsAny(
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED
+                    )
+                ) {
+                    val mediaId = currentPlayer()?.currentMediaItem?.mediaId
+                    if (!tryRecoverPrequeuedTrackEvent(mediaId)) {
+                        syncPlaybackStateFromController()
+                    }
+                }
+                return
+            }
             if (events.containsAny(
                     Player.EVENT_IS_PLAYING_CHANGED,
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
@@ -1078,7 +1100,18 @@ class MusicPlayerController(
 
     private fun attemptAutoPlayRecovery(reason: String) {
         if (userPausedPlayback || !expectingAutoPlay) return
-        if (autoPlayRecoveryAttempts >= MAX_AUTO_PLAY_RECOVERY_ATTEMPTS) return
+        if (autoPlayRecoveryAttempts >= MAX_AUTO_PLAY_RECOVERY_ATTEMPTS) {
+            val inspect = rawPlayer()
+            if (inspect != null &&
+                inspect.playbackState == Player.STATE_READY &&
+                !inspect.isPlaying &&
+                inspect.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            ) {
+                expectingAutoPlay = false
+                SdMusicPlaybackService.refreshNotification()
+            }
+            return
+        }
         val sessionId = playbackSessionCounter.get()
         val trackId = _state.value.activeTrack?.videoId ?: return
         autoPlayRecoveryAttempts += 1
@@ -1091,11 +1124,36 @@ class MusicPlayerController(
             val inspect = rawPlayer(player) ?: player
             if (inspect.isPlaying) {
                 expectingAutoPlay = false
+                autoPlayRecoveryAttempts = 0
                 return@launch
             }
             if (inspect.playbackState == Player.STATE_READY || inspect.playbackState == Player.STATE_BUFFERING) {
                 player.volume = 1f
                 playPlayerInternally(player, setPlayWhenReady = true)
+            } else if (inspect.playbackState == Player.STATE_ENDED && shouldAutoAdvanceOnTrackEnd()) {
+                handleTrackEnded()
+            }
+        }
+    }
+
+    override fun onKeepAliveTick() {
+        val st = _state.value
+        if (st.activeTrack == null || userPausedPlayback || isListenTogetherGuest || st.streamLoading) return
+        syncPlaybackStateFromController()
+        val player = currentPlayer() ?: return
+        val inspect = rawPlayer(player) ?: player
+        if (inspect.isPlaying) return
+        when (inspect.playbackState) {
+            Player.STATE_ENDED -> {
+                if (!isResolvingEndlessQueue && !_state.value.streamLoading && shouldAutoAdvanceOnTrackEnd()) {
+                    handleTrackEnded()
+                }
+            }
+            Player.STATE_READY -> {
+                if (expectingAutoPlay && inspect.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    player.volume = 1f
+                    playPlayerInternally(player, setPlayWhenReady = true)
+                }
             }
         }
     }
@@ -2007,7 +2065,11 @@ class MusicPlayerController(
         val stillBuffering = (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) &&
             player.isLoading &&
             player.bufferedPercentage < 100
-        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING) || stillBuffering) {
+        val keepTickerForAutoTransition = !userPausedPlayback &&
+            !isListenTogetherGuest &&
+            st.playbackError == null &&
+            (isAdvancingTrackOnEnd || expectingAutoPlay)
+        if (actualPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING) || stillBuffering || keepTickerForAutoTransition) {
             startPositionTicker()
         } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || !playWhenReady) {
             stopPositionTicker()
@@ -3148,9 +3210,7 @@ class MusicPlayerController(
             player.playWhenReady = effectiveAutoPlay
             player.prepare()
             if (effectiveAutoPlay) {
-                if (player === SdMusicPlaybackService.activePlayerFlow.value) {
-                    playPlayerInternally(player, setPlayWhenReady = false)
-                }
+                playPlayerInternally(player, setPlayWhenReady = false)
             } else {
                 pausePlayerInternally(player, clearPlayWhenReady = false)
             }
@@ -4278,9 +4338,23 @@ class MusicPlayerController(
             } else {
                 scheduleOfflineReconnectCheck(nextTrack.videoId, newSessionId, allowOnlineRetry = true)
             }
+        } else if (nowState == Player.STATE_IDLE && !userPausedPlayback && !isListenTogetherGuest) {
+            loadAndPlayTrack(
+                track = nextTrack,
+                nextQueue = curQueue.ifEmpty { listOf(nextTrack) },
+                indexInQueue = resolvedNextIdx.coerceAtLeast(0),
+                transitionDirection = 1,
+                preserveParentSource = true
+            )
+            return true
         } else if (!nowPlaying && !userPausedPlayback && !isListenTogetherGuest) {
-            if (player != null && inspect?.playWhenReady == false) {
-                player.playWhenReady = true
+            if (player != null) {
+                player.volume = 1f
+                if (nowState == Player.STATE_READY) {
+                    playPlayerInternally(player, setPlayWhenReady = true)
+                } else if (inspect?.playWhenReady == false) {
+                    player.playWhenReady = true
+                }
             }
             attemptAutoPlayRecovery("autoTransitionReady")
         }
@@ -5765,7 +5839,7 @@ class MusicPlayerController(
             if (!expectingAutoPlay || userPausedPlayback || isPlaying) return false
             if (recoveryAttempts >= maxAttempts) return false
             if (playbackState != Player.STATE_READY) return false
-            return !playWhenReady || playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            return true
         }
 
         internal fun pickFastStartStreamIndex(

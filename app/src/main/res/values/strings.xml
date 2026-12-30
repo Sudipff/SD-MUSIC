@@ -105,4 +105,20 @@
     <string name="listen_together_leave_room_title">Leave room?</string>
     <string name="listen_together_leave_room_body">You will stop listening in sync with the host.</string>
     <string name="listen_together_make_host">Make Host</string>
+    <string name="profile_guest_name">SD MUSIC User</string>
+    <string name="profile_menu_notification">Notification</string>
+    <string name="profile_menu_help_feedback">Help &amp; feedback</string>
+    <string name="profile_menu_sign_out">Sign out</string>
+    <string name="profile_menu_sign_in">Sign in</string>
+    <string name="help_feedback_dialog_title">Help &amp; feedback</string>
+    <string name="help_feedback_dialog_subtitle">Report issues, request features, or reach out directly.</string>
+    <string name="notification_mark_all_read">Mark all read</string>
+    <string name="notification_refresh">Refresh notifications</string>
+    <string name="notification_loading">Checking latest updates…</string>
+    <string name="notification_empty_title">You\'re all caught up</string>
+    <string name="notification_empty_body">App releases, feature updates, and important alerts from the last 7 days will appear here.</string>
+    <string name="notification_check_updates">Check for updates</string>
+    <string name="notification_retention_note">Notifications are automatically removed after 7 days.</string>
+    <string name="notification_view_details">Open release</string>
+    <string name="notification_close">Close</string>
 </resources>

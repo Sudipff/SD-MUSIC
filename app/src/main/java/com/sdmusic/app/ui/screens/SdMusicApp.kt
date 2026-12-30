@@ -284,46 +284,19 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!allowScrollDock) return Offset.Zero
+                if (!allowScrollDock || source != NestedScrollSource.UserInput) return Offset.Zero
                 val dy = available.y
-                if (abs(dy) > 0.3f) {
-                    if (dy < -0.3f) {
-                        accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
-                        if (accumulatedDy < -hideThresholdPx) {
-                            isBottomNavHiddenByScroll = true
-                            accumulatedDy = 0f
-                        }
-                    } else if (dy > 0.3f) {
-                        accumulatedDy = if (accumulatedDy < 0f) dy else accumulatedDy + dy
-                        if (accumulatedDy > showThresholdPx) {
-                            isBottomNavHiddenByScroll = false
-                            accumulatedDy = 0f
-                        }
+                if (dy < -0.5f) {
+                    accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
+                    if (accumulatedDy < -hideThresholdPx) {
+                        isBottomNavHiddenByScroll = true
+                        accumulatedDy = 0f
                     }
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
-                if (!allowScrollDock) return Offset.Zero
-                val dy = consumed.y + available.y
-                if (abs(dy) > 0.3f) {
-                    if (dy < -0.3f) {
-                        accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
-                        if (accumulatedDy < -hideThresholdPx) {
-                            isBottomNavHiddenByScroll = true
-                            accumulatedDy = 0f
-                        }
-                    } else if (dy > 0.3f) {
-                        accumulatedDy = if (accumulatedDy < 0f) dy else accumulatedDy + dy
-                        if (accumulatedDy > showThresholdPx) {
-                            isBottomNavHiddenByScroll = false
-                            accumulatedDy = 0f
-                        }
+                } else if (dy > 0.5f) {
+                    accumulatedDy = if (accumulatedDy < 0f) dy else accumulatedDy + dy
+                    if (accumulatedDy > showThresholdPx) {
+                        isBottomNavHiddenByScroll = false
+                        accumulatedDy = 0f
                     }
                 }
                 return Offset.Zero
@@ -470,6 +443,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                                     is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Gaana -> HomeScreenRoute(viewModel = viewModel)
                                 }
                             }
@@ -591,6 +565,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         }
     }
     val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
+    val notificationState by viewModel.notificationState.collectAsStateWithLifecycle()
 
     HomeDiscoverScreen(
         uiState = uiState,
@@ -626,7 +601,34 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onRequestDeviceAudioPermission = onRequestDeviceAudioPermission,
         onOfflineItemClick = onOfflineItemClick,
         resolveLocalArtworkUri = viewModel::localArtworkUri,
-        scrollToActiveTrackToken = scrollToActiveTrackToken
+        scrollToActiveTrackToken = scrollToActiveTrackToken,
+        unreadNotificationCount = notificationState.unreadCount,
+        onOpenNotifications = viewModel::openNotifications,
+        onSignOut = viewModel::signOut
+    )
+}
+
+@Composable
+private fun NotificationScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel) {
+    val context = LocalContext.current
+    val notificationState by viewModel.notificationState.collectAsStateWithLifecycle()
+
+    NotificationScreen(
+        notificationState = notificationState,
+        hasMiniPlayer = showMiniPlayer,
+        onBack = { viewModel.navigateBack() },
+        onRefresh = { viewModel.refreshNotifications(silent = false) },
+        onMarkAllRead = viewModel::markAllNotificationsRead,
+        onItemClick = { item ->
+            viewModel.markNotificationRead(item.id)
+        },
+        onOpenItemAction = { item ->
+            viewModel.handleNotificationAction(item) { safeUrl ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+                }
+            }
+        }
     )
 }
 
@@ -1356,9 +1358,7 @@ private fun BottomOverlayHost(
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
     val restingBottomAlignOffsetPx = with(density) { 11.dp.toPx() }
     val keepSearchOnScrollDock = currentScreen is MusicScreen.Home
-    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll &&
-        (showBottomNav || useNavRail) &&
-        !(isLandscapeCompact && showMiniPlayer)
+    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll && (showBottomNav || useNavRail)
     val navHideProgress by animateFloatAsState(
         targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
         animationSpec = spring(

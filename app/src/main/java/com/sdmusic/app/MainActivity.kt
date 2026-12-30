@@ -56,7 +56,8 @@ open class MainActivity : ComponentActivity() {
             firestoreUserDataRepository = app.firestoreUserDataRepository,
             collaborativeTasteRepository = app.collaborativeTasteRepository,
             listenTogetherRepository = app.listenTogetherRepository,
-            listenTogetherSessionManager = app.listenTogetherSessionManager
+            listenTogetherSessionManager = app.listenTogetherSessionManager,
+            appNotificationStore = app.appNotificationStore
         )
     }
 

@@ -373,6 +373,7 @@ private class BackdropBlurTargetNode(
     private var fallbackBackgroundColor: Color
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
+    private var targetCoordinates: LayoutCoordinates? = null
     private var targetOriginInWindow: Offset = Offset.Unspecified
     private var lastEffectRadiusPx: Float = -1f
     private var lastAppliedAlpha: Float = -1f
@@ -432,11 +433,14 @@ private class BackdropBlurTargetNode(
 
     override fun onDetach() {
         state.unregisterTarget(invalidator)
+        targetCoordinates = null
+        targetOriginInWindow = Offset.Unspecified
         lastBlurredVersion = -1L
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (!coordinates.isAttached) return
+        targetCoordinates = coordinates
         val pos = coordinates.positionInWindow()
         if (pos != targetOriginInWindow) {
             targetOriginInWindow = pos
@@ -448,7 +452,10 @@ private class BackdropBlurTargetNode(
 
     override fun ContentDrawScope.draw() {
         val srcOrigin = state.sourceOriginInWindow
-        val tgtOrigin = targetOriginInWindow
+        val tgtOrigin = targetCoordinates?.takeIf { it.isAttached }?.positionInWindow() ?: targetOriginInWindow
+        if (tgtOrigin.isSpecified) {
+            targetOriginInWindow = tgtOrigin
+        }
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             state.hasRecorded &&
@@ -466,8 +473,10 @@ private class BackdropBlurTargetNode(
             val radiusPx = blurRadius.toPx().coerceAtLeast(1f)
             val downsample = 0.5f
             // Align origin deltas to whole pixels to prevent sub-pixel shimmer during drags.
-            val dx = (srcOrigin.x - tgtOrigin.x).roundToInt().toFloat()
-            val dy = (srcOrigin.y - tgtOrigin.y).roundToInt().toFloat()
+            val rawDx = srcOrigin.x - tgtOrigin.x
+            val rawDy = srcOrigin.y - tgtOrigin.y
+            val dx = if (rawDx.isFinite()) rawDx.roundToInt().toFloat() else 0f
+            val dy = if (rawDy.isFinite()) rawDy.roundToInt().toFloat() else 0f
 
             // Keep blur padding constant and even-pixel aligned so the downsampled GraphicsLayer
             // texture never resizes, reallocates, or shifts by half a pixel while dragging.

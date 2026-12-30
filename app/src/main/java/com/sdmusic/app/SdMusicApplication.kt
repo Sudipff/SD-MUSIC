@@ -132,6 +132,10 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         )
     }
 
+    val appNotificationStore: com.sdmusic.app.data.update.AppNotificationStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.sdmusic.app.data.update.AppNotificationStore(appContext = this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         MusicPreferencesRepository.registerAppContext(this)

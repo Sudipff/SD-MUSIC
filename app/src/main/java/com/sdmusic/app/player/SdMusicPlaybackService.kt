@@ -84,6 +84,7 @@ interface PlaybackActionDelegate {
     fun resumeOrRetryFromSession()
     fun stopPlaybackOnTaskRemoved()
     fun persistPlaybackSession(commitImmediately: Boolean = false) {}
+    fun onKeepAliveTick() {}
 }
 
 /**
@@ -186,6 +187,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 return
             }
             acquireBackgroundLocksSafe()
+            delegate?.onKeepAliveTick()
             if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
                 dispatchNotificationRefreshNow(forceForeground = true)
                 if (!hasActivePlaybackNotification(applicationContext)) {

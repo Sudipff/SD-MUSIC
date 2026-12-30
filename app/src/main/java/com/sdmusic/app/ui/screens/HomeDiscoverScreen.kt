@@ -73,6 +73,8 @@ import com.sdmusic.app.ui.components.ErrorBannerCard
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.HomeUpdateNotificationBanner
+import com.sdmusic.app.ui.components.HelpFeedbackDialog
+import com.sdmusic.app.ui.components.ProfilePopupMenu
 import com.sdmusic.app.ui.components.ShimmerArtistsRail
 import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
 import com.sdmusic.app.ui.components.ShimmerSquareShelf
@@ -131,7 +133,10 @@ fun HomeDiscoverScreen(
     onRequestDeviceAudioPermission: () -> Unit = {},
     onOfflineItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit = onItemClick,
     resolveLocalArtworkUri: (String) -> String? = { null },
-    scrollToActiveTrackToken: Int = 0
+    scrollToActiveTrackToken: Int = 0,
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: () -> Unit = {},
+    onSignOut: () -> Unit = {}
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -200,25 +205,86 @@ fun HomeDiscoverScreen(
         offlineDownloadItems + offlineDeviceItems
     }
 
+    val showHomeUpdateBanner = (updateState.status is AppUpdateStatus.ReadyToInstall && updateState.showHomeInstallBanner) ||
+        (updateState.status is AppUpdateStatus.Downloading && updateState.isDownloadingInBackground)
     var lastHandledScrollToken by remember { mutableIntStateOf(0) }
-    LaunchedEffect(scrollToActiveTrackToken, activeVideoId, filteredSongMixes, spotlightTrackList) {
+    LaunchedEffect(
+        scrollToActiveTrackToken,
+        activeVideoId,
+        uiState.isOffline,
+        showHomeUpdateBanner,
+        filteredSongMixes,
+        filteredSections,
+        uiState.recBatches,
+        spotlightTrackList,
+        uiState.featuredArtists,
+        uiState.recError,
+        uiState.recLoadingInitial,
+        uiState.loadingNextSectionLabel,
+        uiState.recHasMore,
+        offlineDownloadItems,
+        offlineDeviceItems,
+        uiState.deviceAudioPermissionGranted,
+        uiState.deviceAudioLoading
+    ) {
         if (scrollToActiveTrackToken > 0 &&
             scrollToActiveTrackToken != lastHandledScrollToken &&
             activeVideoId != null
         ) {
-            lastHandledScrollToken = scrollToActiveTrackToken
-            val inSongMixes = filteredSongMixes.take(6).any { it.videoId == activeVideoId }
-            val inSpotlightList = spotlightTrackList.any { it.videoId == activeVideoId }
-            if (inSongMixes) {
-                listState.scrollToItem(0)
-            } else if (inSpotlightList) {
-                val preItems = listOfNotNull(
-                    if (filteredSongMixes.isNotEmpty()) 1 else null,
-                    if (uiState.featuredArtists.isNotEmpty()) 1 else null
-                ).sum() + filteredSections.size + uiState.recBatches.count { batch ->
-                    batch.items.any { it.videoId == null || it.videoId !in excludedIds }
-                } + if (uiState.recHasMore && !uiState.recLoadingInitial) 1 else 0
-                listState.scrollToItem((preItems + 1).coerceAtLeast(0))
+            val bannerOffset = if (showHomeUpdateBanner) 1 else 0
+            if (uiState.isOffline) {
+                val targetIndex = when {
+                    offlineDownloadItems.any { it.videoId == activeVideoId } -> bannerOffset + 1
+                    offlineDeviceItems.any { it.videoId == activeVideoId } &&
+                        uiState.deviceAudioPermissionGranted &&
+                        !(uiState.deviceAudioLoading && offlineDeviceItems.isEmpty()) -> {
+                        bannerOffset + (if (offlineDownloadItems.isNotEmpty()) 2 else 0) + 1
+                    }
+                    else -> null
+                }
+                if (targetIndex != null) {
+                    lastHandledScrollToken = scrollToActiveTrackToken
+                    listState.scrollToItem(targetIndex)
+                }
+            } else {
+                var cursor = bannerOffset
+                if (uiState.recError != null && uiState.recError.category != ErrorCategory.OFFLINE) cursor++
+                if (uiState.recLoadingInitial && filteredSongMixes.isEmpty() && filteredSections.isEmpty()) {
+                    cursor++
+                } else if (filteredSongMixes.isEmpty() && filteredSections.isEmpty() && uiState.recError == null) {
+                    cursor++
+                }
+                val songMixesIndex = if (filteredSongMixes.isNotEmpty()) cursor++ else -1
+                if (uiState.featuredArtists.isNotEmpty()) cursor++
+                val sectionsStartIndex = cursor
+                val matchingSectionOffset = filteredSections.indexOfFirst { shelf ->
+                    shelf.items.any { it.videoId == activeVideoId }
+                }
+                cursor += filteredSections.size
+                if (!uiState.loadingNextSectionLabel.isNullOrBlank() &&
+                    (filteredSongMixes.isNotEmpty() || filteredSections.isNotEmpty())
+                ) {
+                    cursor++
+                }
+                val batchesStartIndex = cursor
+                val matchingBatchOffset = uiState.recBatches.indexOfFirst { batch ->
+                    batch.items.any { it.videoId == activeVideoId && it.videoId !in excludedIds }
+                }
+                cursor += uiState.recBatches.size
+                if (uiState.recHasMore && !uiState.recLoadingInitial) cursor++
+                val spotlightListIndex = if (spotlightTrackList.isNotEmpty()) cursor + 1 else -1
+
+                val targetIndex = when {
+                    songMixesIndex >= 0 && filteredSongMixes.take(6).any { it.videoId == activeVideoId } -> songMixesIndex
+                    matchingSectionOffset >= 0 -> sectionsStartIndex + matchingSectionOffset
+                    matchingBatchOffset >= 0 -> batchesStartIndex + matchingBatchOffset
+                    spotlightListIndex >= 0 && spotlightTrackList.any { it.videoId == activeVideoId } -> spotlightListIndex
+                    else -> null
+                }
+                if (targetIndex != null) {
+                    lastHandledScrollToken = scrollToActiveTrackToken
+                    listState.scrollToItem(targetIndex)
+                }
             }
         }
     }
@@ -312,8 +378,6 @@ fun HomeDiscoverScreen(
                     verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
                 // In-app update notification / background download progress banner
-                val showHomeUpdateBanner = (updateState.status is AppUpdateStatus.ReadyToInstall && updateState.showHomeInstallBanner) ||
-                    (updateState.status is AppUpdateStatus.Downloading && updateState.isDownloadingInBackground)
                 if (showHomeUpdateBanner) {
                     item(key = "home_update_notification_banner") {
                         Box(modifier = Modifier.padding(horizontal = hPad)) {
@@ -1066,6 +1130,9 @@ fun HomeDiscoverScreen(
                     onSelectMood(moodId)
                 },
                 onOpenAccount = onOpenAccount,
+                onOpenNotifications = onOpenNotifications,
+                onSignOut = onSignOut,
+                unreadNotificationCount = unreadNotificationCount,
                 onOpenListenTogether = onOpenListenTogether,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier
@@ -1097,6 +1164,9 @@ private fun HomeFloatingLiquidHeader(
     onSelectAll: () -> Unit,
     onSelectMood: (String) -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenNotifications: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    unreadNotificationCount: Int = 0,
     onOpenListenTogether: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -1148,38 +1218,70 @@ private fun HomeFloatingLiquidHeader(
     val headerGap = if (isCompactLandscape) 7.dp else 10.dp
     val chipTextStyle = MaterialTheme.typography.labelMedium
 
+    var showProfileMenu by remember { mutableStateOf(false) }
+    var showHelpFeedbackDialog by remember { mutableStateOf(false) }
+
+    if (showHelpFeedbackDialog) {
+        HelpFeedbackDialog(onDismiss = { showHelpFeedbackDialog = false })
+    }
+
     Row(
         modifier = modifier.testTag("home_liquid_top_header"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left circular User Avatar (matches screenshot 46.dp circle)
-        Box(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .size(avatarSize)
-                .clip(CircleShape)
-                .border(1.dp, Color.White.copy(alpha = if (isDark) 0.28f else 0.65f), CircleShape)
-                .background(if (isDark) Color(0xFF1E2430) else Color(0xFFE2E8F0))
-                .clickable(onClick = onOpenAccount)
-                .testTag("home_avatar_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!authUser?.avatarUrl.isNullOrBlank()) {
-                ArtworkImage(
-                    url = authUser?.avatarUrl,
-                    contentDescription = "Account",
-                    modifier = Modifier.fillMaxSize(),
-                    shape = ArtworkShape.CIRCLE,
-                    decodeSizePx = 160
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Person,
-                    contentDescription = "Account",
-                    tint = if (isDark) Color(0xFFE2E8F0) else Color(0xFF334155),
-                    modifier = Modifier.size(if (isCompactLandscape) 21.dp else 25.dp)
+        // Left circular User Avatar with anchored floating Profile Popup Menu
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = if (isDark) 0.28f else 0.65f), CircleShape)
+                    .background(if (isDark) Color(0xFF1E2430) else Color(0xFFE2E8F0))
+                    .clickable { showProfileMenu = !showProfileMenu }
+                    .testTag("home_avatar_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!authUser?.avatarUrl.isNullOrBlank()) {
+                    ArtworkImage(
+                        url = authUser?.avatarUrl,
+                        contentDescription = "Account",
+                        modifier = Modifier.fillMaxSize(),
+                        shape = ArtworkShape.CIRCLE,
+                        decodeSizePx = 160
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = "Account",
+                        tint = if (isDark) Color(0xFFE2E8F0) else Color(0xFF334155),
+                        modifier = Modifier.size(if (isCompactLandscape) 21.dp else 25.dp)
+                    )
+                }
+            }
+            if (unreadNotificationCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape)
+                        .testTag("home_avatar_unread_dot")
                 )
             }
+            ProfilePopupMenu(
+                expanded = showProfileMenu,
+                authUser = authUser,
+                unreadNotificationCount = unreadNotificationCount,
+                isDark = isDark,
+                anchorOffsetYDp = if (isCompactLandscape) 46 else 54,
+                onDismiss = { showProfileMenu = false },
+                onOpenProfile = onOpenAccount,
+                onOpenNotifications = onOpenNotifications,
+                onOpenHelpFeedback = { showHelpFeedbackDialog = true },
+                onSignOut = onSignOut
+            )
         }
 
         Spacer(modifier = Modifier.width(headerGap))
