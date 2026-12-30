@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
@@ -83,6 +85,7 @@ fun MiniPlayerBar(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onDismiss: () -> Unit = {},
+    isLandscape: Boolean = false,
     modifier: Modifier = Modifier,
     backdropBlurState: BackdropBlurState? = null,
     dockedStartPadding: androidx.compose.ui.unit.Dp = 0.dp,
@@ -255,7 +258,6 @@ fun MiniPlayerBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(legibilityScrimBrush)
                     .clickable(
                         interactionSource = cardInteraction,
                         indication = LocalIndication.current,
@@ -371,6 +373,34 @@ fun MiniPlayerBar(
                             }
                         }
 
+                        if (isLandscape) {
+                            val prevInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = onPrevious,
+                                interactionSource = prevInteraction,
+                                modifier = Modifier
+                                    .pressScale(prevInteraction, pressedScale = 0.88f)
+                                    .testTag("mini_player_prev_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FastRewind,
+                                        contentDescription = null,
+                                        tint = iconShadowColor,
+                                        modifier = Modifier
+                                            .offset(y = 0.8.dp)
+                                            .size(22.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.FastRewind,
+                                        contentDescription = "Previous track",
+                                        tint = primaryTextColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         val playInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = onTogglePlayPause,
@@ -430,6 +460,34 @@ fun MiniPlayerBar(
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        if (isLandscape) {
+                            val nextInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = onNext,
+                                interactionSource = nextInteraction,
+                                modifier = Modifier
+                                    .pressScale(nextInteraction, pressedScale = 0.88f)
+                                    .testTag("mini_player_next_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FastForward,
+                                        contentDescription = null,
+                                        tint = iconShadowColor,
+                                        modifier = Modifier
+                                            .offset(y = 0.8.dp)
+                                            .size(22.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.FastForward,
+                                        contentDescription = "Next track",
+                                        tint = primaryTextColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
                         }

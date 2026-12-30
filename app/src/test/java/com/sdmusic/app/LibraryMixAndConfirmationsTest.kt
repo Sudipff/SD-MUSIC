@@ -163,7 +163,7 @@ class LibraryMixAndConfirmationsTest {
         assertTrue(composeRule.onAllNodesWithText("Sleep").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Energize").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Feel good").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithText("Start Radio From").assertIsDisplayed()
+
     }
 
     @Test

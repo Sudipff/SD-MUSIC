@@ -278,34 +278,52 @@ fun SdMusicApp(viewModel: MusicViewModel) {
         isBottomNavHiddenByScroll = false
     }
 
-    val hideThresholdPx = with(density) { 26.dp.toPx() }
-    val showThresholdPx = with(density) { 18.dp.toPx() }
+    val hideThresholdPx = with(density) { 10.dp.toPx() }
+    val showThresholdPx = with(density) { 8.dp.toPx() }
     val bottomChromeScrollConnection = remember(currentScreen, allowScrollDock, hideThresholdPx, showThresholdPx) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!allowScrollDock) return Offset.Zero
+                val dy = available.y
+                if (abs(dy) > 0.3f) {
+                    if (dy < -0.3f) {
+                        accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
+                        if (accumulatedDy < -hideThresholdPx) {
+                            isBottomNavHiddenByScroll = true
+                            accumulatedDy = 0f
+                        }
+                    } else if (dy > 0.3f) {
+                        accumulatedDy = if (accumulatedDy < 0f) dy else accumulatedDy + dy
+                        if (accumulatedDy > showThresholdPx) {
+                            isBottomNavHiddenByScroll = false
+                            accumulatedDy = 0f
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
                 if (!allowScrollDock) return Offset.Zero
-                val dy = consumed.y
-                val validInput = source == NestedScrollSource.UserInput ||
-                    (source == NestedScrollSource.SideEffect && abs(dy) > 2.5f)
-                if (!validInput) return Offset.Zero
-
-                if (dy < -0.5f) {
-                    accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
-                    if (accumulatedDy < -hideThresholdPx) {
-                        isBottomNavHiddenByScroll = true
-                        accumulatedDy = 0f
-                    }
-                } else if (dy > 0.5f || (source == NestedScrollSource.UserInput && available.y > 6f)) {
-                    val delta = if (dy > 0.5f) dy else available.y
-                    accumulatedDy = if (accumulatedDy < 0f) delta else accumulatedDy + delta
-                    if (accumulatedDy > showThresholdPx) {
-                        isBottomNavHiddenByScroll = false
-                        accumulatedDy = 0f
+                val dy = consumed.y + available.y
+                if (abs(dy) > 0.3f) {
+                    if (dy < -0.3f) {
+                        accumulatedDy = if (accumulatedDy > 0f) dy else accumulatedDy + dy
+                        if (accumulatedDy < -hideThresholdPx) {
+                            isBottomNavHiddenByScroll = true
+                            accumulatedDy = 0f
+                        }
+                    } else if (dy > 0.3f) {
+                        accumulatedDy = if (accumulatedDy < 0f) dy else accumulatedDy + dy
+                        if (accumulatedDy > showThresholdPx) {
+                            isBottomNavHiddenByScroll = false
+                            accumulatedDy = 0f
+                        }
                     }
                 }
                 return Offset.Zero
@@ -346,7 +364,8 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                             onSelectMix = viewModel::openMixTab,
                             onSelectLibrary = viewModel::openLibraryTab,
                             onSelectSearch = viewModel::openSearchScreen,
-                            onSelectAnalytics = viewModel::openAnalyticsTab
+                            onSelectAnalytics = viewModel::openAnalyticsTab,
+                            backdropBlurState = appBackdropBlurState
                         )
                     }
 
@@ -1338,7 +1357,7 @@ private fun BottomOverlayHost(
     val restingBottomAlignOffsetPx = with(density) { 11.dp.toPx() }
     val keepSearchOnScrollDock = currentScreen is MusicScreen.Home
     val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll &&
-        showBottomNav &&
+        (showBottomNav || useNavRail) &&
         !(isLandscapeCompact && showMiniPlayer)
     val navHideProgress by animateFloatAsState(
         targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
@@ -1402,7 +1421,7 @@ private fun BottomOverlayHost(
                 }
 
                 AnimatedVisibility(
-                    visible = showMiniPlayer,
+                    visible = showMiniPlayer && !effectiveNavHiddenByScroll,
                     enter = slideInVertically(
                         animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
                     ) { it / 2 } +
@@ -1418,7 +1437,11 @@ private fun BottomOverlayHost(
                         viewModel = viewModel,
                         appBackdropBlurState = appBackdropBlurState,
                         dockedEndPadding = 0.dp,
-                        maxWidthDp = 680.dp
+                        maxWidthDp = 460.dp,
+                        isLandscape = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentWidth(Alignment.CenterHorizontally)
                     )
                 }
             }
@@ -1593,6 +1616,7 @@ private fun MiniPlayerOverlaySlot(
     dockedStartPadding: androidx.compose.ui.unit.Dp = 0.dp,
     dockedEndPadding: androidx.compose.ui.unit.Dp = 0.dp,
     maxWidthDp: androidx.compose.ui.unit.Dp = 640.dp,
+    isLandscape: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
@@ -1636,6 +1660,7 @@ private fun MiniPlayerOverlaySlot(
             backdropBlurState = appBackdropBlurState,
             dockedStartPadding = dockedStartPadding,
             dockedEndPadding = dockedEndPadding,
+            isLandscape = isLandscape,
             modifier = Modifier
                 .widthIn(max = maxWidthDp)
                 .fillMaxWidth()

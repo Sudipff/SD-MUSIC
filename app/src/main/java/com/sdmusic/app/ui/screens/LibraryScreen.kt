@@ -150,7 +150,7 @@ fun LibraryScreen(
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
 
-    var selectedFilterName by rememberSaveable { mutableStateOf(LibraryFilter.PLAYLISTS.name) }
+    var selectedFilterName by rememberSaveable { mutableStateOf(libraryFocusTarget.filter.name) }
     val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var openDownloadedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }

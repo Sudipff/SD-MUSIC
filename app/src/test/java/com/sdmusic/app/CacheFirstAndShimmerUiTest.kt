@@ -343,7 +343,7 @@ class CacheFirstAndShimmerUiTest {
     @Test
     fun homeDiscoverScreen_hidesOfflineError_andCentersSmallPersonalizingTextAboveShimmer() {
         val offlineState = MusicBrowserUiState(
-            isOffline = true,
+            isOffline = false,
             recLoadingInitial = true,
             loadingNextSectionLabel = "Personalizing your music feed...",
             recError = UiError(

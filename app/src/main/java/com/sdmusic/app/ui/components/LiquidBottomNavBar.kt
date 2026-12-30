@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
@@ -256,7 +257,7 @@ fun LiquidBottomNavBar(
                     .testTag("liquid_bottom_nav_pill"),
                 shape = CircleShape,
                 shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                frostedAlpha = if (isDark) 0.16f else 0.26f,
                 specularStrength = if (isDark) 1.08f else 1.28f,
                 backdropBlurState = backdropBlurState,
                 blurRadius = 22.dp
@@ -264,7 +265,6 @@ fun LiquidBottomNavBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(legibilityBackdropBrush)
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 val tabGap = if (isNarrow) 1.dp else 2.dp
@@ -474,7 +474,7 @@ fun LiquidBottomNavBar(
                     .testTag("bottom_nav_search_circle"),
                 shape = CircleShape,
                 shadowElevation = 14.dp,
-                frostedAlpha = if (isDark) 0.22f else 0.32f,
+                frostedAlpha = if (isDark) 0.16f else 0.26f,
                 specularStrength = if (isDark) 1.08f else 1.28f,
                 backdropBlurState = backdropBlurState,
                 blurRadius = 22.dp
@@ -482,7 +482,6 @@ fun LiquidBottomNavBar(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(legibilityBackdropBrush)
                         .background(searchBg)
                         .clickable(
                             enabled = searchInteractive,
@@ -551,7 +550,7 @@ fun LiquidBottomNavBar(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(legibilityBackdropBrush)
+                        .background(Color.Transparent)
                         .clickable(
                             enabled = hideFactor >= 0.35f,
                             interactionSource = dockedHomeInteraction,
@@ -688,13 +687,15 @@ fun LiquidNavigationRail(
     onSelectLibrary: () -> Unit,
     onSelectSearch: () -> Unit,
     onSelectAnalytics: () -> Unit = {},
+    backdropBlurState: BackdropBlurState? = null,
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
     val accent = if (isDark) LIQUID_SKY_ACCENT else LIQUID_SKY_ACCENT_LIGHT
     val inactiveColor = if (isDark) Color.White.copy(alpha = 0.84f) else Color(0xFF1E293B)
-    val railBg = if (isDark) Color(0xFF0A0F14) else Color(0xFFF1F5F9)
     val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFCBD5E1).copy(alpha = 0.7f)
+
+    val railBg = if (isDark) Color(0xFF0A0F14) else Color(0xFFF1F5F9)
 
     BoxWithConstraints(
         modifier = modifier
