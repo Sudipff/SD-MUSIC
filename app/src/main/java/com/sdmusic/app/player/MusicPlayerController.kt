@@ -333,6 +333,12 @@ class MusicPlayerController(
     private var isAppInForeground: Boolean = true
     @Volatile
     private var lastSlowNetworkObservedElapsedMs: Long = 0L
+    @Volatile
+    private var lastKeepAliveObservedTrackId: String? = null
+    @Volatile
+    private var lastKeepAliveObservedPositionMs: Long = -1L
+    @Volatile
+    private var consecutiveKeepAliveStallTicks: Int = 0
 
     fun setAppForegroundState(inForeground: Boolean) {
         if (isAppInForeground == inForeground) return
@@ -695,11 +701,33 @@ class MusicPlayerController(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!isEventForCurrentTrack()) return
             if (!playWhenReady &&
+                (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+            ) {
+                // System requested an audio halt (headphone disconnect or permanent focus loss to another app).
+                // Sync paused state immediately so keep-alive loops or auto-recovery never blast audio unexpectedly.
+                userPausedPlayback = true
+                expectingAutoPlay = false
+                pausedForNetworkDrop = false
+                isAdvancingTrackOnEnd = false
+                autoPlayRecoveryJob?.cancel()
+                offlineReconnectJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                stopPositionTicker()
+                persistPlaybackSession(commitImmediately = false)
+                SdMusicPlaybackService.refreshNotification()
+                emitHostSync(
+                    action = ListenTogetherSyncAction.PAUSE,
+                    playingOverride = false,
+                    positionMsOverride = currentPlaybackPositionMs()
+                )
+                return
+            }
+            if (!playWhenReady &&
                 !userPausedPlayback &&
                 !isListenTogetherGuest &&
-                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
-                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY &&
-                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
             ) {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
                     shouldAutoAdvanceOnTrackEnd() &&
@@ -726,26 +754,74 @@ class MusicPlayerController(
                 !userPausedPlayback &&
                 !isListenTogetherGuest
             ) {
-                val inspectPlayer = rawPlayer()
-                if (inspectPlayer != null &&
-                    inspectPlayer.playbackState == Player.STATE_READY &&
-                    !inspectPlayer.isPlaying &&
-                    (expectingAutoPlay || hasCurrentTrackReachedPlayable)
-                ) {
-                    expectingAutoPlay = true
-                    attemptAutoPlayRecovery("suppressionCleared")
+                val player = currentPlayer()
+                val inspectPlayer = rawPlayer(player) ?: player ?: return
+                val st = _state.value
+                when (inspectPlayer.playbackState) {
+                    Player.STATE_READY -> {
+                        if (!inspectPlayer.isPlaying &&
+                            (expectingAutoPlay || hasCurrentTrackReachedPlayable || inspectPlayer.playWhenReady)
+                        ) {
+                            expectingAutoPlay = true
+                            attemptAutoPlayRecovery("suppressionCleared")
+                        }
+                    }
+                    Player.STATE_BUFFERING -> {
+                        if (!st.streamLoading && st.activeTrack != null && (expectingAutoPlay || hasCurrentTrackReachedPlayable || inspectPlayer.playWhenReady)) {
+                            expectingAutoPlay = true
+                            if (!inspectPlayer.playWhenReady) {
+                                playPlayerInternally(player, setPlayWhenReady = true)
+                            }
+                            if (!st.isPlayingOffline && bufferingWatchdogJob?.isActive != true) {
+                                startSeekBufferingWatchdog(
+                                    st.activeTrack,
+                                    max(0L, inspectPlayer.currentPosition),
+                                    playbackSessionCounter.get()
+                                )
+                            }
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        if (!isResolvingEndlessQueue &&
+                            !st.streamLoading &&
+                            !isAdvancingTrackOnEnd &&
+                            shouldAutoAdvanceOnTrackEnd()
+                        ) {
+                            isAdvancingTrackOnEnd = true
+                            expectingAutoPlay = true
+                            handleTrackEnded()
+                        }
+                    }
+                    Player.STATE_IDLE -> {
+                        if (!st.streamLoading &&
+                            st.activeTrack != null &&
+                            (expectingAutoPlay || hasCurrentTrackReachedPlayable)
+                        ) {
+                            expectingAutoPlay = true
+                            retryCurrentTrack()
+                        }
+                    }
                 }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val activeId = _state.value.activeTrack?.videoId
+            val currentMediaId = currentPlayer()?.currentMediaItem?.mediaId
             if (!isEventForCurrentTrack()) {
-                val mediaId = currentPlayer()?.currentMediaItem?.mediaId
-                if (!tryRecoverPrequeuedTrackEvent(mediaId)) {
+                if (!tryRecoverPrequeuedTrackEvent(currentMediaId)) {
                     return
                 }
             }
-            if (_state.value.streamLoading) return
+            if (_state.value.streamLoading) {
+                val isPreparingActive = isPreparingResolvedStream &&
+                    activeId != null &&
+                    currentMediaId == activeId
+                if (!isPreparingActive) {
+                    isErrorRecoveryInFlight = false
+                    return
+                }
+            }
             isErrorRecoveryInFlight = true
             bufferingWatchdogJob?.cancel()
             val activeTrack = _state.value.activeTrack
@@ -883,6 +959,7 @@ class MusicPlayerController(
                             if (shouldHideTrackForPlaybackError(error, isOnline)) {
                                 onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
                                 if (_state.value.activeTrack?.videoId != failedTrackId) {
+                                    isErrorRecoveryInFlight = false
                                     return@launch
                                 }
                             }
@@ -921,6 +998,7 @@ class MusicPlayerController(
                     if (shouldHideTrackForPlaybackError(error, isOnline)) {
                         onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
                         if (_state.value.activeTrack?.videoId != failedTrackId) {
+                            isErrorRecoveryInFlight = false
                             return
                         }
                     }
@@ -936,6 +1014,7 @@ class MusicPlayerController(
             if (activeTrack != null && shouldHideTrackForPlaybackError(error, isOnline)) {
                 onTrackFailed?.invoke(activeTrack, mapped, failedOption?.url)
                 if (_state.value.activeTrack?.videoId != activeTrack.videoId) {
+                    isErrorRecoveryInFlight = false
                     return
                 }
             }
@@ -1150,11 +1229,37 @@ class MusicPlayerController(
 
     override fun onKeepAliveTick() {
         val st = _state.value
-        if (st.activeTrack == null || userPausedPlayback || isListenTogetherGuest || st.streamLoading) return
+        val activeTrack = st.activeTrack
+        if (activeTrack == null || userPausedPlayback || isListenTogetherGuest || st.streamLoading) return
         syncPlaybackStateFromController()
-        val player = currentPlayer() ?: return
+        val player = currentPlayer() ?: run {
+            connectToMediaService()
+            return
+        }
         val inspect = rawPlayer(player) ?: player
-        if (inspect.isPlaying) return
+        if (inspect.isPlaying) {
+            val posMs = max(0L, inspect.currentPosition)
+            if (lastKeepAliveObservedTrackId == activeTrack.videoId &&
+                posMs == lastKeepAliveObservedPositionMs &&
+                !st.isPlayingOffline &&
+                !isSeekRecoveryPending &&
+                !st.isBuffering &&
+                playerBufferedAheadMs() <= 512L &&
+                (networkMonitor?.checkCurrentConnectivity() ?: true)
+            ) {
+                consecutiveKeepAliveStallTicks += 1
+                if (consecutiveKeepAliveStallTicks >= 2) {
+                    consecutiveKeepAliveStallTicks = 0
+                    retryCurrentTrack()
+                }
+            } else {
+                lastKeepAliveObservedTrackId = activeTrack.videoId
+                lastKeepAliveObservedPositionMs = posMs
+                consecutiveKeepAliveStallTicks = 0
+            }
+            return
+        }
+        consecutiveKeepAliveStallTicks = 0
         when (inspect.playbackState) {
             Player.STATE_ENDED -> {
                 if (!isResolvingEndlessQueue && !_state.value.streamLoading && shouldAutoAdvanceOnTrackEnd()) {
@@ -1165,6 +1270,29 @@ class MusicPlayerController(
                 if (expectingAutoPlay && inspect.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
                     player.volume = 1f
                     playPlayerInternally(player, setPlayWhenReady = true)
+                }
+            }
+            Player.STATE_BUFFERING -> {
+                if (expectingAutoPlay || inspect.playWhenReady) {
+                    if (!inspect.playWhenReady) {
+                        playPlayerInternally(player, setPlayWhenReady = true)
+                    }
+                    if (!st.isPlayingOffline && bufferingWatchdogJob?.isActive != true) {
+                        startSeekBufferingWatchdog(activeTrack, max(0L, inspect.currentPosition), playbackSessionCounter.get())
+                    }
+                }
+            }
+            Player.STATE_IDLE -> {
+                if ((expectingAutoPlay || st.playbackError?.recoverable == true) && !st.streamLoading) {
+                    val onlineNow = networkMonitor?.checkCurrentConnectivity() ?: true
+                    if (onlineNow || st.isPlayingOffline || !resolveLocalAudioUri?.invoke(activeTrack.videoId).isNullOrBlank()) {
+                        retryCurrentTrack()
+                    } else {
+                        pausedForNetworkDrop = true
+                        if (offlineReconnectJob?.isActive != true) {
+                            scheduleOfflineReconnectCheck(activeTrack.videoId, playbackSessionCounter.get(), allowOnlineRetry = false)
+                        }
+                    }
                 }
             }
         }
@@ -1226,6 +1354,22 @@ class MusicPlayerController(
                     pausedForNetworkDrop = false
                     consecutiveAutoSkipCount += 1
                     playNextTrack(fromAutoEnd = false, isAutoSkip = true)
+                } else if (!onlineNow && !_state.value.isPlayingOffline) {
+                    // Keep reconnect armed indefinitely until ConnectivityManager notifies network return
+                    pausedForNetworkDrop = true
+                    if (_state.value.playbackError == null) {
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                playbackError = PlaybackError(
+                                    code = PlaybackErrorCode.NETWORK,
+                                    message = "No internet connection. Reconnect and tap Retry.",
+                                    recoverable = true
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1657,6 +1801,13 @@ class MusicPlayerController(
             inspect.playbackState == Player.STATE_READY &&
             inspect.playerError == null &&
             inspect.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    }
+
+    override fun isExpectingBackgroundKeepAlive(): Boolean {
+        val st = _state.value
+        if (st.activeTrack == null || userPausedPlayback || isListenTogetherGuest) return false
+        if (expectingAutoPlay || pausedForNetworkDrop) return true
+        return st.playbackError?.recoverable == true && offlineReconnectJob?.isActive == true
     }
 
     override fun hasActiveListenTogetherRoom(): Boolean =
@@ -2366,6 +2517,9 @@ class MusicPlayerController(
         isPreparingResolvedStream = false
         isErrorRecoveryInFlight = false
         isAdvancingTrackOnEnd = false
+        lastKeepAliveObservedTrackId = track.videoId
+        lastKeepAliveObservedPositionMs = -1L
+        consecutiveKeepAliveStallTicks = 0
         clearPrequeuedNextTrackFields()
 
         stopPositionTicker()
@@ -2745,7 +2899,7 @@ class MusicPlayerController(
                             playbackError = null
                         )
                     }
-                    val shouldAutoStart = autoPlay && !userPausedPlayback
+                    val shouldAutoStart = (autoPlay || expectingAutoPlay) && !userPausedPlayback
                     playResolvedStreamOption(
                         track = track,
                         streamData = streamRes,
@@ -2841,7 +2995,7 @@ class MusicPlayerController(
                                 playbackError = null
                             )
                         }
-                        val shouldAutoStart = autoPlay && !userPausedPlayback
+                        val shouldAutoStart = (autoPlay || expectingAutoPlay) && !userPausedPlayback
                         playResolvedStreamOption(
                             track = track,
                             streamData = recoveredStream,
@@ -3222,17 +3376,22 @@ class MusicPlayerController(
         expectingAutoPlay = effectiveAutoPlay
         userPausedPlayback = !effectiveAutoPlay
         MediaCacheProvider.abortActiveCacheWritersForKey(stableCacheKey, track.videoId)
-        // Start the buffering watchdog BEFORE prepare()/play() so any immediate buffering event
-        // or session play callback sees an active watchdog and never triggers a self-retry loop.
-        // Pass startPositionMs explicitly so the outgoing track's bufferedPosition never poisons progress checks.
-        startBufferingWatchdog(
-            track = track,
-            streamData = streamData,
-            streamIdx = streamIdx,
-            startPositionMs = startPositionMs,
-            sessionId = sessionId,
-            initialBufferedPositionMs = startPositionMs
-        )
+        if (effectiveAutoPlay) {
+            // Start the buffering watchdog BEFORE prepare()/play() so any immediate buffering event
+            // or session play callback sees an active watchdog and never triggers a self-retry loop.
+            // Pass startPositionMs explicitly so the outgoing track's bufferedPosition never poisons progress checks.
+            startBufferingWatchdog(
+                track = track,
+                streamData = streamData,
+                streamIdx = streamIdx,
+                startPositionMs = startPositionMs,
+                sessionId = sessionId,
+                initialBufferedPositionMs = startPositionMs
+            )
+        } else {
+            bufferingWatchdogJob?.cancel()
+            _state.update { it.copy(isBuffering = false, isPlaying = false) }
+        }
         try {
             // Renew foreground and WakeLock/WifiLock strictly in-process when the service is alive
             // so Android 12+ never blocks background startForegroundService() calls during track prepare/fallback.
@@ -4763,7 +4922,44 @@ class MusicPlayerController(
             return
         }
         val st = _state.value
-        if (st.streamLoading) return
+        if (st.streamLoading) {
+            val shouldPause = !userPausedPlayback
+            if (shouldPause) {
+                userPausedPlayback = true
+                expectingAutoPlay = false
+                pausedForNetworkDrop = false
+                isPreparingResolvedStream = false
+                isErrorRecoveryInFlight = false
+                autoPlayRecoveryJob?.cancel()
+                offlineReconnectJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                pendingPlaybackAction = null
+                clearSeekRecoveryPending()
+                pausePlayerInternally(currentPlayer(), clearPlayWhenReady = true)
+                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                stopPositionTicker()
+                persistPlaybackSession(commitImmediately = false)
+                SdMusicPlaybackService.refreshNotification()
+                emitHostSync(
+                    action = ListenTogetherSyncAction.PAUSE,
+                    playingOverride = false,
+                    positionMsOverride = currentPlaybackPositionMs()
+                )
+            } else {
+                userPausedPlayback = false
+                expectingAutoPlay = true
+                autoPlayRecoveryAttempts = 0
+                pausedForNetworkDrop = false
+                _state.update { it.copy(isBuffering = true, playbackError = null) }
+                SdMusicPlaybackService.refreshNotification()
+                emitHostSync(
+                    action = ListenTogetherSyncAction.PLAY,
+                    playingOverride = true,
+                    positionMsOverride = currentPlaybackPositionMs()
+                )
+            }
+            return
+        }
         val player = currentPlayer()
         if (player == null) {
             connectToMediaService()
@@ -5766,6 +5962,9 @@ class MusicPlayerController(
         lastListenTickElapsedMs = 0L
         lastSeekCacheTargetMs = -1L
         pausedForNetworkDrop = false
+        lastKeepAliveObservedTrackId = null
+        lastKeepAliveObservedPositionMs = -1L
+        consecutiveKeepAliveStallTicks = 0
         currentPlayer()?.let {
             it.playWhenReady = false
             it.stop()

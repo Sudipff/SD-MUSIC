@@ -36,21 +36,29 @@ class NetworkMonitor(context: Context) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val switched = lastNetwork != null && lastNetwork != network
+            val wasOnline = _isOnline.value
+            val previousNetwork = lastNetwork
             lastNetwork = network
-            if (switched) {
+            val nowOnline = checkCurrentConnectivity()
+            _isOnline.value = nowOnline
+            _isConstrainedNetwork.value = checkConstrainedNetwork()
+            val switchedOrReconnected = (previousNetwork != null && previousNetwork != network) ||
+                (!wasOnline && nowOnline)
+            if (switchedOrReconnected) {
                 MediaCacheProvider.evictIdleStreamConnections()
                 onConnectionReset?.invoke()
                 _networkEpoch.update { it + 1L }
             }
-            _isOnline.value = checkCurrentConnectivity()
-            _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
 
         override fun onLost(network: Network) {
+            val stillOnline = checkCurrentConnectivity()
+            if (!stillOnline || lastNetwork == network) {
+                lastNetwork = null
+            }
             MediaCacheProvider.evictIdleStreamConnections()
             onConnectionReset?.invoke()
-            _isOnline.value = checkCurrentConnectivity()
+            _isOnline.value = stillOnline
             _isConstrainedNetwork.value = checkConstrainedNetwork()
         }
 
@@ -58,9 +66,11 @@ class NetworkMonitor(context: Context) {
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
+            val wasOnline = _isOnline.value
             val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            _isOnline.value = hasInternet || checkCurrentConnectivity()
+            val nowOnline = hasInternet || checkCurrentConnectivity()
+            _isOnline.value = nowOnline
             val isMetered = connectivityManager?.isActiveNetworkMetered == true || (
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
                     !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
@@ -69,11 +79,28 @@ class NetworkMonitor(context: Context) {
                 downstreamKbps = networkCapabilities.linkDownstreamBandwidthKbps,
                 isMetered = isMetered
             )
+            if (!wasOnline && nowOnline) {
+                lastNetwork = network
+                MediaCacheProvider.evictIdleStreamConnections()
+                onConnectionReset?.invoke()
+                _networkEpoch.update { it + 1L }
+            }
         }
 
         override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
-            _isOnline.value = if (blocked) false else checkCurrentConnectivity()
+            val wasOnline = _isOnline.value
+            val nowOnline = if (blocked) false else checkCurrentConnectivity()
+            if (blocked && lastNetwork == network) {
+                lastNetwork = null
+            }
+            _isOnline.value = nowOnline
             _isConstrainedNetwork.value = checkConstrainedNetwork()
+            if (!wasOnline && nowOnline) {
+                lastNetwork = network
+                MediaCacheProvider.evictIdleStreamConnections()
+                onConnectionReset?.invoke()
+                _networkEpoch.update { it + 1L }
+            }
         }
     }
 

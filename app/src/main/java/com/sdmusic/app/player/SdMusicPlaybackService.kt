@@ -75,6 +75,7 @@ interface PlaybackActionDelegate {
     fun isRecoveryPending(): Boolean = false
     fun isErrorRecoveryPending(): Boolean = false
     fun isAwaitingPlaybackStart(): Boolean = false
+    fun isExpectingBackgroundKeepAlive(): Boolean = false
     fun hasActiveListenTogetherRoom(): Boolean = false
     fun isListenTogetherGuestLocked(): Boolean = false
     fun isLocalOrFullyCachedPlayback(): Boolean = false
@@ -103,6 +104,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var stoppedForTaskRemoval = false
     @Volatile
     private var isServiceExplicitlyStarted = false
+    @Volatile
+    private var isForegroundPromoted = false
     @Volatile
     internal var awaitingSystemStartForeground: Boolean = false
     @Volatile
@@ -180,11 +183,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     delegate.hasActiveQueue() &&
                         (rawPlayer.playWhenReady || delegate.isUserPaused() != true)
                     ))
-            val shouldStayActive = isTransitioning || isBufferingRecovering || isAwaitingStart || awaitingNextOnEnd || (
-                hasLoadedActiveTrack &&
-                    rawPlayer.playWhenReady &&
-                    rawPlayer.playbackState != Player.STATE_ENDED
-                )
+            val expectingKeepAlive = delegate?.isExpectingBackgroundKeepAlive() == true
+            val shouldStayActive = isTransitioning || isBufferingRecovering || isAwaitingStart || awaitingNextOnEnd ||
+                expectingKeepAlive || (
+                    hasLoadedActiveTrack &&
+                        rawPlayer.playWhenReady &&
+                        rawPlayer.playbackState != Player.STATE_ENDED
+                    )
             if (!shouldStayActive) {
                 releaseBackgroundLocksSafe()
                 return
@@ -280,6 +285,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 ServiceCompat.startForeground(this, PLAYBACK_NOTIFICATION_ID, notification, fgsType)
             }
             if (fgResult.isSuccess) {
+                isForegroundPromoted = true
+                awaitingSystemStartForeground = false
                 directRepostCount += 1
                 lastDirectRepostUsedNotifyFallback = false
                 clearPendingRecoveryIfNotificationActive(applicationContext)
@@ -752,23 +759,31 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private fun ensureForegroundNotificationNow() {
         val session = mediaSession ?: return
         val player = session.player
+        val rawPlayer = unwrapPlayer(player) ?: player
 
-        // When a MediaItem is already loaded (e.g., skipping Next/Previous from lock screen),
-        // delegate directly to Media3's MediaStyle notification so we never overwrite it with
-        // a plain placeholder notification and cause lock-screen media controls to flicker.
-        if (player.mediaItemCount > 0) {
+        // Only rely solely on Media3's MediaStyle pipeline when items are loaded and not idle;
+        // otherwise promote foreground synchronously via ServiceCompat.startForeground below so
+        // Android 12+ never throws ForegroundServiceDidNotStartInTimeException.
+        if (player.mediaItemCount > 0 && rawPlayer.playbackState != Player.STATE_IDLE) {
             val updated = runCatching { onUpdateNotification(session, true) }.isSuccess
             if (updated && hasActivePlaybackNotification(applicationContext)) {
+                isForegroundPromoted = true
+                awaitingSystemStartForeground = false
                 clearPendingRecoveryIfNotificationActive(applicationContext)
                 return
             }
-            if (updated) {
+            if (updated && isForegroundPromoted) {
+                awaitingSystemStartForeground = false
                 scheduleNotificationVerify()
                 return
             }
+        } else if (player.mediaItemCount > 0) {
+            // Best-effort MediaStyle build before synchronous fallback
+            runCatching { onUpdateNotification(session, true) }
         }
 
-        val notification = buildPlaceholderNotification(player)
+        val notification = (lastPostedMediaNotification?.let { applyPinnedFlags(it) })
+            ?: buildPlaceholderNotification(player)
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         } else {
@@ -777,6 +792,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         runCatching {
             ServiceCompat.startForeground(this, PLAYBACK_NOTIFICATION_ID, notification, fgsType)
         }.onSuccess {
+            isForegroundPromoted = true
             awaitingSystemStartForeground = false
             clearPendingRecoveryIfNotificationActive(applicationContext)
         }.onFailure {
@@ -895,7 +911,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
         lastNotificationDispatchElapsedMs = nowElapsedMs
         super.onUpdateNotification(session, keepForeground)
-        if (keepForeground) {
+        if (keepForeground && (hasActivePlaybackNotification(applicationContext) || isForegroundPromoted)) {
+            isForegroundPromoted = true
             awaitingSystemStartForeground = false
         }
         clearPendingRecoveryIfNotificationActive(applicationContext)
@@ -980,6 +997,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         if (!shouldKeepPlaybackWhenAppClosed() && !hasActiveRoom) {
             stoppedForTaskRemoval = true
             isServiceExplicitlyStarted = false
+            isForegroundPromoted = false
             clearPendingNotificationWork()
             cancelKeepAliveTick()
             releaseBackgroundLocksSafe()
@@ -1087,6 +1105,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             activeService = null
         }
         isServiceExplicitlyStarted = false
+        isForegroundPromoted = false
         _activePlayerFlow.value = null
         _audioSessionIdFlow.value = 0
         mediaSession?.run {
@@ -1267,6 +1286,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             if (!isInternalPlay) {
                 delegate?.onExternalPlayFromSession()
             }
+            if (!isInternalPlay && delegate?.isTransitioningTrack() == true) {
+                // Keep outgoing track muted while next track stream resolves; onExternalPlayFromSession
+                // already armed expectingAutoPlay = true so the incoming stream starts cleanly.
+                return
+            }
             if (delegate?.isTransitioningTrack() != true) {
                 rawPlayer.volume = 1f
             }
@@ -1277,7 +1301,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             } else if (!isInternalPlay && (realState == STATE_IDLE || realError != null) && delegate?.hasActiveTrack() == true) {
                 delegate.resumeOrRetryFromSession()
             } else if (realState == STATE_ENDED) {
-                seekTo(0L)
+                super.seekTo(0L)
                 super.play()
             } else {
                 super.play()
