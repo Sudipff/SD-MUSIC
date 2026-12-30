@@ -225,6 +225,11 @@ class ProfileMenuAndNotificationsTest {
         composeRule.onNodeWithText("New update: SD MUSIC v3.0.0").assertIsDisplayed()
         composeRule.onNodeWithTag("notification_item_release_3.0.0").performClick()
         assertEquals("release_3.0.0", markedItemId)
+        composeRule.onNode(
+            androidx.compose.ui.test.hasText("Major performance improvements and updated playback controls.") and
+                androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog())
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("If you enjoy SD MUSIC, please give a star on my GitHub repo.").assertIsDisplayed()
         composeRule.onNodeWithText("Open release").assertIsDisplayed()
     }
 }

@@ -47,6 +47,7 @@ import com.sdmusic.app.data.personalization.UserTasteProfile
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.repository.MusicRepository
+import com.sdmusic.app.data.update.AppNotificationCategory
 import com.sdmusic.app.data.update.AppNotificationItem
 import com.sdmusic.app.data.update.AppNotificationStore
 import com.sdmusic.app.data.update.AppNotificationUiState
@@ -795,6 +796,10 @@ class MusicViewModel(
     }
 
     fun handleNotificationAction(item: AppNotificationItem, onOpenExternalUrl: (String) -> Unit) {
+        if (item.category == AppNotificationCategory.APP_RELEASE) {
+            onOpenExternalUrl("https://github.com/Sudipff/SD-MUSIC")
+            return
+        }
         val status = appUpdateManager.uiState.value.status
         val matchingVersion = item.versionName?.trim()
         val activeManifestVersion = when (status) {

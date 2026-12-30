@@ -126,4 +126,6 @@
     <string name="notification_retention_note">Notifications are automatically removed after 7 days.</string>
     <string name="notification_view_details">Open release</string>
     <string name="notification_close">Close</string>
+    <string name="notification_release_github_star_note">If you enjoy SD MUSIC, please give a star on my GitHub repo.</string>
+    <string name="contact_unavailable_now">Unavailable now</string>
 </resources>

@@ -2,6 +2,7 @@ package com.sdmusic.app.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -385,6 +386,7 @@ fun HelpFeedbackDialog(
 ) {
     val context = LocalContext.current
     val appVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
+    val unavailableMessage = stringResource(R.string.contact_unavailable_now)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -419,13 +421,7 @@ fun HelpFeedbackDialog(
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
                         .clickable {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                    data = Uri.parse("mailto:sudipdebnathgff1@gmail.com")
-                                    putExtra(Intent.EXTRA_SUBJECT, "SD Music Feedback & Support (v$appVersion)")
-                                }
-                                context.startActivity(intent)
-                            }
+                            Toast.makeText(context, unavailableMessage, Toast.LENGTH_SHORT).show()
                         }
                         .testTag("help_feedback_email_row")
                 ) {
@@ -456,7 +452,7 @@ fun HelpFeedbackDialog(
                                 maxLines = 1
                             )
                             Text(
-                                text = "sudipdebnathgff1@gmail.com",
+                                text = unavailableMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -465,7 +461,7 @@ fun HelpFeedbackDialog(
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open",
+                            contentDescription = unavailableMessage,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -542,11 +538,7 @@ fun HelpFeedbackDialog(
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
                         .clickable {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1E1F95fzxM/"))
-                                )
-                            }
+                            Toast.makeText(context, unavailableMessage, Toast.LENGTH_SHORT).show()
                         }
                         .testTag("help_feedback_facebook_row")
                 ) {
@@ -577,7 +569,7 @@ fun HelpFeedbackDialog(
                                 maxLines = 1
                             )
                             Text(
-                                text = "Connect on Facebook",
+                                text = unavailableMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -585,7 +577,7 @@ fun HelpFeedbackDialog(
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open",
+                            contentDescription = unavailableMessage,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )

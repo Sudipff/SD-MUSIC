@@ -6,6 +6,7 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1011,6 +1012,7 @@ fun SettingsScreen(
                                         }
 
                                         // Facebook Row
+                                        val contactUnavailableMsg = stringResource(R.string.contact_unavailable_now)
                                         Surface(
                                             shape = RoundedCornerShape(16.dp),
                                             color = colors.searchBg,
@@ -1018,10 +1020,7 @@ fun SettingsScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    runCatching {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1E1F95fzxM/"))
-                                                        context.startActivity(intent)
-                                                    }
+                                                    Toast.makeText(context, contactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                                 }
                                         ) {
                                             Row(
@@ -1055,7 +1054,7 @@ fun SettingsScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = "Facebook profile",
+                                                        text = contactUnavailableMsg,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = colors.textSecondary,
                                                         maxLines = 1
@@ -1063,7 +1062,7 @@ fun SettingsScreen(
                                                 }
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                    contentDescription = "Open",
+                                                    contentDescription = contactUnavailableMsg,
                                                     tint = colors.textSecondary,
                                                     modifier = Modifier.size(18.dp)
                                                 )
@@ -1078,13 +1077,7 @@ fun SettingsScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    runCatching {
-                                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                                            data = Uri.parse("mailto:sudipdebnathgff1@gmail.com")
-                                                            putExtra(Intent.EXTRA_SUBJECT, "SD Music Feedback & Support")
-                                                        }
-                                                        context.startActivity(intent)
-                                                    }
+                                                    Toast.makeText(context, contactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                                 }
                                         ) {
                                             Row(
@@ -1118,7 +1111,7 @@ fun SettingsScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = "sudipdebnathgff1@gmail.com",
+                                                        text = contactUnavailableMsg,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = colors.textSecondary,
                                                         maxLines = 1,
@@ -1127,7 +1120,7 @@ fun SettingsScreen(
                                                 }
                                                 Icon(
                                                     imageVector = Icons.Rounded.ChevronRight,
-                                                    contentDescription = "Open",
+                                                    contentDescription = contactUnavailableMsg,
                                                     tint = colors.textSecondary,
                                                     modifier = Modifier.size(20.dp)
                                                 )
@@ -1670,6 +1663,7 @@ fun SettingsScreen(
                         }
 
                         // Facebook Row
+                        val dialogContactUnavailableMsg = stringResource(R.string.contact_unavailable_now)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = colors.searchBg,
@@ -1677,10 +1671,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1E1F95fzxM/"))
-                                        context.startActivity(intent)
-                                    }
+                                    Toast.makeText(context, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                 }
                         ) {
                             Row(
@@ -1714,7 +1705,7 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Facebook profile",
+                                        text = dialogContactUnavailableMsg,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                         maxLines = 1
@@ -1722,7 +1713,7 @@ fun SettingsScreen(
                                 }
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Open",
+                                    contentDescription = dialogContactUnavailableMsg,
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -1737,13 +1728,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                            data = Uri.parse("mailto:sudipdebnathgff1@gmail.com")
-                                            putExtra(Intent.EXTRA_SUBJECT, "SD Music Feedback & Support")
-                                        }
-                                        context.startActivity(intent)
-                                    }
+                                    Toast.makeText(context, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                 }
                         ) {
                             Row(
@@ -1777,7 +1762,7 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "sudipdebnathgff1@gmail.com",
+                                        text = dialogContactUnavailableMsg,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                         maxLines = 1,
@@ -1786,7 +1771,7 @@ fun SettingsScreen(
                                 }
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "Open",
+                                    contentDescription = dialogContactUnavailableMsg,
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )

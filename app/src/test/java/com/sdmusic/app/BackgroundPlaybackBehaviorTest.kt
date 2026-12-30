@@ -2150,6 +2150,121 @@ class BackgroundPlaybackBehaviorTest {
         }
     }
 
+    @Test
+    fun onStartCommand_setsAwaitingSystemStartForeground_andBypassesNotificationCoalescing() {
+        val delegate = RecordingPlaybackDelegate(transitioning = true, activeTrack = true)
+        val service = createTestService(delegate)
+        service.notificationMinUpdateIntervalMs = 5_000L
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song1.mp3"))
+        player.prepare()
+        player.playWhenReady = true
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.notify(
+            SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID,
+            Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_sd_music)
+                .setContentTitle("Song 1")
+                .setOngoing(true)
+                .build()
+        )
+        val sessionField = SdMusicPlaybackService::class.java.getDeclaredField("mediaSession").apply { isAccessible = true }
+        val session = sessionField.get(service) as MediaSession
+
+        // First update starts the 5s coalescing window
+        service.onUpdateNotification(session, true)
+        val coalescedBefore = service.transitionNotificationCoalescedCount
+        val callsBefore = service.updateNotificationCalls
+
+        // New startForegroundService command must bypass coalescing so Android never throws FGS timeout
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+        service.onStartCommand(
+            Intent(context, TestablePlaybackService::class.java).apply {
+                action = SdMusicPlaybackService.ACTION_START_FOREGROUND_PLAYBACK
+            },
+            0,
+            42
+        )
+
+        assertEquals(coalescedBefore, service.transitionNotificationCoalescedCount)
+        assertEquals(callsBefore + 1, service.updateNotificationCalls)
+        assertFalse(service.awaitingSystemStartForeground)
+    }
+
+    @Test
+    fun dismissNotificationNow_doesNotCancelNotificationWhenPlaybackIsActive() {
+        val delegate = RecordingPlaybackDelegate(transitioning = false, activeTrack = true, awaitingPlaybackStart = true)
+        val service = createTestService(delegate)
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        val seed = Notification.Builder(context, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle("Active Track")
+            .setOngoing(true)
+            .build()
+        nm.notify(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID, seed)
+
+        val dismissMethod = SdMusicPlaybackService::class.java.getDeclaredMethod("dismissNotificationNow")
+            .apply { isAccessible = true }
+        dismissMethod.invoke(service)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertNotNull(Shadows.shadowOf(nm).getNotification(SdMusicPlaybackService.PLAYBACK_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun keepAlive_staysActiveWhenDelegateIsAwaitingPlaybackStart() {
+        val delegate = RecordingPlaybackDelegate(
+            transitioning = false,
+            activeTrack = true,
+            awaitingPlaybackStart = true
+        )
+        val service = createTestService(delegate)
+        service.keepAliveIntervalMs = 40L
+        service.wakeLockAcquireCount = 0
+
+        val keepAliveField = SdMusicPlaybackService::class.java.getDeclaredField("keepAliveRunnable")
+            .apply { isAccessible = true }
+        val keepAlive = keepAliveField.get(service) as Runnable
+        keepAlive.run()
+        val acquiresAfterFirstTick = service.wakeLockAcquireCount
+        assertTrue(acquiresAfterFirstTick >= 1)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(70L, TimeUnit.MILLISECONDS)
+        assertTrue(service.wakeLockAcquireCount > acquiresAfterFirstTick)
+    }
+
+    @Test
+    fun removeFailedTracks_doesNotStopSoloTrackThatIsActivelyPlaying() {
+        val controller = com.sdmusic.app.player.MusicPlayerController(
+            context = context,
+            repository = com.sdmusic.app.data.repository.MusicRepository()
+        )
+        try {
+            val solo = com.sdmusic.app.data.model.QueueTrack("dQw4w9WgXcQ", "Playing Song", "Artist", durationSeconds = 180)
+            val staleNext = com.sdmusic.app.data.model.QueueTrack("9bZkp7q19f0", "Bad Next", "Artist 2", durationSeconds = 200)
+            val stateField = controller.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<com.sdmusic.app.player.MusicPlayerUiState>
+            stateFlow.value = stateFlow.value.copy(
+                queue = listOf(solo, staleNext),
+                currentTrackIndex = 0,
+                activeTrack = solo,
+                isPlaying = true,
+                isPlayableReady = true,
+                playbackError = null
+            )
+
+            controller.removeFailedTracks(setOf(solo.videoId, staleNext.videoId), advanceIfActiveFailed = true)
+
+            assertEquals(solo.videoId, controller.state.value.activeTrack?.videoId)
+            assertEquals(listOf(solo), controller.state.value.queue)
+            assertTrue(controller.state.value.isPlaying)
+        } finally {
+            controller.release()
+        }
+    }
+
     private fun createTestService(delegate: PlaybackActionDelegate): TestablePlaybackService {
         val controller = Robolectric.buildService(TestablePlaybackService::class.java)
         activeServiceController = controller
