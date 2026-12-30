@@ -103,6 +103,10 @@ import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
+import com.sdmusic.app.SdMusicApplication
+import com.sdmusic.app.ui.viewmodel.AnalyticsViewModel
 import com.sdmusic.app.ui.viewmodel.ConnectivityPromptMode
 import com.sdmusic.app.ui.viewmodel.MusicScreen
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
@@ -155,7 +159,10 @@ private fun <T, R> StateFlow<T>.collectSliceWithLifecycle(
 }
 
 @Composable
-fun SdMusicApp(viewModel: MusicViewModel) {
+fun SdMusicApp(
+    viewModel: MusicViewModel,
+    analyticsViewModel: AnalyticsViewModel? = null
+) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
@@ -212,6 +219,7 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                 predictiveBackProgress = 0f
             }
             if (event == Lifecycle.Event.ON_STOP) {
+                analyticsViewModel?.flushPendingDuration()
                 viewModel.flushPendingPlayDuration()
             }
         }
@@ -436,7 +444,10 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                                 when (screen) {
                                     is MusicScreen.Home -> HomeScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
-                                    is MusicScreen.Analytics -> AnalyticsScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Analytics -> AnalyticsScreenRoute(
+                                        viewModel = viewModel,
+                                        analyticsViewModel = analyticsViewModel
+                                    )
                                     is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
                                     is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
@@ -684,30 +695,54 @@ private fun MixScreenRoute(viewModel: MusicViewModel) {
 }
 
 @Composable
-private fun AnalyticsScreenRoute(viewModel: MusicViewModel) {
+private fun AnalyticsScreenRoute(
+    viewModel: MusicViewModel,
+    analyticsViewModel: AnalyticsViewModel? = null
+) {
+    val context = LocalContext.current
+    val storeOwner = remember(context) { context.findActivity() as? ViewModelStoreOwner }
+    val resolvedAnalyticsVm = analyticsViewModel ?: remember(context, storeOwner) {
+        val app = context.applicationContext as? SdMusicApplication
+        if (app != null && storeOwner != null) {
+            ViewModelProvider(
+                storeOwner,
+                AnalyticsViewModel.Factory(
+                    analyticsRepository = app.analyticsRepository,
+                    userLibraryRepository = app.userLibraryRepository
+                )
+            )[AnalyticsViewModel::class.java]
+        } else {
+            null
+        }
+    }
+
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
-    val range by viewModel.analyticsRange.collectAsStateWithLifecycle()
-    val periodOffset by viewModel.analyticsPeriodOffset.collectAsStateWithLifecycle()
 
-    val snapshot by produceState(
-        initialValue = ListeningAnalyticsEngine.compute(
-            events = libraryState.listeningEvents,
-            historyFallback = libraryState.history,
-            range = range,
-            periodOffset = periodOffset
-        ),
-        key1 = libraryState.listeningEvents,
-        key2 = libraryState.history,
-        key3 = Pair(range, periodOffset)
-    ) {
-        value = withContext(Dispatchers.Default) {
-            ListeningAnalyticsEngine.compute(
+    val snapshot by if (resolvedAnalyticsVm != null) {
+        resolvedAnalyticsVm.snapshot.collectAsStateWithLifecycle()
+    } else {
+        val range by viewModel.analyticsRange.collectAsStateWithLifecycle()
+        val periodOffset by viewModel.analyticsPeriodOffset.collectAsStateWithLifecycle()
+        produceState(
+            initialValue = ListeningAnalyticsEngine.compute(
                 events = libraryState.listeningEvents,
                 historyFallback = libraryState.history,
                 range = range,
                 periodOffset = periodOffset
-            )
+            ),
+            key1 = libraryState.listeningEvents,
+            key2 = libraryState.history,
+            key3 = Pair(range, periodOffset)
+        ) {
+            value = withContext(Dispatchers.Default) {
+                ListeningAnalyticsEngine.compute(
+                    events = libraryState.listeningEvents,
+                    historyFallback = libraryState.history,
+                    range = range,
+                    periodOffset = periodOffset
+                )
+            }
         }
     }
 
@@ -719,8 +754,8 @@ private fun AnalyticsScreenRoute(viewModel: MusicViewModel) {
             if (isError) viewModel.showErrorNotice(msg) else viewModel.showNotice(msg)
         },
         onBack = viewModel::openHomeTab,
-        onSelectRange = viewModel::setAnalyticsRange,
-        onStepPeriod = viewModel::stepAnalyticsPeriod,
+        onSelectRange = resolvedAnalyticsVm?.let { vm -> vm::selectRange } ?: viewModel::setAnalyticsRange,
+        onStepPeriod = resolvedAnalyticsVm?.let { vm -> vm::stepPeriod } ?: viewModel::stepAnalyticsPeriod,
         onPlayTrack = { track ->
             val queue = snapshot.topTracks.map { it.track }.ifEmpty { listOf(track) }
             val startIdx = queue.indexOfFirst { it.videoId == track.videoId }.takeIf { it >= 0 } ?: 0

@@ -9,6 +9,8 @@ import com.sdmusic.app.core.config.RuntimeConfigManager
 import com.sdmusic.app.core.network.NetworkMonitor
 import com.sdmusic.app.core.security.RuntimeSecurityGuard
 import com.sdmusic.app.core.security.SecurityPosture
+import com.sdmusic.app.data.analytics.AnalyticsRepository
+import com.sdmusic.app.data.analytics.local.AnalyticsDatabase
 import com.sdmusic.app.data.auth.FirebaseAuthClient
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
 import com.sdmusic.app.data.firestore.FirestoreLikedTracksRepository
@@ -111,6 +113,17 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         UserLibraryRepository(this, sharedHttpClient)
     }
 
+    val analyticsDatabase: AnalyticsDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AnalyticsDatabase.getInstance(this)
+    }
+
+    val analyticsRepository: AnalyticsRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AnalyticsRepository(
+            appContext = this,
+            dao = analyticsDatabase.analyticsDao()
+        )
+    }
+
     val offlineDownloadManager: OfflineDownloadManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         OfflineDownloadManager(this, sharedHttpClient, musicRepository, userLibraryRepository)
     }
@@ -121,7 +134,9 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             repository = musicRepository,
             networkMonitor = networkMonitor,
             offlineDownloadManager = offlineDownloadManager
-        )
+        ).also { controller ->
+            analyticsRepository.attachPlayerController(controller)
+        }
     }
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

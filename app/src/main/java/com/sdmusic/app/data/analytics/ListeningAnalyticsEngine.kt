@@ -92,15 +92,20 @@ object ListeningAnalyticsEngine {
         range: AnalyticsTimeRange,
         periodOffset: Int = 0,
         nowMs: Long = System.currentTimeMillis(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        earliestTimestampMsOverride: Long? = null
     ): ListeningAnalyticsSnapshot {
         val normalizedOffset = periodOffset.coerceAtLeast(0)
         val sourceEvents = rememberEffectiveEvents(events, historyFallback)
             .sortedByDescending { it.timestampMs }
 
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-        val earliestDate = sourceEvents.lastOrNull()?.let {
-            Instant.ofEpochMilli(it.timestampMs).atZone(zoneId).toLocalDate()
+        val resolvedEarliestMs = listOfNotNull(
+            sourceEvents.lastOrNull()?.timestampMs,
+            earliestTimestampMsOverride
+        ).minOrNull()
+        val earliestDate = resolvedEarliestMs?.let {
+            Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate()
         } ?: today
 
         val (startDate, endDate, prevStartDate, prevEndDate) = resolveWindow(
@@ -277,7 +282,59 @@ object ListeningAnalyticsEngine {
             genres = genres,
             genreCoveragePct = genreCoveragePct,
             dailyBars = dailyBars,
-            hasAnyData = sourceEvents.isNotEmpty()
+            hasAnyData = sourceEvents.isNotEmpty() || earliestTimestampMsOverride != null
+        )
+    }
+
+    data class TimeRangeBounds(
+        val currentStartMs: Long,
+        val currentEndMs: Long,
+        val queryStartMs: Long,
+        val queryEndMs: Long,
+        val supportStartMs: Long,
+        val supportEndMs: Long
+    )
+
+    fun resolveTimeRangeBounds(
+        range: AnalyticsTimeRange,
+        periodOffset: Int = 0,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        earliestTimestampMs: Long? = null
+    ): TimeRangeBounds {
+        val normalizedOffset = periodOffset.coerceAtLeast(0)
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val earliestDate = earliestTimestampMs?.let {
+            Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate()
+        } ?: today
+        val (startDate, endDate, prevStartDate, _) = resolveWindow(
+            today = today,
+            earliestDate = earliestDate,
+            range = range,
+            offset = normalizedOffset
+        )
+        val currentStartMs = startDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val currentEndMs = endDate.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli() - 1L
+        val queryStartMs = (prevStartDate ?: startDate).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val queryEndMs = currentEndMs
+
+        val mondayOfCurrentWeek = today.minusDays((today.dayOfWeek.value - 1).toLong())
+        val calendarStart = mondayOfCurrentWeek.minusWeeks((CALENDAR_WEEKS - 1).toLong())
+        val activeYear = endDate.year
+        val yearStart = LocalDate.of(activeYear, 1, 1)
+        val yearEnd = LocalDate.of(activeYear, 12, 31)
+        val supportStart = minOf(calendarStart, yearStart)
+        val supportEnd = maxOf(today, yearEnd)
+
+        val supportStartMs = supportStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val supportEndMs = supportEnd.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli() - 1L
+        return TimeRangeBounds(
+            currentStartMs = currentStartMs,
+            currentEndMs = currentEndMs,
+            queryStartMs = queryStartMs,
+            queryEndMs = queryEndMs,
+            supportStartMs = supportStartMs,
+            supportEndMs = supportEndMs
         )
     }
 

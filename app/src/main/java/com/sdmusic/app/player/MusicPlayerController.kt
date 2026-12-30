@@ -139,12 +139,14 @@ class MusicPlayerController(
     private val sessionStore: PlaybackSessionStore? = PlaybackSessionStore(context)
 ) : PlaybackActionDelegate {
     var onTrackStarted: ((QueueTrack) -> Unit)? = null
+    var onAnalyticsTrackStarted: ((QueueTrack) -> Unit)? = null
     var onTrackFailed: ((QueueTrack, PlaybackError, String?) -> Unit)? = null
     var onHostPlaybackEvent: ((HostPlaybackSyncEvent) -> Unit)? = null
     var onGuestTrackReadyForSync: ((String) -> Unit)? = null
     var onGuestBlockedAction: ((String, () -> Unit) -> Unit)? = null
     var hasActiveListenTogetherRoomProvider: (() -> Boolean)? = null
     var onTaskRemovedListener: (() -> Unit)? = null
+    var onAnalyticsTaskRemoved: (() -> Unit)? = null
     @Volatile
     var isListenTogetherGuest: Boolean = false
     @Volatile
@@ -1838,6 +1840,7 @@ class MusicPlayerController(
 
     override fun stopPlaybackOnTaskRemoved() {
         onTaskRemovedListener?.invoke()
+        onAnalyticsTaskRemoved?.invoke()
         persistPlaybackSession(commitImmediately = true)
         stopAndDismissPlayer(clearPersistedSession = false, markPausedForTaskRemoval = true)
         controllerReconnectJob?.cancel()
@@ -2378,6 +2381,7 @@ class MusicPlayerController(
         )
 
         onTrackStarted?.invoke(track)
+        onAnalyticsTrackStarted?.invoke(track)
 
         val skipLyricsFetch = isLyricsDeleted?.invoke(track.videoId) == true
         val nextSequence = ++trackChangeSequenceCounter
@@ -4340,6 +4344,7 @@ class MusicPlayerController(
             }
         }
         onTrackStarted?.invoke(nextTrack)
+        onAnalyticsTrackStarted?.invoke(nextTrack)
         persistPlaybackSession(commitImmediately = false)
         if (isAppInForeground && !SdMusicPlaybackService.isServiceExplicitlyStarted()) {
             SdMusicPlaybackService.promoteServiceStartedIfNeeded(context, nextTrack.title, nextTrack.artist)
@@ -5264,6 +5269,7 @@ class MusicPlayerController(
                 active.volume = 1f
                 playPlayerInternally(active, setPlayWhenReady = true)
             }
+            st.activeTrack?.let { onAnalyticsTrackStarted?.invoke(it) }
             SdMusicPlaybackService.refreshNotification()
             emitHostSync(
                 action = ListenTogetherSyncAction.PLAY,

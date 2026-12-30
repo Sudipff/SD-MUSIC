@@ -24,6 +24,7 @@ import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.motion.AdaptiveRefreshRateHelper
 import com.sdmusic.app.ui.screens.SdMusicApp
 import com.sdmusic.app.ui.theme.SdMusicTheme
+import com.sdmusic.app.ui.viewmodel.AnalyticsViewModel
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
 
 open class MainActivity : ComponentActivity() {
@@ -61,6 +62,14 @@ open class MainActivity : ComponentActivity() {
         )
     }
 
+    private val analyticsViewModel: AnalyticsViewModel by viewModels {
+        val app = application as SdMusicApplication
+        AnalyticsViewModel.Factory(
+            analyticsRepository = app.analyticsRepository,
+            userLibraryRepository = app.userLibraryRepository
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -78,7 +87,10 @@ open class MainActivity : ComponentActivity() {
                 liquidGlassIntensity = liquidGlassIntensity,
                 liquidGlassOpacity = liquidGlassOpacity
             ) {
-                SdMusicApp(viewModel = musicViewModel)
+                SdMusicApp(
+                    viewModel = musicViewModel,
+                    analyticsViewModel = analyticsViewModel
+                )
             }
         }
         window.decorView.post {
@@ -113,6 +125,8 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        analyticsViewModel.flushPendingDuration()
+        musicViewModel.flushPendingPlayDuration(useDetachedScope = true)
         musicViewModel.persistPlaybackSession(commitImmediately = false)
         val st = musicViewModel.playerState.value
         val activeTrack = st.activeTrack
@@ -125,12 +139,16 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        analyticsViewModel.flushPendingDuration()
+        musicViewModel.flushPendingPlayDuration(useDetachedScope = true)
         musicViewModel.persistPlaybackSession(commitImmediately = false)
         musicViewModel.onAppEnteredBackground()
         super.onStop()
     }
 
     override fun onDestroy() {
+        analyticsViewModel.flushPendingDuration()
+        musicViewModel.flushPendingPlayDuration(useDetachedScope = true)
         musicViewModel.persistPlaybackSession(commitImmediately = false)
         super.onDestroy()
     }
