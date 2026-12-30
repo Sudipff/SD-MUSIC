@@ -35,7 +35,9 @@ import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.ImmersivePlaylistHeroHeader
 import com.sdmusic.app.ui.components.ImmersivePlaylistTrackRow
 import com.sdmusic.app.ui.components.PlaylistFloatingGlassTopBar
-import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
+import com.sdmusic.app.ui.components.RouteSkeletonLoader
+import com.sdmusic.app.ui.components.RouteSkeletonSpec
+import com.sdmusic.app.ui.components.SkeletonRouteKey
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
 import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
@@ -195,13 +197,16 @@ fun PlaylistDetailScreen(
         ) { state ->
             when (state) {
                 0 -> {
-                    ShimmerDetailScreenSkeleton(
-                        isCircleHero = false,
-                        heroArtSize = heroArtSize,
-                        hPad = hPad,
-                        headerTopPad = effectiveHeaderTopPad,
-                        bottomPad = bottomPad,
-                        maxContentWidth = responsive.detailMaxWidth
+                    RouteSkeletonLoader(
+                        route = SkeletonRouteKey.PLAYLIST,
+                        spec = RouteSkeletonSpec(
+                            route = SkeletonRouteKey.PLAYLIST,
+                            hPad = hPad,
+                            headerTopPad = effectiveHeaderTopPad,
+                            bottomPad = bottomPad,
+                            maxContentWidth = responsive.detailMaxWidth,
+                            heroSize = heroArtSize
+                        )
                     )
                 }
 

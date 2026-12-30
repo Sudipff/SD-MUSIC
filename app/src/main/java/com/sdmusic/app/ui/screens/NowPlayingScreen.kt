@@ -501,7 +501,6 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .testTag("now_playing_style_${activeStyle.value}"),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -516,7 +515,7 @@ fun NowPlayingScreen(
                 compactDeck -> 18.dp
                 else -> 22.dp
             }
-            val deckGap = if (isLandscapeSplit) 6.dp else if (compactDeck) 8.dp else 12.dp
+            val deckGap = if (isLandscapeSplit) 4.dp else if (compactDeck) 8.dp else 12.dp
             val transportSideBtn = if (compactDeck) 48.dp else 56.dp
             val transportSideIcon = if (isLandscapeSplit) 32.dp else if (compactDeck) 34.dp else 40.dp
             val playBtnSize = if (isLandscapeSplit) 56.dp else if (compactDeck) 60.dp else 68.dp
@@ -543,6 +542,7 @@ fun NowPlayingScreen(
                                         beatScale = beatPulse,
                                         isMediaTypeVideo = playerState.isMediaTypeVideo,
                                         videoPlaybackError = playerState.videoPlaybackError,
+                                        isLandscapeSplit = isLandscapeSplit,
                                         onNext = onNext,
                                         onPrevious = onPrevious,
                                         onAddToPlaylist = { onOpenAddToPlaylist(track) },
@@ -693,7 +693,10 @@ fun NowPlayingScreen(
                     modifier = deckContainerModifier
                         .then(swipeDownModifier)
                         .padding(horizontal = deckHPad)
-                        .padding(top = if (compactDeck) 6.dp else 10.dp, bottom = if (compactDeck) 6.dp else 10.dp),
+                        .padding(
+                            top = if (isLandscapeSplit) 2.dp else if (compactDeck) 6.dp else 10.dp,
+                            bottom = if (isLandscapeSplit) 0.dp else if (compactDeck) 6.dp else 10.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
                     if (activeStyle == NowPlayingStyle.APPLE_MUSIC) {
@@ -804,7 +807,7 @@ fun NowPlayingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = if (isLandscapeSplit) 2.dp else 4.dp),
+                            .padding(top = if (isLandscapeSplit) 0.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -922,7 +925,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = openSystemOutputPanel)
-                            .padding(vertical = 2.dp)
+                            .padding(vertical = if (isLandscapeSplit) 0.dp else 2.dp)
                             .testTag("np_output_device_label")
                     )
                 }
@@ -933,14 +936,16 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize()
-                        .padding(top = 18.dp, bottom = 4.dp, start = 12.dp, end = 12.dp),
+                        .padding(top = 12.dp, bottom = 0.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
                         modifier = Modifier
                             .weight(1.05f)
-                            .fillMaxHeight()
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (activeMode != NowPlayingMode.PLAYER) {
                             Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
@@ -980,6 +985,7 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 640.dp)
                         .fillMaxSize()
+                        .navigationBarsPadding()
                 ) {
                     // Non-player modes pad below drag handle and show compact track header
                     if (activeMode != NowPlayingMode.PLAYER) {
@@ -1157,6 +1163,7 @@ private fun ApplePlayerCoverStage(
     beatScale: Float,
     isMediaTypeVideo: Boolean,
     videoPlaybackError: Boolean,
+    isLandscapeSplit: Boolean = false,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -1217,24 +1224,39 @@ private fun ApplePlayerCoverStage(
             label = "apple_cover_swipe_transition",
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = 18.dp)
+                .padding(bottom = if (isLandscapeSplit) 0.dp else 18.dp)
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
                     val h = size.height.coerceAtLeast(1f)
-                    val handleBlendStop = (16.dp.toPx() / h).coerceIn(0.02f, 0.14f)
-                    val fullCrispStop = (52.dp.toPx() / h).coerceIn(handleBlendStop + 0.04f, 0.28f)
+                    val handleBlendStop = ((if (isLandscapeSplit) 12.dp.toPx() else 16.dp.toPx()) / h)
+                        .coerceIn(0.02f, 0.14f)
+                    val fullCrispStop = ((if (isLandscapeSplit) 34.dp.toPx() else 52.dp.toPx()) / h)
+                        .coerceIn(handleBlendStop + 0.04f, 0.28f)
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.00f to Color.Transparent,
                             handleBlendStop to Color.White.copy(alpha = 0.42f),
                             fullCrispStop to Color.White,
-                            0.60f to Color.White,
-                            0.84f to Color.White.copy(alpha = 0.28f),
+                            (if (isLandscapeSplit) 0.68f else 0.60f) to Color.White,
+                            (if (isLandscapeSplit) 0.88f else 0.84f) to Color.White.copy(alpha = 0.28f),
                             1.00f to Color.Transparent
                         ),
                         blendMode = BlendMode.DstIn
                     )
+                    if (isLandscapeSplit) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.06f to Color.White.copy(alpha = 0.50f),
+                                0.15f to Color.White,
+                                0.82f to Color.White,
+                                0.93f to Color.White.copy(alpha = 0.42f),
+                                1.00f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
                 }
         ) { target ->
             var frozenArtworkUrl by remember(target.videoId) { mutableStateOf(currentArtworkUrl) }
@@ -1337,7 +1359,10 @@ private fun ApplePlayerCoverStage(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isNarrow) 16.dp else 22.dp, vertical = if (isNarrow) 10.dp else 14.dp),
+                    .padding(
+                        horizontal = if (isLandscapeSplit) 14.dp else if (isNarrow) 16.dp else 22.dp,
+                        vertical = if (isLandscapeSplit) 6.dp else if (isNarrow) 10.dp else 14.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 2.dp else 4.dp)
             ) {

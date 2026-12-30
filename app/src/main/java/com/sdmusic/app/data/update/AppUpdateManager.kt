@@ -90,7 +90,8 @@ data class AppUpdateUiState(
     val showRestartDialog: Boolean = false,
     val isDownloadingInBackground: Boolean = false,
     val pendingInstallAfterPermission: Boolean = false,
-    val lastCheckedAtMs: Long? = null
+    val lastCheckedAtMs: Long? = null,
+    val lastCheckFailedAtMs: Long? = null
 )
 
 private fun cleanVersionName(raw: String): String {
@@ -113,8 +114,13 @@ class AppUpdateManager(
     private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
     private val currentVersionName: String = cleanVersionName(BuildConfig.VERSION_NAME),
     appContext: Context? = null,
-    private val supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray()
+    private val supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray(),
+    private val versionFileUrlProvider: (() -> String)? = null
 ) {
+    private fun currentVersionFileUrl(): String {
+        return versionFileUrlProvider?.invoke()?.takeIf { it.isNotBlank() } ?: versionFileUrl
+    }
+
     private val appCtx: Context? = appContext?.applicationContext
 
     private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
@@ -143,6 +149,10 @@ class AppUpdateManager(
     private val notificationLock = Any()
     @Volatile
     private var downloadNotificationFinalized: Boolean = false
+    @Volatile
+    private var cachedRecentReleases: List<AppReleaseSummary> = emptyList()
+    @Volatile
+    private var cachedRecentReleasesAtMs: Long = 0L
 
     var onInAppDownloadCompleteNotice: ((AppVersionManifest) -> Unit)? = null
     var onDownloadFailedNotice: ((String) -> Unit)? = null
@@ -229,10 +239,11 @@ class AppUpdateManager(
             }
             return currentStatus
         }
+        val activeEndpoint = currentVersionFileUrl()
         if (currentStatus is AppUpdateStatus.ReadyToInstall) {
             val fileExists = File(currentStatus.apkFilePath).let { it.exists() && it.length() > 0L }
             if (fileExists) {
-                val safeEndpoint = validateSafeHttpsUrl(versionFileUrl)
+                val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
                 if (safeEndpoint != null) {
                     val newerManifest = try {
                         withContext(Dispatchers.IO) { fetchVersionManifestWithFallback(safeEndpoint) }
@@ -281,11 +292,11 @@ class AppUpdateManager(
             return currentStatus
         }
 
-        val safeEndpoint = validateSafeHttpsUrl(versionFileUrl)
+        val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
         if (safeEndpoint == null) {
             val err = AppUpdateStatus.Error("Invalid update endpoint configuration.")
             if (isManual) {
-                _uiState.update { it.copy(status = err, lastCheckedAtMs = System.currentTimeMillis()) }
+                _uiState.update { it.copy(status = err, lastCheckFailedAtMs = System.currentTimeMillis()) }
             }
             return err
         }
@@ -326,7 +337,8 @@ class AppUpdateManager(
                             showReadyToInstallDialog = isManual,
                             showHomeInstallBanner = true,
                             showRestartDialog = false,
-                            lastCheckedAtMs = now
+                            lastCheckedAtMs = now,
+                            lastCheckFailedAtMs = null
                         )
                     }
                     return readyStatus
@@ -341,8 +353,12 @@ class AppUpdateManager(
                         status = status,
                         showUpdateDialog = !suppressedForSession,
                         showRestartDialog = false,
-                        lastCheckedAtMs = now
+                        lastCheckedAtMs = now,
+                        lastCheckFailedAtMs = null
                     )
+                }
+                if (!isAppInForeground) {
+                    notifyNewReleaseIfNeeded(resolvedManifest)
                 }
                 status
             } else {
@@ -353,7 +369,8 @@ class AppUpdateManager(
                         showUpdateDialog = false,
                         showReadyToInstallDialog = false,
                         showHomeInstallBanner = false,
-                        lastCheckedAtMs = now
+                        lastCheckedAtMs = now,
+                        lastCheckFailedAtMs = null
                     )
                 }
                 status
@@ -366,7 +383,7 @@ class AppUpdateManager(
             _uiState.update {
                 it.copy(
                     status = if (isManual) status else it.status.takeUnless { s -> s is AppUpdateStatus.Checking } ?: AppUpdateStatus.Idle,
-                    lastCheckedAtMs = System.currentTimeMillis()
+                    lastCheckFailedAtMs = System.currentTimeMillis()
                 )
             }
             status
@@ -884,6 +901,76 @@ class AppUpdateManager(
         }
     }
 
+    /**
+     * Posts a deduplicated system-level notification when a newer release version is available.
+     * Returns true if the notification was posted, false if skipped (same/older version, already
+     * notified, missing context, or notification permission not granted).
+     */
+    fun notifyNewReleaseIfNeeded(manifest: AppVersionManifest): Boolean {
+        val ctx = appCtx ?: return false
+        if (!hasNotificationPermission(ctx)) return false
+        val cleanVer = cleanVersionName(manifest.versionName)
+        if (cleanVer.isBlank()) return false
+        if (!isNewerVersion(
+                remoteCode = manifest.versionCode,
+                remoteName = cleanVer,
+                localCode = currentVersionCode,
+                localName = currentVersionName
+            )
+        ) {
+            return false
+        }
+
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastNotified = prefs.getString(KEY_LAST_NOTIFIED_RELEASE_VERSION, null)
+        if (lastNotified == cleanVer) return false
+
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        ensureUpdateNotificationChannel(ctx, nm)
+
+        val tapIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_APP_UPDATE_PROMPT, true)
+        }
+        val pi = PendingIntent.getActivity(
+            ctx,
+            NEW_RELEASE_NOTIFICATION_ID,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (manifest.mandatory) {
+            "Important update: SD MUSIC v$cleanVer"
+        } else {
+            "New update: SD MUSIC v$cleanVer"
+        }
+        val summaryLine = manifest.releaseNotes
+            .lineSequence()
+            .map { it.trim().removePrefix("-").removePrefix("*").trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?.take(140)
+            ?: "Tap to download the latest version of SD MUSIC."
+
+        val notification = NotificationCompat.Builder(ctx, UPDATE_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sd_music)
+            .setContentTitle(title)
+            .setContentText(summaryLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summaryLine))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
+        val posted = runCatching {
+            nm.notify(NEW_RELEASE_NOTIFICATION_ID, notification)
+            true
+        }.getOrDefault(false)
+        if (posted) {
+            prefs.edit().putString(KEY_LAST_NOTIFIED_RELEASE_VERSION, cleanVer).apply()
+        }
+        return posted
+    }
+
     private fun cancelUpdateNotification() {
         val ctx = appCtx ?: return
         synchronized(notificationLock) {
@@ -920,14 +1007,60 @@ class AppUpdateManager(
     private fun fetchVersionManifestWithFallback(url: String): AppVersionManifest {
         return try {
             fetchVersionManifest(url)
-        } catch (err: HttpNotFoundException) {
-            if (url.endsWith("/releases/latest", ignoreCase = true)) {
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            if (err is HttpNotFoundException && url.endsWith("/releases/latest", ignoreCase = true)) {
                 val listUrl = url.removeSuffix("/latest") + "?per_page=10"
-                fetchVersionManifest(listUrl)
-            } else {
-                throw err
+                try {
+                    return fetchVersionManifest(listUrl)
+                } catch (listErr: Exception) {
+                    if (listErr is CancellationException) throw listErr
+                    return fetchLatestVersionFromGitHubWebFallback(url) ?: throw listErr
+                }
             }
+            if (err is HttpRateLimitOrServerException || err is HttpNotFoundException) {
+                fetchLatestVersionFromGitHubWebFallback(url)?.let { return it }
+            }
+            throw err
         }
+    }
+
+    private fun fetchLatestVersionFromGitHubWebFallback(apiUrl: String): AppVersionManifest? {
+        val repoPath = extractGitHubRepoPath(apiUrl) ?: return null
+        val webLatestUrl = "https://github.com/$repoPath/releases/latest"
+        val request = Request.Builder()
+            .url(webLatestUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "SD-MUSIC-Android/$currentVersionName")
+            .head()
+            .build()
+        return runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val finalUrl = response.request.url.toString()
+                if (validateSafeHttpsUrl(finalUrl) == null) return@use null
+                if (!response.isSuccessful && response.code != 302 && response.code != 301) return@use null
+                val rawLocation = response.header("Location").orEmpty().ifBlank { finalUrl }
+                val tag = rawLocation.substringAfter("/releases/tag/", missingDelimiterValue = "")
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .trim()
+                if (tag.isBlank() || tag.equals("latest", ignoreCase = true)) return@use null
+                val cleanVer = cleanVersionName(tag)
+                val safeTagUrl = validateSafeHttpsUrl("https://github.com/$repoPath/releases/tag/$tag")
+                AppVersionManifest(
+                    versionCode = 0,
+                    versionName = cleanVer,
+                    updateUrl = safeTagUrl,
+                    apkDownloadUrl = null,
+                    apkFileName = null,
+                    apkSizeBytes = null,
+                    releaseNotes = "New version v$cleanVer is available on GitHub.",
+                    mandatory = false,
+                    minSupportedVersionCode = 0
+                )
+            }
+        }.getOrNull()
     }
 
     private fun fetchVersionManifest(url: String): AppVersionManifest {
@@ -953,6 +1086,9 @@ class AppUpdateManager(
             if (response.code == 404) {
                 throw HttpNotFoundException("No release found on GitHub yet (HTTP 404).")
             }
+            if (response.code == 403 || response.code == 429 || response.code >= 500) {
+                throw HttpRateLimitOrServerException("Update check failed (HTTP ${response.code}).")
+            }
             if (!response.isSuccessful) {
                 throw IllegalStateException("Update check failed (HTTP ${response.code}).")
             }
@@ -973,12 +1109,35 @@ class AppUpdateManager(
         val trimmed = rawJson.trim()
         if (trimmed.startsWith("[")) {
             val arr = JSONArray(trimmed)
+            var bestStable: AppVersionManifest? = null
+            var bestAny: AppVersionManifest? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optBoolean("draft", false)) continue
-                return parseGitHubReleaseObject(obj)
+                val candidate = parseGitHubReleaseObject(obj)
+                if (bestAny == null || isNewerVersion(
+                        remoteCode = candidate.versionCode,
+                        remoteName = candidate.versionName,
+                        localCode = bestAny.versionCode,
+                        localName = bestAny.versionName
+                    )
+                ) {
+                    bestAny = candidate
+                }
+                if (!obj.optBoolean("prerelease", false)) {
+                    if (bestStable == null || isNewerVersion(
+                            remoteCode = candidate.versionCode,
+                            remoteName = candidate.versionName,
+                            localCode = bestStable.versionCode,
+                            localName = bestStable.versionName
+                        )
+                    ) {
+                        bestStable = candidate
+                    }
+                }
             }
-            throw IllegalStateException("No published GitHub release available.")
+            return bestStable ?: bestAny
+                ?: throw IllegalStateException("No published GitHub release available.")
         }
 
         val json = JSONObject(trimmed)
@@ -1082,8 +1241,12 @@ class AppUpdateManager(
         )
     }
 
-    suspend fun fetchRecentReleases(limit: Int = 10): List<AppReleaseSummary> {
-        val safeEndpoint = validateSafeHttpsUrl(versionFileUrl) ?: return emptyList()
+    suspend fun fetchRecentReleases(limit: Int = 10, forceRefresh: Boolean = false): List<AppReleaseSummary> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedRecentReleases.isNotEmpty() && (now - cachedRecentReleasesAtMs) < 10L * 60L * 1000L) {
+            return cachedRecentReleases.take(limit)
+        }
+        val safeEndpoint = validateSafeHttpsUrl(currentVersionFileUrl()) ?: return emptyList()
         val listUrl = when {
             safeEndpoint.endsWith("/releases/latest", ignoreCase = true) ->
                 safeEndpoint.removeSuffix("/latest") + "?per_page=${limit.coerceIn(1, 20)}"
@@ -1091,7 +1254,7 @@ class AppUpdateManager(
             else -> return emptyList()
         }
         return withContext(Dispatchers.IO) {
-            runCatching {
+            val apiResult = runCatching {
                 val request = Request.Builder()
                     .url(listUrl)
                     .cacheControl(CacheControl.FORCE_NETWORK)
@@ -1112,7 +1275,77 @@ class AppUpdateManager(
                     parseGitHubReleaseSummaries(rawJson)
                 }
             }.getOrDefault(emptyList())
+
+            val resolved = if (apiResult.isNotEmpty()) {
+                apiResult
+            } else {
+                fetchRecentReleasesFromAtomFallback(safeEndpoint, limit)
+            }
+            if (resolved.isNotEmpty()) {
+                cachedRecentReleases = resolved
+                cachedRecentReleasesAtMs = System.currentTimeMillis()
+            }
+            resolved
         }
+    }
+
+    private fun fetchRecentReleasesFromAtomFallback(apiUrl: String, limit: Int): List<AppReleaseSummary> {
+        val repoPath = extractGitHubRepoPath(apiUrl) ?: return emptyList()
+        val atomUrl = "https://github.com/$repoPath/releases.atom"
+        val request = Request.Builder()
+            .url(atomUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("User-Agent", "SD-MUSIC-Android/$currentVersionName")
+            .header("Accept", "application/atom+xml, application/xml, text/xml")
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val rawXml = response.body?.string()?.takeIf { it.isNotBlank() && it.length <= MAX_MANIFEST_BYTES }
+                    ?: return@use emptyList()
+                parseGitHubReleasesAtom(rawXml).take(limit)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseGitHubReleasesAtom(xml: String): List<AppReleaseSummary> {
+        val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val titleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val updatedRegex = Regex("<updated>(.*?)</updated>", RegexOption.IGNORE_CASE)
+        val linkRegex = Regex("<link[^>]+href=\"([^\"]+)\"[^>]*>", RegexOption.IGNORE_CASE)
+        val contentRegex = Regex("<content[^>]*>(.*?)</content>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        return entryRegex.findAll(xml).mapNotNull { match ->
+            val entry = match.groupValues[1]
+            val link = linkRegex.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val safeLink = validateSafeHttpsUrl(link)
+            val tag = link.substringAfter("/releases/tag/", missingDelimiterValue = "")
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim()
+            val rawTitle = titleRegex.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val verSource = tag.ifBlank { rawTitle }
+            val cleanVer = cleanVersionName(verSource)
+            if (cleanVer.isBlank()) return@mapNotNull null
+            val updatedRaw = updatedRegex.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val publishedMs = parseIsoTimestampMs(updatedRaw) ?: System.currentTimeMillis()
+            val rawContent = contentRegex.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+                .replace(Regex("<[^>]+>"), " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(MAX_RELEASE_NOTES_LEN)
+            AppReleaseSummary(
+                versionName = cleanVer,
+                title = rawTitle.ifBlank { "New update: SD MUSIC v$cleanVer" },
+                releaseNotes = rawContent.ifBlank { "New version v$cleanVer is available." },
+                publishedAtMs = publishedMs,
+                releaseUrl = safeLink
+            )
+        }.toList()
     }
 
     internal fun parseGitHubReleaseSummaries(rawJson: String): List<AppReleaseSummary> {
@@ -1177,13 +1410,16 @@ class AppUpdateManager(
     )
 
     private class HttpNotFoundException(message: String) : IllegalStateException(message)
+    private class HttpRateLimitOrServerException(message: String) : IllegalStateException(message)
 
     companion object {
         const val GITHUB_LATEST_RELEASE_URL =
             "https://api.github.com/repos/Sudipff/SD-MUSIC/releases/latest"
         const val UPDATE_NOTIFICATION_CHANNEL_ID = "sd_music_app_updates"
         const val UPDATE_NOTIFICATION_ID = 1002
+        const val NEW_RELEASE_NOTIFICATION_ID = 1003
         const val EXTRA_OPEN_APP_UPDATE_INSTALL = "com.sdmusic.app.EXTRA_OPEN_APP_UPDATE_INSTALL"
+        const val EXTRA_OPEN_APP_UPDATE_PROMPT = "com.sdmusic.app.EXTRA_OPEN_APP_UPDATE_PROMPT"
         const val EXTRA_JUST_UPDATED = "com.sdmusic.app.EXTRA_JUST_UPDATED"
 
         private const val PREFS_NAME = "sd_music_app_update"
@@ -1196,6 +1432,7 @@ class AppUpdateManager(
         private const val KEY_APK_DOWNLOAD_URL = "apk_download_url"
         private const val KEY_MANDATORY = "mandatory"
         private const val KEY_JUST_UPDATED_VERSION = "just_updated_version"
+        private const val KEY_LAST_NOTIFIED_RELEASE_VERSION = "last_notified_release_version"
 
         private const val MAX_MANIFEST_BYTES = 256L * 1024L
         private const val MAX_VERSION_NAME_LEN = 32
@@ -1208,6 +1445,14 @@ class AppUpdateManager(
         internal fun isGitHubApiUrl(url: String): Boolean {
             val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
             return host == "api.github.com" || host.endsWith(".github.com")
+        }
+
+        private val GITHUB_REPO_PATH_REGEX = Regex("^/repos/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(?:/|$)")
+        internal fun extractGitHubRepoPath(url: String): String? {
+            val uri = runCatching { URI(url) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            if (host != "api.github.com") return null
+            return GITHUB_REPO_PATH_REGEX.find(uri.path.orEmpty())?.groupValues?.getOrNull(1)
         }
 
         internal fun sanitizeApkFileName(rawName: String?, versionName: String): String {

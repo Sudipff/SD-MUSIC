@@ -35,7 +35,9 @@ import com.sdmusic.app.data.model.*
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.FullScreenErrorState
-import com.sdmusic.app.ui.components.ShimmerDetailScreenSkeleton
+import com.sdmusic.app.ui.components.RouteSkeletonLoader
+import com.sdmusic.app.ui.components.RouteSkeletonSpec
+import com.sdmusic.app.ui.components.SkeletonRouteKey
 import com.sdmusic.app.ui.components.TrackOverflowMenuButton
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
@@ -116,13 +118,16 @@ fun ArtistDetailScreen(
         ) { state ->
         when (state) {
             0 -> {
-                ShimmerDetailScreenSkeleton(
-                    isCircleHero = true,
-                    heroArtSize = heroAvatarSize,
-                    hPad = hPad,
-                    headerTopPad = effectiveHeaderTopPad,
-                    bottomPad = bottomPad,
-                    maxContentWidth = responsive.detailMaxWidth
+                RouteSkeletonLoader(
+                    route = SkeletonRouteKey.ARTIST,
+                    spec = RouteSkeletonSpec(
+                        route = SkeletonRouteKey.ARTIST,
+                        hPad = hPad,
+                        headerTopPad = effectiveHeaderTopPad,
+                        bottomPad = bottomPad,
+                        maxContentWidth = responsive.detailMaxWidth,
+                        heroSize = heroAvatarSize
+                    )
                 )
             }
 

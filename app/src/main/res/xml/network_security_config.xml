@@ -21,19 +21,13 @@
         </pin-set>
     </domain-config>
 
-    <!-- Strict SPKI pinning for GitHub release update check endpoints -->
+    <!-- Enforce HTTPS for GitHub release update check endpoints without brittle leaf/CA pins -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">api.github.com</domain>
         <domain includeSubdomains="false">github.com</domain>
-        <pin-set expiration="2027-12-31">
-            <!-- Leaf cert SPKI (*.github.com) -->
-            <pin digest="SHA-256">wIMvVckGJeqgTxh9p8ZFLNwaNpIHSRrPxux42e4lw/U=</pin>
-            <!-- Intermediate CA (Let's Encrypt YE2) -->
-            <pin digest="SHA-256">s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=</pin>
-            <!-- Backup Root CA (ISRG Root YE & ISRG Root X2) -->
-            <pin digest="SHA-256">sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=</pin>
-            <pin digest="SHA-256">diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=</pin>
-        </pin-set>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
     </domain-config>
 
     <debug-overrides>

@@ -167,6 +167,10 @@ open class MainActivity : ComponentActivity() {
             intent.removeExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_INSTALL)
             musicViewModel.onUpdateInstallNotificationOpened()
         }
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_PROMPT, false)) {
+            intent.removeExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_PROMPT)
+            musicViewModel.onNewReleaseNotificationOpened()
+        }
         if (intent.getBooleanExtra(AppUpdateManager.EXTRA_JUST_UPDATED, false)) {
             intent.removeExtra(AppUpdateManager.EXTRA_JUST_UPDATED)
             musicViewModel.onAppResumedForUpdate(this)

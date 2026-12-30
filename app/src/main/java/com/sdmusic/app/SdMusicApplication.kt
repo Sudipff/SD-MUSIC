@@ -128,7 +128,8 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         AppUpdateManager(
             baseHttpClient = sharedHttpClient,
             versionFileUrl = runtimeConfigManager.current().updateUrl,
-            appContext = this
+            appContext = this,
+            versionFileUrlProvider = { runtimeConfigManager.current().updateUrl }
         )
     }
 
@@ -161,6 +162,7 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         networkMonitor.onConnectionReset = {
             runCatching { sharedHttpClient.connectionPool.evictAll() }
         }
+        com.sdmusic.app.data.update.ReleaseUpdateCheckWorker.schedule(this)
     }
 
     override fun newImageLoader(): ImageLoader {

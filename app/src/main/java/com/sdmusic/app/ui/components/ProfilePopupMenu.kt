@@ -39,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +58,6 @@ import androidx.compose.ui.window.PopupProperties
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUser
-import com.sdmusic.app.data.update.AppNotificationStore
 
 @Composable
 fun ProfilePopupMenu(
@@ -77,7 +75,6 @@ fun ProfilePopupMenu(
     if (!expanded) return
 
     val density = LocalDensity.current
-    val greeting = remember(expanded) { AppNotificationStore.timeBasedGreeting() }
     val displayName = authUser?.displayName?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.profile_guest_name)
     val containerColor = if (isDark) Color(0xFF1F2229) else Color(0xFFF8FAFC)
@@ -113,7 +110,7 @@ fun ProfilePopupMenu(
                     .fillMaxWidth()
                     .padding(vertical = 10.dp)
             ) {
-                // Profile Header (Avatar + Display Name + Time-based Greeting + Account Info)
+                // Profile Header (Avatar + Display Name + Account Info)
                 val isSignedIn = authUser != null
                 Row(
                     modifier = Modifier
@@ -164,17 +161,7 @@ fun ProfilePopupMenu(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (greeting.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = greeting,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                color = secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(1.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = authUser?.email?.takeIf { it.isNotBlank() }
                                 ?: stringResource(

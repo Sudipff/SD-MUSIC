@@ -1,5 +1,8 @@
 package com.sdmusic.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +38,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -45,15 +49,16 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ErrorBannerCard
-import com.sdmusic.app.ui.components.ShimmerSearchListSkeleton
+import com.sdmusic.app.ui.components.RouteSkeletonLoader
+import com.sdmusic.app.ui.components.RouteSkeletonSpec
 import com.sdmusic.app.ui.components.ShimmerTrackRow
+import com.sdmusic.app.ui.components.SkeletonRouteKey
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
-import com.sdmusic.app.ui.theme.GlassFilterChip
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
@@ -69,6 +74,9 @@ import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
+
+private val SEARCH_SKY_PILL = Color(0xFF8FD3FE)
+private val SEARCH_SKY_TEXT = Color(0xFF0A1622)
 
 @Composable
 fun SearchScreen(
@@ -284,8 +292,15 @@ fun SearchScreen(
 
             if (uiState.searchLoading) {
                 item(key = "search_loading") {
-                    ShimmerSearchListSkeleton(
-                        hPad = hPad,
+                    RouteSkeletonLoader(
+                        route = SkeletonRouteKey.SEARCH,
+                        spec = RouteSkeletonSpec(
+                            route = SkeletonRouteKey.SEARCH,
+                            hPad = hPad,
+                            searchFilter = uiState.searchFilter,
+                            columnCount = responsive.trackColumns,
+                            itemCount = if (responsive.trackColumns >= 2) 8 else 7
+                        ),
                         modifier = Modifier.padding(top = 6.dp)
                     )
                 }
@@ -568,23 +583,78 @@ fun SearchScreen(
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = hPad),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(bottom = 10.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .testTag("search_filters_row")
                 ) {
                     items(activeFilters, key = { it.id.ifEmpty { "all" } }) { filter ->
                         val selected = uiState.searchFilter == filter.id
-                        GlassFilterChip(
-                            selected = selected,
-                            onClick = { onSelectFilter(filter.id) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
+                        val filterKey = filter.id.ifEmpty { "all" }
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) {
+                                SEARCH_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                            label = "search_chip_bg_$filterKey"
+                        )
+                        val pillBorder by animateColorAsState(
+                            targetValue = if (selected) {
+                                SEARCH_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                            label = "search_chip_border_$filterKey"
+                        )
+                        val pillTextColor by animateColorAsState(
+                            targetValue = when {
+                                selected && isDark -> SEARCH_SKY_PILL
+                                selected -> SEARCH_SKY_TEXT
+                                isDark -> Color.White
+                                else -> Color(0xFF0F172A)
+                            },
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                            label = "search_chip_text_$filterKey"
+                        )
+                        val chipTextShadow = rememberGlassTextShadow(isDark)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(role = Role.Tab) { onSelectFilter(filter.id) }
+                                .testTag("search_filter_$filterKey"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = filter.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
-                            )
+                            GlossyGlassSurface(
+                                modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 31.dp else 35.dp),
+                                shape = CircleShape,
+                                shadowElevation = if (selected) 6.dp else 10.dp,
+                                frostedAlpha = glassFrostedAlpha(isDark),
+                                specularStrength = if (selected) 0.72f else glassSpecularStrength(isDark),
+                                backdropBlurState = headerBlurState,
+                                blurRadius = GLASS_BLUR_RADIUS,
+                                surfaceTintColor = pillBg,
+                                borderColorOverride = if (selected) pillBorder else Color.Unspecified
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(horizontal = if (responsive.isNarrow) 12.dp else 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = filter.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(shadow = chipTextShadow),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pillTextColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }

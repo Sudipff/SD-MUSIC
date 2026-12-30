@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
+import com.sdmusic.app.data.update.AppVersionManifest
 import com.sdmusic.app.data.update.PackageReplacedReceiver
 import java.io.File
 import kotlinx.coroutines.delay
@@ -558,5 +559,200 @@ class AppUpdateManagerTest {
         assertFalse(manifest.releaseNotes.contains("Release v1.0.3", ignoreCase = true))
         assertTrue(manifest.releaseNotes.contains("• Landscape header status bar fix"))
         assertTrue(manifest.releaseNotes.contains("• More playlists in From the community"))
+    }
+
+    @Test
+    fun githubApiRateLimit403_fallsBackToWebRedirectAndDetectsNewVersion() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls += url
+                if (url.contains("api.github.com")) {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("rate limit exceeded")
+                        .body("""{"message":"API rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header("Location", "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.5.0")
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 10,
+            currentVersionName = "2.0.0",
+            appContext = context
+        )
+
+        val status = manager.checkForUpdate(isManual = false)
+        assertTrue(status is AppUpdateStatus.Available)
+        val manifest = (status as AppUpdateStatus.Available).manifest
+        assertEquals("2.5.0", manifest.versionName)
+        assertEquals("https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.5.0", manifest.updateUrl)
+        assertTrue(manager.uiState.value.showUpdateDialog)
+        assertTrue(requestedUrls.any { it.contains("github.com/Sudipff/SD-MUSIC/releases/latest") })
+    }
+
+    @Test
+    fun failedCheck_setsLastCheckFailedAtMsWithoutPoisoningLastCheckedAtMs() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(503)
+                    .message("Service Unavailable")
+                    .body("error".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 10,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+
+        val status = manager.checkForUpdate(isManual = false)
+        assertTrue(status is AppUpdateStatus.Error)
+        assertEquals(null, manager.uiState.value.lastCheckedAtMs)
+        assertNotNull(manager.uiState.value.lastCheckFailedAtMs)
+    }
+
+    @Test
+    fun parseManifest_arrayPrefersHighestStableNonDraftRelease() {
+        val rawArray = """
+            [
+              { "tag_name": "v3.0.0-beta.1", "draft": false, "prerelease": true, "assets": [] },
+              { "tag_name": "v9.9.9", "draft": true, "prerelease": false, "assets": [] },
+              { "tag_name": "v2.1.0", "draft": false, "prerelease": false, "assets": [] },
+              { "tag_name": "v2.3.0", "draft": false, "prerelease": false, "assets": [] }
+            ]
+        """.trimIndent()
+        val manager = AppUpdateManager(
+            baseHttpClient = OkHttpClient(),
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 1,
+            currentVersionName = "1.0.0",
+            appContext = context
+        )
+        val manifest = manager.parseManifest(rawArray)
+        assertEquals("2.3.0", manifest.versionName)
+    }
+
+    @Test
+    fun fetchRecentReleases_fallsBackToAtomWhenApiRateLimited() = runBlocking {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <title>SD MUSIC v2.6.0</title>
+                <updated>2026-12-29T10:00:00Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.6.0"/>
+                <content type="html">&lt;p&gt;Bug fixes and faster playback&lt;/p&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.contains("api.github.com")) {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .body("{}".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(atomXml.toResponseBody("application/atom+xml".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = client,
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 10,
+            currentVersionName = "2.0.0",
+            appContext = context
+        )
+
+        val releases = manager.fetchRecentReleases(limit = 5, forceRefresh = true)
+        assertEquals(1, releases.size)
+        assertEquals("2.6.0", releases.first().versionName)
+        assertEquals("SD MUSIC v2.6.0", releases.first().title)
+        assertTrue(releases.first().releaseNotes.contains("Bug fixes"))
+    }
+
+    @Test
+    fun notifyNewReleaseIfNeeded_postsOncePerNewerVersionWithPromptExtra() {
+        Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        val shadowNm = Shadows.shadowOf(nm)
+        nm.cancelAll()
+
+        val manager = AppUpdateManager(
+            baseHttpClient = OkHttpClient(),
+            versionFileUrl = AppUpdateManager.GITHUB_LATEST_RELEASE_URL,
+            currentVersionCode = 10,
+            currentVersionName = "2.0.0",
+            appContext = context
+        )
+
+        val sameVersionManifest = AppVersionManifest(
+            versionCode = 10,
+            versionName = "2.0.0",
+            updateUrl = "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.0.0",
+            releaseNotes = "Same version",
+            mandatory = false,
+            minSupportedVersionCode = 0
+        )
+        assertFalse(manager.notifyNewReleaseIfNeeded(sameVersionManifest))
+        assertEquals(0, shadowNm.allNotifications.size)
+
+        val v210 = AppVersionManifest(
+            versionCode = 11,
+            versionName = "2.1.0",
+            updateUrl = "https://github.com/Sudipff/SD-MUSIC/releases/tag/v2.1.0",
+            releaseNotes = "- Faster lyrics sync\n- Bug fixes",
+            mandatory = false,
+            minSupportedVersionCode = 0
+        )
+        assertTrue(manager.notifyNewReleaseIfNeeded(v210))
+        val firstNotif = shadowNm.getNotification(AppUpdateManager.NEW_RELEASE_NOTIFICATION_ID)
+        assertNotNull(firstNotif)
+        assertTrue(
+            Shadows.shadowOf(firstNotif.contentIntent).savedIntent
+                .getBooleanExtra(AppUpdateManager.EXTRA_OPEN_APP_UPDATE_PROMPT, false)
+        )
+
+        // Second call for the same version must be deduplicated
+        assertFalse(manager.notifyNewReleaseIfNeeded(v210))
+
+        // Strictly newer version notifies again
+        val v220 = v210.copy(versionCode = 12, versionName = "2.2.0")
+        assertTrue(manager.notifyNewReleaseIfNeeded(v220))
     }
 }

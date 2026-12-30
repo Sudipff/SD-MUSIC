@@ -29,7 +29,13 @@ data class AppNotificationItem(
     val versionName: String? = null,
     val actionUrl: String? = null,
     val isRead: Boolean = false
-)
+) {
+    fun isReleaseNotification(): Boolean {
+        return id.startsWith("release_") ||
+            id.startsWith("ready_") ||
+            category == AppNotificationCategory.APP_RELEASE
+    }
+}
 
 @Immutable
 data class AppReleaseSummary(

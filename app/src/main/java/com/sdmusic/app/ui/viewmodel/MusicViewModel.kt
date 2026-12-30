@@ -711,6 +711,7 @@ class MusicViewModel(
         val snapshot = appUpdateManager.uiState.value
         val now = System.currentTimeMillis()
         val lastChecked = snapshot.lastCheckedAtMs
+        val lastFailed = snapshot.lastCheckFailedAtMs
         if (snapshot.status is AppUpdateStatus.Checking ||
             snapshot.status is AppUpdateStatus.Downloading ||
             snapshot.status is AppUpdateStatus.ReadyToInstall
@@ -718,6 +719,9 @@ class MusicViewModel(
             return
         }
         if (lastChecked != null && (now - lastChecked) < 15L * 60L * 1000L) {
+            return
+        }
+        if (lastFailed != null && (now - lastFailed) < 60L * 1000L) {
             return
         }
         if (!networkMonitor.checkCurrentConnectivity()) return
@@ -765,7 +769,7 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             appNotificationStore.setRefreshing(true)
             try {
-                val releases = appUpdateManager.fetchRecentReleases(limit = 10)
+                val releases = appUpdateManager.fetchRecentReleases(limit = 10, forceRefresh = !silent)
                 if (releases.isNotEmpty()) {
                     appNotificationStore.mergeReleases(releases)
                 }
@@ -857,6 +861,19 @@ class MusicViewModel(
 
     fun onUpdateInstallNotificationOpened() {
         appUpdateManager.onExternalInstallNotificationOpened()
+    }
+
+    fun onNewReleaseNotificationOpened() {
+        val status = appUpdateManager.uiState.value.status
+        if (status is AppUpdateStatus.Available ||
+            status is AppUpdateStatus.Downloading ||
+            status is AppUpdateStatus.ReadyToInstall ||
+            status is AppUpdateStatus.ReadyToRestart
+        ) {
+            showPendingUpdatePrompt()
+        } else {
+            checkForAppUpdate(isManual = true)
+        }
     }
 
     fun markAppUpdateApplied(manifest: AppVersionManifest) {
@@ -2110,6 +2127,7 @@ class MusicViewModel(
         }
         if (online) {
             listenTogetherSessionManager.ensureAttachedAndRestoreIfSignedIn()
+            checkForAppUpdateOnHome()
         }
     }
 

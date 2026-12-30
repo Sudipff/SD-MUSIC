@@ -37,8 +37,10 @@ import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.personalization.CuratedMoodPlaylist
 import com.sdmusic.app.ui.components.MixTileCard
 import com.sdmusic.app.ui.components.MixTileCardData
+import com.sdmusic.app.ui.components.RouteSkeletonLoader
+import com.sdmusic.app.ui.components.RouteSkeletonSpec
+import com.sdmusic.app.ui.components.SkeletonRouteKey
 import com.sdmusic.app.ui.components.buildIntelligentMixTiles
-import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
@@ -171,31 +173,14 @@ fun MixScreen(
             ) {
                 if (showInitialShimmer) {
                     item(key = "mix_loading_shimmer") {
-                        val shimmerBrush = rememberSdShimmerBrush()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad)
-                                .testTag("mix_shimmer_skeleton"),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            repeat(4) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    repeat(columnCount) {
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(shimmerBrush)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        RouteSkeletonLoader(
+                            route = SkeletonRouteKey.MIX,
+                            spec = RouteSkeletonSpec(
+                                route = SkeletonRouteKey.MIX,
+                                hPad = hPad,
+                                columnCount = columnCount
+                            )
+                        )
                     }
                 } else {
                     itemsIndexed(

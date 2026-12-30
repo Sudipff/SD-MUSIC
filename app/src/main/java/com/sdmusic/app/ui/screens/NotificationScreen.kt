@@ -69,6 +69,9 @@ import com.sdmusic.app.data.update.AppNotificationCategory
 import com.sdmusic.app.data.update.AppNotificationItem
 import com.sdmusic.app.data.update.AppNotificationStore
 import com.sdmusic.app.data.update.AppNotificationUiState
+import com.sdmusic.app.ui.components.RouteSkeletonLoader
+import com.sdmusic.app.ui.components.RouteSkeletonSpec
+import com.sdmusic.app.ui.components.SkeletonRouteKey
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -197,24 +200,18 @@ fun NotificationScreen(
 
             when {
                 notificationState.items.isEmpty() && notificationState.isRefreshing -> {
-                    Box(
+                    RouteSkeletonLoader(
+                        route = SkeletonRouteKey.NOTIFICATIONS,
+                        spec = RouteSkeletonSpec(
+                            route = SkeletonRouteKey.NOTIFICATIONS,
+                            hPad = hPad,
+                            bottomPad = bottomPad,
+                            itemCount = 6
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                            Text(
-                                text = stringResource(R.string.notification_loading),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                            .weight(1f)
+                    )
                 }
 
                 notificationState.items.isEmpty() -> {

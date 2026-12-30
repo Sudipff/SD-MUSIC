@@ -384,7 +384,10 @@ fun LibraryScreen(
             val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             var headerHeightPx by remember { mutableIntStateOf(0) }
             val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-            val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 98.dp)
+            val effectiveHeaderTopPad = maxOf(
+                measuredHeaderTopPad,
+                statusTopPad + if (responsive.isLandscape) 56.dp else 98.dp
+            )
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
             val libraryListState = rememberLazyListState()
@@ -1039,89 +1042,63 @@ fun LibraryScreen(
                     .align(Alignment.TopCenter)
                     .testTag("library_top_header")
             ) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .widthIn(max = responsive.contentMaxWidth)
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = hPad),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                val actionsCapsule: @Composable () -> Unit = {
+                    GlossyGlassSurface(
+                        modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 40.dp else 44.dp),
+                        shape = CircleShape,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = glassFrostedAlpha(isDark),
+                        specularStrength = glassSpecularStrength(isDark),
+                        backdropBlurState = headerBlurState,
+                        blurRadius = GLASS_BLUR_RADIUS
                     ) {
-                        Text(
-                            text = "Library",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-
-                        GlossyGlassSurface(
-                            modifier = Modifier.height(44.dp),
-                            shape = CircleShape,
-                            shadowElevation = 10.dp,
-                            frostedAlpha = glassFrostedAlpha(isDark),
-                            specularStrength = glassSpecularStrength(isDark),
-                            backdropBlurState = headerBlurState,
-                            blurRadius = GLASS_BLUR_RADIUS
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { showCreateDialog = true },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button) { showCreateDialog = true },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    GlassContrastIcon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Create playlist",
-                                        tint = glassPrimaryTextColor(isDark),
-                                        isDark = isDark,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onOpenSettings),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    GlassContrastIcon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Settings",
-                                        tint = glassPrimaryTextColor(isDark),
-                                        isDark = isDark,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
+                                GlassContrastIcon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Create playlist",
+                                    tint = glassPrimaryTextColor(isDark),
+                                    isDark = isDark,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onOpenSettings),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GlassContrastIcon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = glassPrimaryTextColor(isDark),
+                                    isDark = isDark,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
                         }
                     }
+                }
 
-                    // Sticky HomeScreen-style Liquid Glass filter chips row
+                val filterChipsRow: @Composable (Modifier, PaddingValues) -> Unit = { rowModifier, contentPad ->
                     LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("library_filters_row"),
-                        contentPadding = PaddingValues(horizontal = hPad),
+                        modifier = rowModifier.testTag("library_filters_row"),
+                        contentPadding = contentPad,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1193,6 +1170,69 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (responsive.isLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .widthIn(max = responsive.contentMaxWidth)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = hPad,
+                                vertical = if (responsive.isLandscapeCompactPhone) 4.dp else 6.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Library",
+                            style = if (responsive.isLandscapeCompactPhone) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        filterChipsRow(Modifier.weight(1f), PaddingValues(horizontal = 2.dp))
+                        actionsCapsule()
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .widthIn(max = responsive.contentMaxWidth)
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = hPad),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Library",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+
+                            actionsCapsule()
+                        }
+
+                        // Sticky HomeScreen-style Liquid Glass filter chips row
+                        filterChipsRow(Modifier.fillMaxWidth(), PaddingValues(horizontal = hPad))
                     }
                 }
             }
@@ -2342,12 +2382,11 @@ private fun YouTubePlaylistDetailView(
             }
             if (isLoading) {
                 item(key = "yt_pl_loading") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
+                    com.sdmusic.app.ui.components.PlaylistTrackRowsSkeleton(
+                        itemCount = 6,
+                        hPad = 16.dp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
             } else if (!errorMessage.isNullOrBlank()) {
                 item(key = "yt_pl_error") {

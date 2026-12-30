@@ -133,6 +133,9 @@ class ProfileMenuAndNotificationsTest {
         composeRule.onNodeWithTag("profile_popup_menu").assertIsDisplayed()
         composeRule.onNodeWithText("Sudip Debnath").assertIsDisplayed()
         composeRule.onNodeWithText("sudip@example.com").assertIsDisplayed()
+        composeRule.onNodeWithText("Good Morning").assertDoesNotExist()
+        composeRule.onNodeWithText("Good Afternoon").assertDoesNotExist()
+        composeRule.onNodeWithText("Good Evening").assertDoesNotExist()
         composeRule.onNodeWithTag("profile_popup_notification").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("profile_popup_help_feedback").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("profile_popup_sign_out").assertIsDisplayed().performClick()
@@ -222,5 +225,6 @@ class ProfileMenuAndNotificationsTest {
         composeRule.onNodeWithText("New update: SD MUSIC v3.0.0").assertIsDisplayed()
         composeRule.onNodeWithTag("notification_item_release_3.0.0").performClick()
         assertEquals("release_3.0.0", markedItemId)
+        composeRule.onNodeWithText("Open release").assertIsDisplayed()
     }
 }
