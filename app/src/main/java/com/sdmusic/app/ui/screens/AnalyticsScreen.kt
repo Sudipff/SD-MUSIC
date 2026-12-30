@@ -14,11 +14,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.os.Build
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -38,10 +45,15 @@ import com.sdmusic.app.data.model.ListeningAnalyticsSnapshot
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.ui.components.*
 import com.sdmusic.app.ui.theme.BackdropBlurState
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
+import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 
 /**
@@ -70,6 +82,8 @@ fun AnalyticsScreen(
     val coroutineScope = rememberCoroutineScope()
     var rangeMenuExpanded by remember { mutableStateOf(false) }
     var showReceiptDialog by remember { mutableStateOf(false) }
+    var isSavingReceipt by remember { mutableStateOf(false) }
+    var isSharingReceipt by remember { mutableStateOf(false) }
     var artistsExpanded by remember { mutableStateOf(false) }
     var albumsExpanded by remember { mutableStateOf(false) }
     var tracksExpanded by remember { mutableStateOf(false) }
@@ -455,36 +469,50 @@ fun AnalyticsScreen(
         ListeningReceiptDialog(
             snapshot = snapshot,
             userName = userName,
+            isSaving = isSavingReceipt,
+            isSharing = isSharingReceipt,
             onDismiss = { showReceiptDialog = false },
             onSaveImage = {
+                if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
+                isSavingReceipt = true
                 coroutineScope.launch {
-                    val result = ReceiptImageExporter.saveReceiptToGallery(
-                        context = context,
-                        snapshot = snapshot,
-                        userName = userName
-                    )
-                    val isError = result.isFailure
-                    val message = result.getOrElse { "Couldn't save receipt" }
-                    if (onShowNotice != null) {
-                        onShowNotice(message, isError)
-                    } else {
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    try {
+                        val result = ReceiptImageExporter.saveReceiptToGallery(
+                            context = context,
+                            snapshot = snapshot,
+                            userName = userName
+                        )
+                        val isError = result.isFailure
+                        val message = result.getOrElse { "Couldn't save receipt" }
+                        if (onShowNotice != null) {
+                            onShowNotice(message, isError)
+                        } else {
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
+                    } finally {
+                        isSavingReceipt = false
                     }
                 }
             },
             onShareReceipt = {
+                if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
+                isSharingReceipt = true
                 coroutineScope.launch {
-                    val fallbackText = ListeningAnalyticsEngine.formatListeningReceiptText(snapshot)
-                    val shareResult = runCatching {
-                        ReceiptImageExporter.shareReceiptImage(
-                            context = context,
-                            snapshot = snapshot,
-                            userName = userName,
-                            fallbackText = fallbackText
-                        )
-                    }
-                    if (shareResult.isFailure) {
-                        shareReceiptText(fallbackText)
+                    try {
+                        val fallbackText = ListeningAnalyticsEngine.formatListeningReceiptText(snapshot)
+                        val shareResult = runCatching {
+                            ReceiptImageExporter.shareReceiptImage(
+                                context = context,
+                                snapshot = snapshot,
+                                userName = userName,
+                                fallbackText = fallbackText
+                            )
+                        }
+                        if (shareResult.isFailure) {
+                            shareReceiptText(fallbackText)
+                        }
+                    } finally {
+                        isSharingReceipt = false
                     }
                 }
             }
@@ -514,6 +542,7 @@ private fun AnalyticsTopHeaderBar(
         onHeightChanged = onHeightChanged,
         modifier = modifier.testTag("analytics_top_header")
     ) {
+        val headerTextShadow = rememberGlassTextShadow(isDark = true)
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -526,11 +555,12 @@ private fun AnalyticsTopHeaderBar(
         ) {
             GlossyGlassSurface(
                 shape = CircleShape,
-                shadowElevation = 6.dp,
-                frostedAlpha = 0.16f,
+                shadowElevation = 10.dp,
+                frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
                 forceDarkGlass = true,
                 backdropBlurState = headerBlurState,
-                blurRadius = 18.dp,
+                blurRadius = GLASS_BLUR_RADIUS,
                 modifier = Modifier.size(48.dp)
             ) {
                 IconButton(
@@ -539,10 +569,11 @@ private fun AnalyticsTopHeaderBar(
                         .fillMaxSize()
                         .testTag("analytics_back_button")
                 ) {
-                    Icon(
+                    GlassContrastIcon(
                         imageVector = Icons.Rounded.ChevronLeft,
                         contentDescription = "Back",
                         tint = Color.White,
+                        isDark = true,
                         modifier = Modifier.size(26.dp)
                     )
                 }
@@ -550,7 +581,7 @@ private fun AnalyticsTopHeaderBar(
 
             Text(
                 text = "Analytics",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleLarge.copy(shadow = headerTextShadow),
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
                 maxLines = 1,
@@ -560,11 +591,12 @@ private fun AnalyticsTopHeaderBar(
 
             GlossyGlassSurface(
                 shape = CircleShape,
-                shadowElevation = 6.dp,
-                frostedAlpha = 0.16f,
+                shadowElevation = 10.dp,
+                frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
                 forceDarkGlass = true,
                 backdropBlurState = headerBlurState,
-                blurRadius = 18.dp,
+                blurRadius = GLASS_BLUR_RADIUS,
                 modifier = Modifier.size(48.dp)
             ) {
                 IconButton(
@@ -573,10 +605,11 @@ private fun AnalyticsTopHeaderBar(
                         .fillMaxSize()
                         .testTag("analytics_header_receipt_button")
                 ) {
-                    Icon(
+                    GlassContrastIcon(
                         imageVector = Icons.Rounded.ReceiptLong,
                         contentDescription = "Listening receipt",
                         tint = Color.White,
+                        isDark = true,
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -585,11 +618,12 @@ private fun AnalyticsTopHeaderBar(
             Box {
                 GlossyGlassSurface(
                     shape = CircleShape,
-                    shadowElevation = 6.dp,
-                    frostedAlpha = 0.18f,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                    specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
                     forceDarkGlass = true,
                     backdropBlurState = headerBlurState,
-                    blurRadius = 18.dp,
+                    blurRadius = GLASS_BLUR_RADIUS,
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("analytics_range_dropdown")
@@ -604,15 +638,19 @@ private fun AnalyticsTopHeaderBar(
                     ) {
                         Text(
                             text = snapshot.range.label,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                shadow = headerTextShadow
+                            ),
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                             maxLines = 1
                         )
-                        Icon(
+                        GlassContrastIcon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "Select time range",
                             tint = Color.White,
+                            isDark = true,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -649,6 +687,8 @@ private fun AnalyticsHeroPoster(
     onHeroClick: () -> Unit
 ) {
     val top = snapshot.topTrack
+    val heroTextShadow = rememberGlassTextShadow(isDark = true)
+    val supportsBottomBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -663,6 +703,33 @@ private fun AnalyticsHeroPoster(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            // Soft bottom-edge blur veil (API 31+) masked smoothly into the artwork
+            if (supportsBottomBlur) {
+                AsyncImage(
+                    model = top.track.thumbnail,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.42f to Color.Transparent,
+                                    0.68f to Color.White.copy(alpha = 0.72f),
+                                    0.86f to Color.White,
+                                    1.00f to Color.White
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                        .blur(radius = 22.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                )
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -675,15 +742,18 @@ private fun AnalyticsHeroPoster(
             )
         }
 
-        // Smooth edge fade into dominant screen tint (top header provides top dark glass veil)
+        // Smooth multi-stop bottom gradient mask blending seamlessly into the analytics background
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.45f to Color.Transparent,
-                        0.72f to tintColor.copy(alpha = 0.72f),
+                        0.32f to Color.Transparent,
+                        0.50f to tintColor.copy(alpha = 0.18f),
+                        0.66f to tintColor.copy(alpha = 0.46f),
+                        0.80f to tintColor.copy(alpha = 0.76f),
+                        0.92f to tintColor.copy(alpha = 0.94f),
                         1.00f to tintColor
                     )
                 )
@@ -698,7 +768,10 @@ private fun AnalyticsHeroPoster(
         ) {
             Text(
                 text = if (top != null) "Top song" else "Listening analytics",
-                fontSize = 24.sp,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 24.sp,
+                    shadow = heroTextShadow
+                ),
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
@@ -711,7 +784,10 @@ private fun AnalyticsHeroPoster(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = top?.track?.title ?: "Start listening to unlock stats",
-                        fontSize = 16.sp,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            shadow = heroTextShadow
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -719,8 +795,11 @@ private fun AnalyticsHeroPoster(
                     )
                     Text(
                         text = top?.track?.artist ?: "Your plays, streaks & receipt appear here",
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.78f),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            shadow = heroTextShadow
+                        ),
+                        color = Color.White.copy(alpha = 0.88f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -730,12 +809,18 @@ private fun AnalyticsHeroPoster(
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = "Listened time",
-                            fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.74f)
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                shadow = heroTextShadow
+                            ),
+                            color = Color.White.copy(alpha = 0.84f)
                         )
                         Text(
                             text = ListeningAnalyticsEngine.formatMinutesLabel(top.listenedMs),
-                            fontSize = 19.sp,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 19.sp,
+                                shadow = heroTextShadow
+                            ),
                             fontWeight = FontWeight.Bold,
                             color = AnalyticsSky
                         )

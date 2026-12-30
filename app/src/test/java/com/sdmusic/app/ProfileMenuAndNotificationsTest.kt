@@ -13,6 +13,7 @@ import com.sdmusic.app.data.update.AppNotificationStore
 import com.sdmusic.app.data.update.AppNotificationUiState
 import com.sdmusic.app.data.update.AppReleaseSummary
 import com.sdmusic.app.ui.components.ProfilePopupMenu
+import com.sdmusic.app.ui.components.SignOutConfirmationDialog
 import com.sdmusic.app.ui.screens.NotificationScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import org.junit.Assert.assertEquals
@@ -100,7 +101,7 @@ class ProfileMenuAndNotificationsTest {
         cal.set(Calendar.HOUR_OF_DAY, 19)
         assertEquals("Good Evening", AppNotificationStore.timeBasedGreeting(cal))
         cal.set(Calendar.HOUR_OF_DAY, 23)
-        assertEquals("Good Night", AppNotificationStore.timeBasedGreeting(cal))
+        assertEquals("", AppNotificationStore.timeBasedGreeting(cal))
     }
 
     @Test
@@ -131,6 +132,7 @@ class ProfileMenuAndNotificationsTest {
 
         composeRule.onNodeWithTag("profile_popup_menu").assertIsDisplayed()
         composeRule.onNodeWithText("Sudip Debnath").assertIsDisplayed()
+        composeRule.onNodeWithText("sudip@example.com").assertIsDisplayed()
         composeRule.onNodeWithTag("profile_popup_notification").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("profile_popup_help_feedback").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("profile_popup_sign_out").assertIsDisplayed().performClick()
@@ -138,6 +140,55 @@ class ProfileMenuAndNotificationsTest {
         assertEquals(1, openedNotifications)
         assertEquals(1, openedHelp)
         assertEquals(1, signedOut)
+    }
+
+    @Test
+    fun profilePopupMenu_whenSignedOut_showsSignInTrigger() {
+        var signInClicks = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                ProfilePopupMenu(
+                    expanded = true,
+                    authUser = null,
+                    unreadNotificationCount = 0,
+                    isDark = true,
+                    onDismiss = {},
+                    onOpenProfile = { signInClicks++ },
+                    onOpenNotifications = {},
+                    onOpenHelpFeedback = {},
+                    onSignOut = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("profile_popup_menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_popup_sign_in").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("profile_popup_sign_out").assertDoesNotExist()
+        assertEquals(1, signInClicks)
+    }
+
+    @Test
+    fun signOutConfirmationDialog_cancelDoesNotSignOutAndConfirmSignsOut() {
+        var confirmed = 0
+        var dismissed = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                SignOutConfirmationDialog(
+                    onConfirm = { confirmed++ },
+                    onDismiss = { dismissed++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("profile_sign_out_confirm_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_sign_out_cancel_button").performClick()
+        assertEquals(0, confirmed)
+        assertEquals(1, dismissed)
+
+        composeRule.onNodeWithTag("profile_sign_out_confirm_button").performClick()
+        assertEquals(1, confirmed)
     }
 
     @Test

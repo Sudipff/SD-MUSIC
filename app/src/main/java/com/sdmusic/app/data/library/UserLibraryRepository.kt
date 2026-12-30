@@ -83,10 +83,13 @@ class UserLibraryRepository(
     private val storageMutex = Mutex()
     private val libraryDir: File by lazy { File(context.filesDir, "sd_library").apply { mkdirs() } }
     private val libraryFile: File by lazy { File(libraryDir, "library_v1.json") }
+    private val analyticsEventsFile: File by lazy { File(libraryDir, "analytics_events_v1.json") }
     @Volatile
     private var cloudOwnerUid: String = ""
     @Volatile
     private var lastPersistedJson: String? = null
+    @Volatile
+    private var lastPersistedAnalyticsJson: String? = null
 
     private val _state = MutableStateFlow(UserLibraryState())
     val state: StateFlow<UserLibraryState> = _state.asStateFlow()
@@ -260,20 +263,83 @@ class UserLibraryRepository(
             .distinctBy { it.track.videoId }
             .take(MAX_HISTORY_ENTRIES)
 
+    private fun mergeListeningEvents(
+        primary: List<ListeningEvent>,
+        secondary: List<ListeningEvent>
+    ): List<ListeningEvent> {
+        if (primary.isEmpty()) return secondary.sortedByDescending { it.timestampMs }.take(MAX_LISTENING_EVENTS)
+        if (secondary.isEmpty()) return primary.sortedByDescending { it.timestampMs }.take(MAX_LISTENING_EVENTS)
+        val byId = LinkedHashMap<String, ListeningEvent>(primary.size + secondary.size)
+        for (ev in primary) {
+            byId[ev.id] = ev
+        }
+        for (ev in secondary) {
+            val prev = byId[ev.id]
+            byId[ev.id] = if (prev == null) ev else if (ev.listenedMs > prev.listenedMs) ev else prev
+        }
+        return byId.values.sortedByDescending { it.timestampMs }.take(MAX_LISTENING_EVENTS)
+    }
+
+    private fun readAnalyticsEventsFileLocked(): List<ListeningEvent> {
+        if (!analyticsEventsFile.exists()) return emptyList()
+        return runCatching {
+            val stored = analyticsEventsFile.readText()
+            val raw = LocalDataCipher.decryptOrLegacyPlaintext(stored) ?: return emptyList()
+            lastPersistedAnalyticsJson = raw
+            val arr = JSONArray(raw)
+            parseListeningEvents(arr)
+        }.getOrElse { err ->
+            Log.w("SdLibrary", "Failed to read local analytics events", err)
+            emptyList()
+        }
+    }
+
+    private fun writeAnalyticsEventsFileLocked(events: List<ListeningEvent>) {
+        runCatching {
+            val payload = encodeListeningEvents(events).toString()
+            if (payload == lastPersistedAnalyticsJson && analyticsEventsFile.exists()) return
+            val encryptedPayload = LocalDataCipher.encrypt(payload)
+            val temp = File(libraryDir, "analytics_events_v1.tmp")
+            temp.writeText(encryptedPayload)
+            if (!temp.renameTo(analyticsEventsFile)) {
+                analyticsEventsFile.writeText(encryptedPayload)
+                temp.delete()
+            }
+            lastPersistedAnalyticsJson = payload
+        }.onFailure { err ->
+            Log.w("SdLibrary", "Failed to save local analytics events", err)
+        }
+    }
+
     suspend fun loadFromDisk() = withContext(Dispatchers.IO) {
         storageMutex.withLock {
-            if (!libraryFile.exists()) return@withLock
+            val dedicatedAnalytics = readAnalyticsEventsFileLocked()
+            if (!libraryFile.exists()) {
+                if (dedicatedAnalytics.isNotEmpty()) {
+                    _state.update { it.copy(listeningEvents = dedicatedAnalytics) }
+                }
+                return@withLock
+            }
             runCatching {
                 val storedText = libraryFile.readText()
                 val rawText = LocalDataCipher.decryptOrLegacyPlaintext(storedText)
-                    ?: return@withLock
+                    ?: run {
+                        if (dedicatedAnalytics.isNotEmpty()) {
+                            _state.update { it.copy(listeningEvents = dedicatedAnalytics) }
+                        }
+                        return@withLock
+                    }
                 lastPersistedJson = rawText
                 val root = JSONObject(rawText)
                 val liked = parseTrackList(root.optJSONArray("likedTracks"))
                 val disliked = parseTrackList(root.optJSONArray("dislikedTracks"))
                 val playlists = parsePlaylists(root.optJSONArray("playlists"))
                 val history = normalizeHistory(parseHistory(root.optJSONArray("history")))
-                val listeningEvents = parseListeningEvents(root.optJSONArray("listeningEvents"))
+                val embeddedEvents = parseListeningEvents(root.optJSONArray("listeningEvents"))
+                val listeningEvents = mergeListeningEvents(dedicatedAnalytics, embeddedEvents)
+                if (listeningEvents.isNotEmpty() && !analyticsEventsFile.exists()) {
+                    writeAnalyticsEventsFileLocked(listeningEvents)
+                }
                 val offline = parseOfflineTracks(root.optJSONArray("offlineTracks"))
                     .filter { File(it.localPath).exists() }
                 val downloadedPlaylists = parseDownloadedPlaylists(root.optJSONArray("downloadedPlaylists"))
@@ -322,12 +388,18 @@ class UserLibraryRepository(
                 )
             }.onFailure { err ->
                 Log.w("SdLibrary", "Failed to read local library cache", err)
+                if (dedicatedAnalytics.isNotEmpty()) {
+                    _state.update { it.copy(listeningEvents = dedicatedAnalytics) }
+                }
             }
         }
     }
 
-    private suspend fun persistToDisk(snapshot: UserLibraryState) = withContext(Dispatchers.IO) {
+    private suspend fun persistToDisk(snapshot: UserLibraryState, syncAnalyticsFile: Boolean = false) = withContext(Dispatchers.IO) {
         storageMutex.withLock {
+            if (syncAnalyticsFile) {
+                writeAnalyticsEventsFileLocked(snapshot.listeningEvents)
+            }
             runCatching {
                 val root = JSONObject().apply {
                     put("likedTracks", encodeTrackList(snapshot.likedTracks))
@@ -797,7 +869,7 @@ class UserLibraryRepository(
             val nextEvents = (listOf(event) + cur.listeningEvents).take(MAX_LISTENING_EVENTS)
             cur.copy(history = nextList, listeningEvents = nextEvents)
         }
-        persistToDisk(updated)
+        persistToDisk(updated, syncAnalyticsFile = true)
         return createdEntry
     }
 
@@ -819,18 +891,34 @@ class UserLibraryRepository(
                     val ev = this[evIdx]
                     set(evIdx, ev.copy(listenedMs = (ev.listenedMs + clampedDelta).coerceAtMost(30 * 60 * 1000L)))
                 }
-            } else cur.listeningEvents
+            } else {
+                val track = existing.track
+                val synthesized = ListeningEvent(
+                    id = UUID.randomUUID().toString(),
+                    videoId = track.videoId,
+                    title = track.title,
+                    artist = track.artist,
+                    artists = track.artists,
+                    albumName = track.album?.name,
+                    albumBrowseId = track.album?.browseId,
+                    thumbnail = track.thumbnail,
+                    durationSeconds = track.durationSeconds,
+                    listenedMs = clampedDelta,
+                    timestampMs = existing.playedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+                (listOf(synthesized) + cur.listeningEvents).take(MAX_LISTENING_EVENTS)
+            }
             cur.copy(history = nextList, listeningEvents = nextEvents)
         }
         if (updatedEntry != null) {
-            persistToDisk(updated)
+            persistToDisk(updated, syncAnalyticsFile = true)
         }
         return updatedEntry
     }
 
     suspend fun clearHistory(session: AuthSession?) {
         val updated = _state.updateAndGet { it.copy(history = emptyList(), listeningEvents = emptyList()) }
-        persistToDisk(updated)
+        persistToDisk(updated, syncAnalyticsFile = true)
     }
 
     suspend fun markLyricsDeleted(videoId: String) {

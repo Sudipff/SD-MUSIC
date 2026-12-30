@@ -53,9 +53,15 @@ import com.sdmusic.app.data.model.DownloadTask
 import com.sdmusic.app.data.model.PlaylistDownloadState
 import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.ui.theme.BackdropBlurState
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.isSdDarkTheme
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -624,7 +630,8 @@ fun PlaylistFloatingGlassTopBar(
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
-    val iconColor = if (isDark) Color.White else Color(0xFF0F172A)
+    val iconColor = glassPrimaryTextColor(isDark)
+    val glassTextShadow = rememberGlassTextShadow(isDark)
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isSearchOpen) {
@@ -667,12 +674,12 @@ fun PlaylistFloatingGlassTopBar(
                         .size(48.dp)
                         .testTag(backButtonTestTag),
                     shape = CircleShape,
-                    shadowElevation = 6.dp,
-                    frostedAlpha = if (isDark) 0.16f else 0.24f,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = glassFrostedAlpha(isDark),
                     forceDarkGlass = isDark,
-                    specularStrength = 1.05f,
+                    specularStrength = glassSpecularStrength(isDark),
                     backdropBlurState = backdropBlurState,
-                    blurRadius = 18.dp
+                    blurRadius = GLASS_BLUR_RADIUS
                 ) {
                     Box(
                         modifier = Modifier
@@ -680,10 +687,11 @@ fun PlaylistFloatingGlassTopBar(
                             .clickable(role = Role.Button, onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
+                        GlassContrastIcon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
                             tint = iconColor,
+                            isDark = isDark,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -692,7 +700,7 @@ fun PlaylistFloatingGlassTopBar(
                 // Header Title matching AnalyticsTopHeaderBar
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge.copy(shadow = glassTextShadow),
                     fontWeight = FontWeight.ExtraBold,
                     color = iconColor,
                     maxLines = 1,
@@ -709,12 +717,12 @@ fun PlaylistFloatingGlassTopBar(
                             .height(48.dp)
                             .testTag("playlist_detail_actions_pill"),
                         shape = CircleShape,
-                        shadowElevation = 6.dp,
-                        frostedAlpha = if (isDark) 0.16f else 0.24f,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = glassFrostedAlpha(isDark),
                         forceDarkGlass = isDark,
-                        specularStrength = 1.05f,
+                        specularStrength = glassSpecularStrength(isDark),
                         backdropBlurState = backdropBlurState,
-                        blurRadius = 18.dp
+                        blurRadius = GLASS_BLUR_RADIUS
                     ) {
                         Row(
                             modifier = Modifier
@@ -731,10 +739,11 @@ fun PlaylistFloatingGlassTopBar(
                                         .size(48.dp)
                                         .testTag(searchButtonTestTag)
                                 ) {
-                                    Icon(
+                                    GlassContrastIcon(
                                         imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
                                         contentDescription = if (isSearchOpen) "Close search" else "Search in playlist",
                                         tint = iconColor,
+                                        isDark = isDark,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -756,11 +765,11 @@ fun PlaylistFloatingGlassTopBar(
                     .height(48.dp)
                     .testTag("playlist_in_list_search_bar"),
                 shape = CircleShape,
-                shadowElevation = 8.dp,
-                frostedAlpha = if (isDark) 0.20f else 0.34f,
-                specularStrength = 1.0f,
+                shadowElevation = 10.dp,
+                frostedAlpha = glassFrostedAlpha(isDark),
+                specularStrength = glassSpecularStrength(isDark),
                 backdropBlurState = backdropBlurState,
-                blurRadius = 18.dp
+                blurRadius = GLASS_BLUR_RADIUS
             ) {
                 Row(
                     modifier = Modifier

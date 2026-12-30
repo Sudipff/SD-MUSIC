@@ -51,14 +51,21 @@ import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlassFilterChip
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSecondaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import com.sdmusic.app.ui.viewmodel.MusicViewModel
@@ -479,16 +486,19 @@ fun SearchScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
 
+                    val searchTextShadow = rememberGlassTextShadow(isDark)
+                    val searchPrimaryText = glassPrimaryTextColor(isDark)
+                    val searchSecondaryText = glassSecondaryTextColor(isDark)
                     GlossyGlassSurface(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                         shape = CircleShape,
                         shadowElevation = 10.dp,
-                        frostedAlpha = if (isDark) 0.24f else 0.34f,
-                        specularStrength = 1.24f,
+                        frostedAlpha = glassFrostedAlpha(isDark),
+                        specularStrength = glassSpecularStrength(isDark),
                         backdropBlurState = headerBlurState,
-                        blurRadius = 18.dp
+                        blurRadius = GLASS_BLUR_RADIUS
                     ) {
                         Row(
                             modifier = Modifier
@@ -498,18 +508,19 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
+                            GlassContrastIcon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = searchSecondaryText,
+                                isDark = isDark,
                                 modifier = Modifier.size(20.dp)
                             )
                             Box(modifier = Modifier.weight(1f)) {
                                 if (uiState.searchQuery.isEmpty()) {
                                     Text(
                                         text = "Search songs, artists, albums...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium.copy(shadow = searchTextShadow),
+                                        color = searchSecondaryText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -519,7 +530,8 @@ fun SearchScreen(
                                     onValueChange = onQueryChange,
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = searchPrimaryText,
+                                        shadow = searchTextShadow
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

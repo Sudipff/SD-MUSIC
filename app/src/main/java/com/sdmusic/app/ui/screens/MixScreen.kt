@@ -40,11 +40,16 @@ import com.sdmusic.app.ui.components.MixTileCardData
 import com.sdmusic.app.ui.components.buildIntelligentMixTiles
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
@@ -312,11 +317,11 @@ fun MixScreen(
                 GlossyGlassSurface(
                     modifier = Modifier.height(44.dp),
                     shape = CircleShape,
-                    shadowElevation = 8.dp,
-                    frostedAlpha = if (isDark) 0.16f else 0.24f,
-                    specularStrength = 1.0f,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = glassFrostedAlpha(isDark),
+                    specularStrength = glassSpecularStrength(isDark),
                     backdropBlurState = headerBlurState,
-                    blurRadius = 18.dp
+                    blurRadius = GLASS_BLUR_RADIUS
                 ) {
                     Row(
                         modifier = Modifier
@@ -333,9 +338,11 @@ fun MixScreen(
                                 .clickable(role = Role.Button, onClick = onCreatePlaylist),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Rounded.Add,
+                            GlassContrastIcon(
+                                imageVector = Icons.Rounded.Add,
                                 contentDescription = "Create playlist",
+                                tint = glassPrimaryTextColor(isDark),
+                                isDark = isDark,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -347,9 +354,11 @@ fun MixScreen(
                                 .clickable(role = Role.Button, onClick = onOpenSettings),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Rounded.Settings,
+                            GlassContrastIcon(
+                                imageVector = Icons.Rounded.Settings,
                                 contentDescription = "Settings",
+                                tint = glassPrimaryTextColor(isDark),
+                                isDark = isDark,
                                 modifier = Modifier.size(21.dp)
                             )
                         }

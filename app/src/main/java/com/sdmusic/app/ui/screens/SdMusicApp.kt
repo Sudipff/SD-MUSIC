@@ -211,6 +211,9 @@ fun SdMusicApp(viewModel: MusicViewModel) {
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 predictiveBackProgress = 0f
             }
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.flushPendingPlayDuration()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -441,7 +444,6 @@ fun SdMusicApp(viewModel: MusicViewModel) {
                                     is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
                                     is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
                                     is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
-                                    is MusicScreen.Login -> LoginScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Gaana -> HomeScreenRoute(viewModel = viewModel)
@@ -588,7 +590,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         onOpenTrackMenu = viewModel::openTrackMenu,
         onOpenArtist = viewModel::openArtist,
         onOpenAlbum = viewModel::openAlbum,
-        onOpenAccount = viewModel::openLogin,
+        onOpenAccount = { viewModel.signInWithGoogle(context) },
         onOpenListenTogether = viewModel::openListenTogether,
         onOpenSettings = viewModel::openSettings,
         onRetrySpotlightMetadata = viewModel::retrySpotlightMetadata,
@@ -1208,7 +1210,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         storageCacheState = storageCacheState,
         hasMiniPlayer = showMiniPlayer,
         onBack = onBack,
-        onOpenAccount = viewModel::openLogin,
+        onOpenAccount = { viewModel.signInWithGoogle(context) },
         onSignOut = viewModel::signOut,
         onUpdateDisplayName = viewModel::updateDisplayName,
         onSyncLibraryNow = viewModel::syncLibraryWithCloud,
@@ -1245,27 +1247,6 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
 }
 
 @Composable
-private fun LoginScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewModel) {
-    val context = LocalContext.current
-    val authState by viewModel.authState.collectAsStateWithLifecycle()
-    val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
-    val onGoogleSignIn = remember(context, viewModel) {
-        {
-            viewModel.signInWithGoogle(context)
-        }
-    }
-
-    LoginScreen(
-        authState = authState,
-        hasMiniPlayer = showMiniPlayer,
-        onBack = onBack,
-        onGoogleSignIn = onGoogleSignIn,
-        onSignOut = viewModel::signOut,
-        onDismissError = viewModel::clearAuthMessages
-    )
-}
-
-@Composable
 private fun ListenTogetherScreenRoute(viewModel: MusicViewModel) {
     val context = LocalContext.current
     val listenState by viewModel.listenTogetherState.collectAsStateWithLifecycle()
@@ -1296,7 +1277,7 @@ private fun ListenTogetherScreenRoute(viewModel: MusicViewModel) {
         onConnect = {
             val currentUser = authState.user
             if (currentUser != null && currentUser.id.isNotBlank()) {
-                viewModel.openLogin()
+                viewModel.showNotice("Signed in as ${currentUser.displayName}")
             } else {
                 viewModel.connectListenTogetherAccount(context)
             }

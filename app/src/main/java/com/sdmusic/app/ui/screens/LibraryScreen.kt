@@ -67,13 +67,19 @@ import com.sdmusic.app.ui.components.formatBytesCompact
 import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
 import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import java.util.Locale
 
@@ -1061,11 +1067,11 @@ fun LibraryScreen(
                         GlossyGlassSurface(
                             modifier = Modifier.height(44.dp),
                             shape = CircleShape,
-                            shadowElevation = 8.dp,
-                            frostedAlpha = if (isDark) 0.16f else 0.24f,
-                            specularStrength = 1.0f,
+                            shadowElevation = 10.dp,
+                            frostedAlpha = glassFrostedAlpha(isDark),
+                            specularStrength = glassSpecularStrength(isDark),
                             backdropBlurState = headerBlurState,
-                            blurRadius = 18.dp
+                            blurRadius = GLASS_BLUR_RADIUS
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1082,9 +1088,11 @@ fun LibraryScreen(
                                         .clickable(role = Role.Button) { showCreateDialog = true },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Add,
+                                    GlassContrastIcon(
+                                        imageVector = Icons.Rounded.Add,
                                         contentDescription = "Create playlist",
+                                        tint = glassPrimaryTextColor(isDark),
+                                        isDark = isDark,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -1096,9 +1104,11 @@ fun LibraryScreen(
                                         .clickable(role = Role.Button, onClick = onOpenSettings),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Settings,
+                                    GlassContrastIcon(
+                                        imageVector = Icons.Rounded.Settings,
                                         contentDescription = "Settings",
+                                        tint = glassPrimaryTextColor(isDark),
+                                        isDark = isDark,
                                         modifier = Modifier.size(21.dp)
                                     )
                                 }
@@ -1145,6 +1155,7 @@ fun LibraryScreen(
                                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                                 label = "library_chip_text_${filter.name}"
                             )
+                            val chipTextShadow = rememberGlassTextShadow(isDark)
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -1156,11 +1167,11 @@ fun LibraryScreen(
                                 GlossyGlassSurface(
                                     modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 31.dp else 35.dp),
                                     shape = CircleShape,
-                                    shadowElevation = if (selected) 3.dp else 6.dp,
-                                    frostedAlpha = if (selected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-                                    specularStrength = if (selected) 0.45f else 1.15f,
+                                    shadowElevation = if (selected) 6.dp else 10.dp,
+                                    frostedAlpha = glassFrostedAlpha(isDark),
+                                    specularStrength = if (selected) 0.72f else glassSpecularStrength(isDark),
                                     backdropBlurState = headerBlurState,
-                                    blurRadius = 18.dp,
+                                    blurRadius = GLASS_BLUR_RADIUS,
                                     surfaceTintColor = pillBg,
                                     borderColorOverride = if (selected) pillBorder else Color.Unspecified
                                 ) {
@@ -1172,7 +1183,7 @@ fun LibraryScreen(
                                     ) {
                                         Text(
                                             text = filter.label,
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelMedium.copy(shadow = chipTextShadow),
                                             fontWeight = FontWeight.SemiBold,
                                             color = pillTextColor,
                                             maxLines = 1,

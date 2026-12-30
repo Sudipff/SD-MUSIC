@@ -188,7 +188,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             }
             acquireBackgroundLocksSafe()
             delegate?.onKeepAliveTick()
-            if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
+            val hasNotification = hasActivePlaybackNotification(applicationContext)
+            if (pendingForegroundRecovery || !hasNotification) {
                 dispatchNotificationRefreshNow(forceForeground = true)
                 if (!hasActivePlaybackNotification(applicationContext)) {
                     repostPinnedNotificationIfMissing(session = session)

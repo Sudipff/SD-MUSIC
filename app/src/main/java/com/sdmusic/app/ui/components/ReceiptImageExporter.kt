@@ -102,18 +102,25 @@ object ReceiptImageExporter {
 
         val width = 1080
         val rowHeight = 96
-        val height = 1020 + (tracks.size.coerceAtLeast(1) * rowHeight)
+        val height = 1200 + (tracks.size.coerceAtLeast(1) * rowHeight)
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
-        // Draw realistic crumpled white paper background
+        // Draw realistic crumpled white paper background using RGB_565 to cut peak decode RAM in half
         val paper = runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.img_receipt_paper)
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+                inScaled = false
+            }
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_receipt_paper, opts)
         }.getOrNull()
         if (paper != null) {
-            val dst = Rect(0, 0, width, height)
-            canvas.drawBitmap(paper, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
-            paper.recycle()
+            try {
+                val dst = Rect(0, 0, width, height)
+                canvas.drawBitmap(paper, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+            } finally {
+                paper.recycle()
+            }
         } else {
             canvas.drawColor(Color.parseColor("#F1F2F4"))
         }
@@ -261,32 +268,35 @@ object ReceiptImageExporter {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val bmp = renderReceiptBitmap(context, snapshot, userName)
-            val filename = "sd_music_receipt_${System.currentTimeMillis()}.png"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SD Music")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+            try {
+                val filename = "sd_music_receipt_${System.currentTimeMillis()}.png"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SD Music")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Could not create gallery entry")
+                    resolver.openOutputStream(uri)?.use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    } ?: error("Could not write receipt image")
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } else {
+                    val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "SD Music")
+                    dir.mkdirs()
+                    val file = File(dir, filename)
+                    FileOutputStream(file).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    }
                 }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: error("Could not create gallery entry")
-                resolver.openOutputStream(uri)?.use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
-                } ?: error("Could not write receipt image")
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            } else {
-                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "SD Music")
-                dir.mkdirs()
-                val file = File(dir, filename)
-                FileOutputStream(file).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
-                }
+            } finally {
+                bmp.recycle()
             }
-            bmp.recycle()
             "Receipt saved"
         }
     }
@@ -301,10 +311,13 @@ object ReceiptImageExporter {
             val bmp = renderReceiptBitmap(context, snapshot, userName)
             val cacheDir = File(context.cacheDir, "shared_receipts").apply { mkdirs() }
             val file = File(cacheDir, "sd_music_receipt.png")
-            FileOutputStream(file).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            try {
+                FileOutputStream(file).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                }
+            } finally {
+                bmp.recycle()
             }
-            bmp.recycle()
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",

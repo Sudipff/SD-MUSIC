@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +67,9 @@ fun rememberSdShimmerBrush(
             }
         }
     }
-    val shimmerColors = listOf(baseColor, highlightColor, baseColor)
+    val shimmerColors = remember(baseColor, highlightColor) {
+        listOf(baseColor, highlightColor, baseColor)
+    }
 
     val transition = rememberInfiniteTransition(label = "sd_shimmer_transition")
     val progress by transition.animateFloat(

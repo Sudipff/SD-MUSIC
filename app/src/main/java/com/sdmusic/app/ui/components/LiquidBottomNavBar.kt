@@ -52,8 +52,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.sdmusic.app.R
 import com.sdmusic.app.ui.motion.pressScale
 import com.sdmusic.app.ui.theme.BackdropBlurState
@@ -245,8 +247,8 @@ fun LiquidBottomNavBar(
                     .fillMaxWidth()
                     .padding(end = searchButtonSize + barGap)
                     .height(barHeight)
+                    .offset { IntOffset(0, hideTranslationY.roundToInt()) }
                     .graphicsLayer {
-                        translationY = hideTranslationY
                         alpha = hideAlpha
                         scaleX = hideScale
                         scaleY = hideScale
@@ -465,8 +467,8 @@ fun LiquidBottomNavBar(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .size(searchButtonSize)
+                    .offset { IntOffset(0, searchHideTranslationY.roundToInt()) }
                     .graphicsLayer {
-                        translationY = searchHideTranslationY
                         alpha = searchHideAlpha
                         scaleX = searchHideScale
                         scaleY = searchHideScale

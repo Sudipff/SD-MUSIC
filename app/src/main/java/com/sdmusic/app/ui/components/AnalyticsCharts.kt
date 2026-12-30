@@ -21,9 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.model.AnalyticsCalendarDay
 import com.sdmusic.app.data.model.AnalyticsMusicRatio
@@ -550,10 +555,20 @@ fun MiniReceiptThumbnail(modifier: Modifier = Modifier) {
  * user's reference screenshot, featuring ORDER/QTY/ITEM/Amt rows, totals, cardholder
  * block, dynamic barcode, and Save image + Share action pills.
  */
+@Immutable
+private data class ReceiptTrackRowData(
+    val key: String,
+    val playsText: String,
+    val labelUpper: String,
+    val amtText: String
+)
+
 @Composable
 fun ListeningReceiptDialog(
     snapshot: ListeningAnalyticsSnapshot,
     userName: String = "",
+    isSaving: Boolean = false,
+    isSharing: Boolean = false,
     onDismiss: () -> Unit,
     onSaveImage: () -> Unit = {},
     onShareReceipt: () -> Unit = {}
@@ -561,21 +576,53 @@ fun ListeningReceiptDialog(
     val displayName = remember(userName) {
         userName.trim().ifBlank { "LISTENER" }.uppercase()
     }
-    val tracks = remember(snapshot.topTracks) { snapshot.topTracks.take(10) }
-    val itemCount = remember(tracks, snapshot.totalPlays) {
-        tracks.sumOf { it.plays }.takeIf { it > 0 } ?: snapshot.totalPlays
+    val orderLabel = remember(snapshot.totalPlays, displayName) {
+        "ORDER ${ReceiptImageExporter.formatOrderNumber(snapshot.totalPlays)} FOR ${displayName.take(22)}"
     }
-    val totalMs = remember(tracks, snapshot.quickFacts.totalListenedMs) {
-        tracks.sumOf { it.listenedMs }.takeIf { it > 0L } ?: snapshot.quickFacts.totalListenedMs
+    val cardholderLabel = remember(displayName) {
+        "CARDHOLDER: ${displayName.take(24)}"
+    }
+    val trackRows = remember(snapshot.topTracks) {
+        snapshot.topTracks.take(10).mapIndexed { idx, stat ->
+            ReceiptTrackRowData(
+                key = "r_${stat.track.videoId}_$idx",
+                playsText = stat.plays.toString(),
+                labelUpper = "${stat.track.title} - ${stat.track.artist}".uppercase(),
+                amtText = ReceiptImageExporter.formatTrackAmt(
+                    stat.listenedMs / stat.plays.coerceAtLeast(1),
+                    stat.track.durationSeconds
+                )
+            )
+        }
+    }
+    val itemCount = remember(snapshot.topTracks, snapshot.totalPlays) {
+        snapshot.topTracks.take(10).sumOf { it.plays }.takeIf { it > 0 } ?: snapshot.totalPlays
+    }
+    val totalMsFormatted = remember(snapshot.topTracks, snapshot.quickFacts.totalListenedMs) {
+        val ms = snapshot.topTracks.take(10).sumOf { it.listenedMs }
+            .takeIf { it > 0L } ?: snapshot.quickFacts.totalListenedMs
+        ReceiptImageExporter.formatTotalHMS(ms)
     }
     val dateLine = remember { ReceiptImageExporter.formatFullDateUpper() }
     val authCode = remember(snapshot) { ReceiptImageExporter.computeAuthCode(snapshot) }
-    val orderNum = remember(snapshot.totalPlays) { ReceiptImageExporter.formatOrderNumber(snapshot.totalPlays) }
+    val periodUpper = remember(snapshot.range) { snapshot.range.label.uppercase() }
     val barcodeWeights = remember(snapshot.periodLabel, snapshot.totalPlays) {
         ReceiptImageExporter.buildBarcodeWeights("${snapshot.periodLabel}_${snapshot.totalPlays}")
     }
-    val ink = Color(0xFF18181B)
-    val inkSoft = Color(0xFF27272A)
+    val barcodeTotalUnits = remember(barcodeWeights) {
+        barcodeWeights.sum() + (barcodeWeights.size - 1) * 1.15f
+    }
+    val ink = remember { Color(0xFF18181B) }
+    val inkSoft = remember { Color(0xFF27272A) }
+    val backdropBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color(0xFF220B0F),
+                0.45f to Color(0xFF130608),
+                1.0f to Color(0xFF0A0406)
+            )
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -584,20 +631,232 @@ fun ListeningReceiptDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                win.setBackgroundDrawableResource(android.R.color.transparent)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+        }
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF120608))
-                .windowInsetsPadding(WindowInsets.systemBars)
+                .background(backdropBrush)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .testTag("analytics_receipt_dialog")
         ) {
+            val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 540.dp
+            val receiptMaxWidth = if (maxWidth >= 600.dp) 460.dp else 420.dp
+            val receiptHPad = if (maxWidth < 360.dp) 10.dp else 18.dp
+            val paperContentHPad = if (maxWidth < 360.dp) 16.dp else 22.dp
+            val paperContentVPad = if (isLandscapeCompact) 18.dp else 26.dp
+
+            val paperContent: @Composable BoxScope.() -> Unit = {
+                coil.compose.AsyncImage(
+                    model = com.sdmusic.app.R.drawable.img_receipt_paper,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        horizontal = paperContentHPad,
+                        vertical = paperContentVPad
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item(key = "header") {
+                        Text(
+                            text = "SD MUSIC",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.5).sp,
+                            color = ink,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = periodUpper,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            letterSpacing = 0.8.sp,
+                            color = inkSoft
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = orderLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = inkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = dateLine,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = inkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        ReceiptThermalDashedDivider(inkSoft)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "QTY  ITEM",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = inkSoft
+                            )
+                            Text(
+                                text = "AMT",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = inkSoft
+                            )
+                        }
+                        ReceiptThermalDashedDivider(inkSoft)
+                    }
+
+                    if (trackRows.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                text = "—   NO PLAYS RECORDED YET",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = inkSoft,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp)
+                            )
+                        }
+                    } else {
+                        items(trackRows.size, key = { idx -> trackRows[idx].key }) { idx ->
+                            val row = trackRows[idx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = row.playsText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = inkSoft,
+                                    modifier = Modifier.width(34.dp)
+                                )
+                                Text(
+                                    text = row.labelUpper,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = inkSoft,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
+                                )
+                                Text(
+                                    text = row.amtText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = inkSoft
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "totals_footer") {
+                        ReceiptThermalDashedDivider(inkSoft)
+                        ReceiptRow("ITEM COUNT:", itemCount.toString())
+                        Spacer(Modifier.height(4.dp))
+                        ReceiptRow("TOTAL:", totalMsFormatted, emphasize = true)
+                        ReceiptThermalDashedDivider(inkSoft)
+                        Text(
+                            text = "CARD #: **** **** **** ${snapshot.yearLabel}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = inkSoft,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "AUTH CODE: $authCode",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = inkSoft,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = cardholderLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = inkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = "THANK YOU FOR LISTENING!",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.5.sp,
+                            letterSpacing = 0.6.sp,
+                            color = inkSoft,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth(0.76f)
+                                .height(48.dp)
+                        ) {
+                            if (barcodeTotalUnits <= 0f) return@Canvas
+                            val unitPx = size.width / barcodeTotalUnits
+                            var x = 0f
+                            for (idx in barcodeWeights.indices) {
+                                val w = barcodeWeights[idx] * unitPx
+                                if (idx % 2 == 0) {
+                                    drawRect(
+                                        color = ink,
+                                        topLeft = Offset(x, 0f),
+                                        size = Size(w, size.height)
+                                    )
+                                }
+                                x += w + unitPx * 1.15f
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "sdmusic.app",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = inkSoft.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top bar: down chevron + centered title
+                // Top bar: down chevron + centered title (always visible and safe from cutouts)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(horizontal = 8.dp)
+                        .heightIn(min = if (isLandscapeCompact) 48.dp else 56.dp)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     IconButton(
                         onClick = onDismiss,
@@ -615,264 +874,94 @@ fun ListeningReceiptDialog(
                     }
                     Text(
                         text = "Share your receipt",
-                        fontSize = 17.sp,
+                        fontSize = if (isLandscapeCompact) 16.sp else 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 56.dp)
                     )
                 }
 
-                // Scrollable crumpled thermal receipt paper
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
+                if (isLandscapeCompact) {
+                    Row(
                         modifier = Modifier
-                            .widthIn(max = 420.dp)
+                            .weight(1f)
                             .fillMaxWidth()
-                            .fillMaxHeight()
-                            .background(Color(0xFFEDEDEF))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        coil.compose.AsyncImage(
-                            model = com.sdmusic.app.R.drawable.img_receipt_paper,
-                            contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.matchParentSize()
-                        )
-                        androidx.compose.foundation.lazy.LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 28.dp),
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .widthIn(max = receiptMaxWidth),
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFEDEDEF),
+                            shadowElevation = 14.dp
+                        ) {
+                            Box(content = paperContent)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .widthIn(min = 164.dp, max = 220.dp)
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            item(key = "header") {
-                                Text(
-                                    text = "SD MUSIC",
-                                    fontSize = 32.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = (-0.5).sp,
-                                    color = ink,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = snapshot.range.label.uppercase(),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    letterSpacing = 0.8.sp,
-                                    color = inkSoft
-                                )
-                                Spacer(Modifier.height(22.dp))
-                                Text(
-                                    text = "ORDER $orderNum FOR ${displayName.take(22)}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = inkSoft,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = dateLine,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = inkSoft,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                ReceiptThermalDashedDivider(inkSoft)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "QTY  ITEM",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        color = inkSoft
-                                    )
-                                    Text(
-                                        text = "Amt",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        color = inkSoft
-                                    )
-                                }
-                                ReceiptThermalDashedDivider(inkSoft)
-                            }
-
-                            if (tracks.isEmpty()) {
-                                item(key = "empty") {
-                                    Text(
-                                        text = "—   NO PLAYS RECORDED YET",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        color = inkSoft,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 10.dp)
-                                    )
-                                }
-                            } else {
-                                items(tracks.size, key = { idx -> "r_${tracks[idx].track.videoId}_$idx" }) { idx ->
-                                    val stat = tracks[idx]
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 5.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Text(
-                                            text = stat.plays.toString(),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            color = inkSoft,
-                                            modifier = Modifier.width(34.dp)
-                                        )
-                                        Text(
-                                            text = "${stat.track.title} - ${stat.track.artist}".uppercase(),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            color = inkSoft,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 10.dp)
-                                        )
-                                        Text(
-                                            text = ReceiptImageExporter.formatTrackAmt(
-                                                stat.listenedMs / stat.plays.coerceAtLeast(1),
-                                                stat.track.durationSeconds
-                                            ),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            color = inkSoft
-                                        )
-                                    }
-                                }
-                            }
-
-                            item(key = "totals_footer") {
-                                ReceiptThermalDashedDivider(inkSoft)
-                                ReceiptRow("ITEM COUNT:", itemCount.toString())
-                                Spacer(Modifier.height(4.dp))
-                                ReceiptRow("TOTAL:", ReceiptImageExporter.formatTotalHMS(totalMs))
-                                ReceiptThermalDashedDivider(inkSoft)
-                                Text(
-                                    text = "CARD #: **** **** **** ${snapshot.yearLabel}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = inkSoft,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = "AUTH CODE: $authCode",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = inkSoft,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = "CARDHOLDER: ${displayName.take(24)}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = inkSoft,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(22.dp))
-                                Text(
-                                    text = "THANK YOU FOR LISTENING!",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.5.sp,
-                                    letterSpacing = 0.6.sp,
-                                    color = inkSoft,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                // Realistic vertical barcode
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.76f)
-                                        .height(48.dp)
-                                ) {
-                                    val totalUnits = barcodeWeights.sum() + (barcodeWeights.size - 1) * 1.15f
-                                    val unitPx = size.width / totalUnits
-                                    var x = 0f
-                                    barcodeWeights.forEachIndexed { idx, weight ->
-                                        val w = weight * unitPx
-                                        if (idx % 2 == 0) {
-                                            drawRect(
-                                                color = ink,
-                                                topLeft = Offset(x, 0f),
-                                                size = Size(w, size.height)
-                                            )
-                                        }
-                                        x += w + unitPx * 1.15f
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "sdmusic.app",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    color = inkSoft.copy(alpha = 0.85f),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                            ReceiptActionButtons(
+                                isSaving = isSaving,
+                                isSharing = isSharing,
+                                onSaveImage = onSaveImage,
+                                onShareReceipt = onShareReceipt,
+                                stackVertically = true
+                            )
                         }
                     }
-                }
-
-                // Bottom pinned action buttons: [↓ Save image]  [↗ Share]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onSaveImage,
-                        shape = CircleShape,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.36f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color.White
-                        ),
+                } else {
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .testTag("analytics_receipt_save_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = receiptHPad, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text("Save image", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Surface(
+                            modifier = Modifier
+                                .widthIn(max = receiptMaxWidth)
+                                .fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFEDEDEF),
+                            shadowElevation = 18.dp
+                        ) {
+                            Box(content = paperContent)
+                        }
                     }
-                    Button(
-                        onClick = onShareReceipt,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF111827)
-                        ),
+
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("analytics_receipt_share_confirm_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text("Share", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = receiptMaxWidth)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ReceiptActionButtons(
+                                isSaving = isSaving,
+                                isSharing = isSharing,
+                                onSaveImage = onSaveImage,
+                                onShareReceipt = onShareReceipt,
+                                stackVertically = false
+                            )
+                        }
                     }
                 }
             }
@@ -881,7 +970,100 @@ fun ListeningReceiptDialog(
 }
 
 @Composable
-private fun ReceiptRow(label: String, value: String) {
+private fun ReceiptActionButtons(
+    isSaving: Boolean,
+    isSharing: Boolean,
+    onSaveImage: () -> Unit,
+    onShareReceipt: () -> Unit,
+    stackVertically: Boolean
+) {
+    val busy = isSaving || isSharing
+    val saveButton: @Composable (Modifier) -> Unit = { mod ->
+        OutlinedButton(
+            onClick = onSaveImage,
+            enabled = !busy,
+            shape = CircleShape,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.38f)),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = Color.Transparent,
+                contentColor = Color.White,
+                disabledContentColor = Color.White.copy(alpha = 0.55f)
+            ),
+            modifier = mod
+                .heightIn(min = 48.dp)
+                .testTag("analytics_receipt_save_button")
+        ) {
+            if (isSaving) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(7.dp))
+            Text("Save image", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val shareButton: @Composable (Modifier) -> Unit = { mod ->
+        Button(
+            onClick = onShareReceipt,
+            enabled = !busy,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White,
+                contentColor = Color(0xFF111827),
+                disabledContainerColor = Color.White.copy(alpha = 0.6f),
+                disabledContentColor = Color(0xFF111827).copy(alpha = 0.6f)
+            ),
+            modifier = mod
+                .heightIn(min = 48.dp)
+                .testTag("analytics_receipt_share_confirm_button")
+        ) {
+            if (isSharing) {
+                CircularProgressIndicator(
+                    color = Color(0xFF111827),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(7.dp))
+            Text("Share", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    if (stackVertically) {
+        saveButton(Modifier.fillMaxWidth())
+        shareButton(Modifier.fillMaxWidth())
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            saveButton(Modifier.weight(1f))
+            shareButton(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ReceiptRow(
+    label: String,
+    value: String,
+    emphasize: Boolean = false
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -892,14 +1074,15 @@ private fun ReceiptRow(label: String, value: String) {
         Text(
             text = label,
             fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            color = Color(0xFF27272A)
+            fontWeight = if (emphasize) FontWeight.Bold else FontWeight.Normal,
+            fontSize = if (emphasize) 12.5.sp else 12.sp,
+            color = if (emphasize) Color(0xFF18181B) else Color(0xFF27272A)
         )
         Text(
             text = value,
             fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
+            fontWeight = if (emphasize) FontWeight.ExtraBold else FontWeight.SemiBold,
+            fontSize = if (emphasize) 13.sp else 12.sp,
             color = Color(0xFF18181B)
         )
     }

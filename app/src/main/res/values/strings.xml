@@ -110,6 +110,11 @@
     <string name="profile_menu_help_feedback">Help &amp; feedback</string>
     <string name="profile_menu_sign_out">Sign out</string>
     <string name="profile_menu_sign_in">Sign in</string>
+    <string name="profile_menu_signed_in_hint">Signed in with Google</string>
+    <string name="profile_menu_guest_hint">Sign in to sync your library</string>
+    <string name="profile_sign_out_confirm_title">Sign out?</string>
+    <string name="profile_sign_out_confirm_body">You will be signed out of your Google account on this device. Your local downloads stay safe.</string>
+    <string name="profile_sign_out_cancel">Cancel</string>
     <string name="help_feedback_dialog_title">Help &amp; feedback</string>
     <string name="help_feedback_dialog_subtitle">Report issues, request features, or reach out directly.</string>
     <string name="notification_mark_all_read">Mark all read</string>

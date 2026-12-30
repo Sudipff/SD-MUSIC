@@ -113,12 +113,13 @@ fun ProfilePopupMenu(
                     .fillMaxWidth()
                     .padding(vertical = 10.dp)
             ) {
-                // Profile Header (Avatar + Display Name + Time-based Greeting)
+                // Profile Header (Avatar + Display Name + Time-based Greeting + Account Info)
+                val isSignedIn = authUser != null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 60.dp)
-                        .clickable {
+                        .clickable(enabled = !isSignedIn) {
                             onDismiss()
                             onOpenProfile()
                         }
@@ -163,13 +164,28 @@ fun ProfilePopupMenu(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        if (greeting.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = greeting,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
-                            text = greeting,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                            color = secondaryText,
+                            text = authUser?.email?.takeIf { it.isNotBlank() }
+                                ?: stringResource(
+                                    if (isSignedIn) R.string.profile_menu_signed_in_hint
+                                    else R.string.profile_menu_guest_hint
+                                ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = secondaryText.copy(alpha = 0.85f),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("profile_popup_account_subtitle")
                         )
                     }
                 }
@@ -279,7 +295,6 @@ fun ProfilePopupMenu(
                 )
 
                 // Sign out (or Sign in when signed out)
-                val isSignedIn = authUser != null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -329,6 +344,52 @@ fun ProfilePopupMenu(
             }
         }
     }
+}
+
+@Composable
+fun SignOutConfirmationDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("profile_sign_out_confirm_dialog"),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Text(
+                text = stringResource(R.string.profile_sign_out_confirm_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.profile_sign_out_confirm_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("profile_sign_out_cancel_button")
+            ) {
+                Text(stringResource(R.string.profile_sign_out_cancel))
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("profile_sign_out_confirm_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.profile_menu_sign_out),
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
 }
 
 @Composable

@@ -73,6 +73,8 @@ import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalLiquidGlassIntensity
@@ -80,7 +82,12 @@ import com.sdmusic.app.ui.theme.LocalLiquidGlassOpacity
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSecondaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -445,9 +452,9 @@ fun SettingsScreen(
                 item(key = "settings_search") {
                     GlossyGlassSurface(
                         shape = RoundedCornerShape(16.dp),
-                        shadowElevation = 8.dp,
-                        frostedAlpha = if (colors.isDark) 0.24f else 0.34f,
-                        specularStrength = 1.20f,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = glassFrostedAlpha(colors.isDark),
+                        specularStrength = glassSpecularStrength(colors.isDark),
                         accentTint = colors.skyAccent,
                         backdropBlurState = null,
                         blurRadius = 0.dp,
@@ -2116,6 +2123,9 @@ private fun LiquidGlassPreviewCard(
             )
         }
 
+        val previewTextShadow = rememberGlassTextShadow(colors.isDark)
+        val previewPrimaryText = glassPrimaryTextColor(colors.isDark)
+        val previewSecondaryText = glassSecondaryTextColor(colors.isDark)
         CompositionLocalProvider(
             LocalLiquidGlassIntensity provides animatedPreviewIntensity,
             LocalLiquidGlassOpacity provides animatedPreviewOpacity
@@ -2127,11 +2137,11 @@ private fun LiquidGlassPreviewCard(
                     .height(44.dp)
                     .testTag("settings_liquid_glass_preview"),
                 shape = CircleShape,
-                shadowElevation = 4.dp,
-                frostedAlpha = if (colors.isDark) 0.16f else 0.24f,
-                specularStrength = 1.0f,
+                shadowElevation = 10.dp,
+                frostedAlpha = glassFrostedAlpha(colors.isDark),
+                specularStrength = glassSpecularStrength(colors.isDark),
                 backdropBlurState = previewBlurState,
-                blurRadius = 18.dp
+                blurRadius = GLASS_BLUR_RADIUS
             ) {
                 Row(
                     modifier = Modifier
@@ -2140,17 +2150,18 @@ private fun LiquidGlassPreviewCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
+                    GlassContrastIcon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                        tint = previewPrimaryText,
+                        isDark = colors.isDark,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Live Glass Preview",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = previewTextShadow),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (colors.isDark) Color.White else Color(0xFF0F172A),
+                        color = previewPrimaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -2158,10 +2169,11 @@ private fun LiquidGlassPreviewCard(
                     Text(
                         text = "$presetLabel · $opacityPercent%",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = "tnum"
+                            fontFeatureSettings = "tnum",
+                            shadow = previewTextShadow
                         ),
                         maxLines = 1,
-                        color = if (colors.isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
+                        color = previewSecondaryText
                     )
                 }
             }

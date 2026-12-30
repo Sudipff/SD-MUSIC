@@ -30,6 +30,9 @@ import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.PlaylistDownloadState
 import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassSpecularStrength
+import com.sdmusic.app.ui.theme.isSdDarkTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -364,12 +367,14 @@ fun DownloadQueueSection(
                 }
             }
 
+            val cardDark = isSdDarkTheme()
             GlossyGlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("queue_playlist_card_$playlistId"),
                 shape = RoundedCornerShape(18.dp),
-                frostedAlpha = 0.28f
+                frostedAlpha = glassFrostedAlpha(cardDark),
+                specularStrength = glassSpecularStrength(cardDark)
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                     Row(
@@ -518,12 +523,14 @@ fun DownloadQueueSection(
 
         // Standalone track downloads
         standaloneTasks.forEach { task ->
+            val rowDark = isSdDarkTheme()
             GlossyGlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("queue_track_card_${task.videoId}"),
                 shape = RoundedCornerShape(16.dp),
-                frostedAlpha = 0.24f
+                frostedAlpha = glassFrostedAlpha(rowDark),
+                specularStrength = glassSpecularStrength(rowDark)
             ) {
                 Box(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                     QueueTrackRow(
@@ -690,6 +697,7 @@ fun DownloadedPlaylistCard(
         if (urls.size >= 4) urls else listOfNotNull(playlist.thumbnail.takeIf { it.isNotBlank() } ?: urls.firstOrNull())
     }
 
+    val cardDark = isSdDarkTheme()
     GlossyGlassSurface(
         modifier = modifier
             .fillMaxWidth()
@@ -697,7 +705,8 @@ fun DownloadedPlaylistCard(
             .clickable(onClick = onOpen)
             .testTag("downloaded_playlist_card_${playlist.id}"),
         shape = RoundedCornerShape(18.dp),
-        frostedAlpha = if (isActive) 0.38f else 0.24f,
+        frostedAlpha = if (isActive) maxOf(0.38f, glassFrostedAlpha(cardDark)) else glassFrostedAlpha(cardDark),
+        specularStrength = glassSpecularStrength(cardDark),
         accentTint = if (isActive) SdAccentGreen else MaterialTheme.colorScheme.primary
     ) {
         Row(

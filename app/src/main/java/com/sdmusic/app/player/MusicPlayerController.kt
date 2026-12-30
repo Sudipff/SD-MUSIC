@@ -5754,7 +5754,7 @@ class MusicPlayerController(
         const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
-        private const val SESSION_PERSIST_INTERVAL_MS = 2_500L
+        private const val SESSION_PERSIST_INTERVAL_MS = 10_000L
         internal const val NEW_TRACK_BUFFERING_WATCHDOG_TIMEOUT_MS = 15_000L
         internal const val SEEK_BUFFERING_WATCHDOG_TIMEOUT_MS = 15_000L
         internal const val SEEK_SLOW_NETWORK_EXTRA_WAIT_MS = 10_000L

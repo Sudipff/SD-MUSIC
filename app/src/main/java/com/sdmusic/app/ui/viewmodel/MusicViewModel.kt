@@ -68,9 +68,11 @@ import com.sdmusic.app.ui.screens.LibraryFilter
 import com.sdmusic.app.ui.screens.LibraryFocusTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -98,7 +100,6 @@ sealed interface MusicScreen {
     data class Artist(val browseId: String, val nameHint: String? = null) : MusicScreen
     data class Playlist(val playlistId: String, val titleHint: String? = null) : MusicScreen
     data object Settings : MusicScreen
-    data object Login : MusicScreen
     data object ListenTogether : MusicScreen
     data object Gaana : MusicScreen
     data object Notifications : MusicScreen
@@ -899,7 +900,6 @@ class MusicViewModel(
     // -------------------------------------------------------------------------
     fun openLogin() {
         _authState.update { it.copy(errorMessage = null, statusMessage = null) }
-        pushScreen(MusicScreen.Login)
     }
 
     fun clearAuthMessages() {
@@ -1308,6 +1308,7 @@ class MusicViewModel(
     }
 
     override fun onCleared() {
+        flushPendingPlayDuration(useDetachedScope = true)
         playerController.persistPlaybackSession(commitImmediately = true)
         playerController.clearLifecycleCallbacksIfOwner(this)
         listenTogetherSessionManager.onNotice = null
@@ -4914,11 +4915,44 @@ class MusicViewModel(
         showNotice("Added to queue")
     }
 
-    private val _analyticsRange = MutableStateFlow(AnalyticsTimeRange.LAST_7_DAYS)
+    private val analyticsPrefs by lazy {
+        runCatching {
+            offlineDownloadManager.appContext.getSharedPreferences(
+                "sd_music_analytics_prefs",
+                Context.MODE_PRIVATE
+            )
+        }.getOrNull()
+    }
+
+    private fun loadPersistedAnalyticsRange(): AnalyticsTimeRange {
+        val savedName = runCatching {
+            analyticsPrefs?.getString("analytics_time_range", null)
+        }.getOrNull()
+        return AnalyticsTimeRange.entries.firstOrNull { it.name == savedName }
+            ?: AnalyticsTimeRange.LAST_7_DAYS
+    }
+
+    private val _analyticsRange = MutableStateFlow(loadPersistedAnalyticsRange())
     val analyticsRange: StateFlow<AnalyticsTimeRange> = _analyticsRange.asStateFlow()
 
     private val _analyticsPeriodOffset = MutableStateFlow(0)
     val analyticsPeriodOffset: StateFlow<Int> = _analyticsPeriodOffset.asStateFlow()
+
+    fun flushPendingPlayDuration(useDetachedScope: Boolean = false) {
+        val videoId = durationTrackerVideoId
+        val pendingMs = durationTrackerPendingMs
+        if (videoId.isNullOrBlank() || pendingMs <= 0L) return
+        durationTrackerPendingMs = 0L
+        if (useDetachedScope) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { flushPlayDuration(videoId, pendingMs) }
+            }
+        } else {
+            viewModelScope.launch(vmErrorHandler) {
+                flushPlayDuration(videoId, pendingMs)
+            }
+        }
+    }
 
     fun openHomeTab() {
         _uiState.update { it.copy(navStack = listOf(MusicScreen.Home)) }
@@ -4936,6 +4970,9 @@ class MusicViewModel(
         if (_analyticsRange.value != range) {
             _analyticsRange.value = range
             _analyticsPeriodOffset.value = 0
+            runCatching {
+                analyticsPrefs?.edit()?.putString("analytics_time_range", range.name)?.apply()
+            }
         }
     }
 
@@ -5649,7 +5686,6 @@ class MusicViewModel(
             val user = authClient.currentUser()
             if (user == null || user.id.isBlank()) {
                 showNotice("Sign in to sync")
-                openLogin()
                 return@launch
             }
             val uid = user.id

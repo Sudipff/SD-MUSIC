@@ -250,44 +250,78 @@ internal fun AnimatedLyricsBackdrop(
         label = "lyrics_drift_amplitude"
     )
 
-    // Constant-duration InfiniteTransitions prevent jump-resets on Play/Pause and avoid blocking Compose test idling.
-    val meshTransition = rememberInfiniteTransition(label = "lyrics_aurora_mesh")
-    val phaseAState = meshTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "lyrics_phase_a"
-    )
-    val phaseBState = meshTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 17_000, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "lyrics_phase_b"
-    )
-    val phaseWaveState = meshTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4_200, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "lyrics_phase_wave"
-    )
-    val phaseBeatState = meshTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2_100, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "lyrics_phase_beat"
-    )
+    // Pause the 4 continuous aurora mesh phase animations when paused to eliminate idle CPU/GPU redraws,
+    // while keeping exact visual phase continuity when playback resumes.
+    val twoPi = (2f * PI).toFloat()
+    val frozenPhaseA = remember { mutableFloatStateOf(0f) }
+    val frozenPhaseB = remember { mutableFloatStateOf(0f) }
+    val frozenPhaseWave = remember { mutableFloatStateOf(0f) }
+    val frozenPhaseBeat = remember { mutableFloatStateOf(0f) }
+    val latestPhases = remember { FloatArray(4) }
+    val phaseAState: State<Float>
+    val phaseBState: State<Float>
+    val phaseWaveState: State<Float>
+    val phaseBeatState: State<Float>
+    if (isPlaying) {
+        val baseA = remember { frozenPhaseA.floatValue }
+        val baseB = remember { frozenPhaseB.floatValue }
+        val baseW = remember { frozenPhaseWave.floatValue }
+        val baseBeat = remember { frozenPhaseBeat.floatValue }
+        val meshTransition = rememberInfiniteTransition(label = "lyrics_aurora_mesh")
+        val animA = meshTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = twoPi,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                repeatMode = AnimRepeatMode.Restart
+            ),
+            label = "lyrics_phase_a"
+        )
+        val animB = meshTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = twoPi,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 17_000, easing = LinearEasing),
+                repeatMode = AnimRepeatMode.Restart
+            ),
+            label = "lyrics_phase_b"
+        )
+        val animWave = meshTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = twoPi,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4_200, easing = LinearEasing),
+                repeatMode = AnimRepeatMode.Restart
+            ),
+            label = "lyrics_phase_wave"
+        )
+        val animBeat = meshTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = twoPi,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2_100, easing = LinearEasing),
+                repeatMode = AnimRepeatMode.Restart
+            ),
+            label = "lyrics_phase_beat"
+        )
+        phaseAState = remember(animA, baseA) { derivedStateOf { (baseA + animA.value) % twoPi } }
+        phaseBState = remember(animB, baseB) { derivedStateOf { (baseB + animB.value) % twoPi } }
+        phaseWaveState = remember(animWave, baseW) { derivedStateOf { (baseW + animWave.value) % twoPi } }
+        phaseBeatState = remember(animBeat, baseBeat) { derivedStateOf { (baseBeat + animBeat.value) % twoPi } }
+    } else {
+        phaseAState = frozenPhaseA
+        phaseBState = frozenPhaseB
+        phaseWaveState = frozenPhaseWave
+        phaseBeatState = frozenPhaseBeat
+    }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) {
+            frozenPhaseA.floatValue = latestPhases[0]
+            frozenPhaseB.floatValue = latestPhases[1]
+            frozenPhaseWave.floatValue = latestPhases[2]
+            frozenPhaseBeat.floatValue = latestPhases[3]
+        }
+    }
 
     // Pre-allocate wave paths to avoid allocations inside Canvas draw loop
     val wavePathA = remember { Path() }
@@ -307,6 +341,10 @@ internal fun AnimatedLyricsBackdrop(
         val tB = phaseBState.value
         val tW = phaseWaveState.value
         val tBeat = phaseBeatState.value
+        latestPhases[0] = tA
+        latestPhases[1] = tB
+        latestPhases[2] = tW
+        latestPhases[3] = tBeat
         val amp = driftAmplitude
         val vitality = playVitality
         val maxDim = max(w, h)
@@ -1187,9 +1225,9 @@ internal fun StyledProgressDeck(
             }
 
             NowPlayingStyle.EXPRESSIVE -> {
-                // Animated wavy sine progress bar
-                val waveTransition = rememberInfiniteTransition(label = "expressive_wave")
+                // Animated wavy sine progress bar (only runs infinite transition while playing)
                 val wavePhase by if (isPlaying) {
+                    val waveTransition = rememberInfiniteTransition(label = "expressive_wave")
                     waveTransition.animateFloat(
                         initialValue = 0f,
                         targetValue = (2f * PI).toFloat(),

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -30,8 +31,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -53,9 +57,11 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
@@ -477,77 +483,86 @@ private class BackdropBlurTargetNode(
             val rawDy = srcOrigin.y - tgtOrigin.y
             val dx = if (rawDx.isFinite()) rawDx.roundToInt().toFloat() else 0f
             val dy = if (rawDy.isFinite()) rawDy.roundToInt().toFloat() else 0f
+            val sourceOverlapsTarget = state.sourceSizePx.width > 0 &&
+                state.sourceSizePx.height > 0 &&
+                dx < size.width &&
+                dy < size.height &&
+                dx + state.sourceSizePx.width > 0f &&
+                dy + state.sourceSizePx.height > 0f
 
-            // Keep blur padding constant and even-pixel aligned so the downsampled GraphicsLayer
-            // texture never resizes, reallocates, or shifts by half a pixel while dragging.
-            val maxPad = 96f
-            fun evenFloor(v: Float): Float = ((v.coerceAtLeast(0f).toInt()) and 1.inv()).toFloat()
-            val padLeft = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dx)))
-            val padTop = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dy)))
-            val padRight = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.width + dx) - size.width)))
-            val padBottom = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.height + dy) - size.height)))
+            if (!sourceOverlapsTarget) {
+                lastBlurredVersion = -1L
+            } else {
+                // Keep blur padding constant and even-pixel aligned so the downsampled GraphicsLayer
+                // texture never resizes, reallocates, or shifts by half a pixel while dragging.
+                val maxPad = 96f
+                val padLeft = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dx)))
+                val padTop = evenFloor(maxPad.coerceAtMost(maxOf(0f, -dy)))
+                val padRight = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.width + dx) - size.width)))
+                val padBottom = evenFloor(maxPad.coerceAtMost(maxOf(0f, (state.sourceSizePx.height + dy) - size.height)))
 
-            val scaledW = ((size.width + padLeft + padRight) * downsample).roundToInt().coerceAtLeast(1)
-            val scaledH = ((size.height + padTop + padBottom) * downsample).roundToInt().coerceAtLeast(1)
-            // Quantize to 1px steps in downsampled space to reduce RenderEffect churn.
-            val effectRadiusPx = (radiusPx * downsample).roundToInt().toFloat().coerceIn(1f, 80f)
-            // Smoothly fade the blur layer across 0..2.5dp instead of popping on/off at 0.5dp.
-            val blurAlpha = (blurRadius.value / 2.5f).coerceIn(0f, 1f)
+                val scaledW = ((size.width + padLeft + padRight) * downsample).roundToInt().coerceAtLeast(1)
+                val scaledH = ((size.height + padTop + padBottom) * downsample).roundToInt().coerceAtLeast(1)
+                // Quantize to 1px steps in downsampled space to reduce RenderEffect churn.
+                val effectRadiusPx = (radiusPx * downsample).roundToInt().toFloat().coerceIn(1f, 80f)
+                // Smoothly fade the blur layer across 0..2.5dp instead of popping on/off at 0.5dp.
+                val blurAlpha = (blurRadius.value / 2.5f).coerceIn(0f, 1f)
 
-            if (effectRadiusPx != lastEffectRadiusPx) {
-                targetLayer.renderEffect = BlurEffect(effectRadiusPx, effectRadiusPx, TileMode.Clamp)
-                targetLayer.clip = true
-                lastEffectRadiusPx = effectRadiusPx
-            }
-            if (blurAlpha != lastAppliedAlpha) {
-                targetLayer.alpha = blurAlpha
-                lastAppliedAlpha = blurAlpha
-            }
+                if (effectRadiusPx != lastEffectRadiusPx) {
+                    targetLayer.renderEffect = BlurEffect(effectRadiusPx, effectRadiusPx, TileMode.Clamp)
+                    targetLayer.clip = true
+                    lastEffectRadiusPx = effectRadiusPx
+                }
+                if (blurAlpha != lastAppliedAlpha) {
+                    targetLayer.alpha = blurAlpha
+                    lastAppliedAlpha = blurAlpha
+                }
 
-            // BlurEffect is applied when drawing targetLayer, so radius-only changes do not
-            // need to re-record the cached backdrop display list.
-            val currentVersion = state.sourceVersion
-            val needsRecord = currentVersion != lastBlurredVersion ||
-                dx != lastBlurredDx ||
-                dy != lastBlurredDy ||
-                scaledW != lastBlurredScaledW ||
-                scaledH != lastBlurredScaledH ||
-                fallbackBackgroundColor != lastBlurredFallbackColor
+                // BlurEffect is applied when drawing targetLayer, so radius-only changes do not
+                // need to re-record the cached backdrop display list.
+                val currentVersion = state.sourceVersion
+                val needsRecord = currentVersion != lastBlurredVersion ||
+                    dx != lastBlurredDx ||
+                    dy != lastBlurredDy ||
+                    scaledW != lastBlurredScaledW ||
+                    scaledH != lastBlurredScaledH ||
+                    fallbackBackgroundColor != lastBlurredFallbackColor
 
-            var canDrawBlurred = !needsRecord
-            if (needsRecord) {
-                isRecordingTarget = true
-                try {
-                    targetLayer.record(size = IntSize(scaledW, scaledH)) {
-                        if (fallbackBackgroundColor != Color.Unspecified) {
-                            drawRect(color = fallbackBackgroundColor)
-                        }
-                        scale(scaleX = downsample, scaleY = downsample, pivot = Offset.Zero) {
-                            translate(left = dx + padLeft, top = dy + padTop) {
-                                drawLayer(state.graphicsLayer)
+                var canDrawBlurred = !needsRecord
+                if (needsRecord) {
+                    isRecordingTarget = true
+                    try {
+                        targetLayer.record(size = IntSize(scaledW, scaledH)) {
+                            if (fallbackBackgroundColor != Color.Unspecified && fallbackBackgroundColor.alpha > 0.001f) {
+                                drawRect(color = fallbackBackgroundColor)
+                            }
+                            scale(scaleX = downsample, scaleY = downsample, pivot = Offset.Zero) {
+                                translate(left = dx + padLeft, top = dy + padTop) {
+                                    drawLayer(state.graphicsLayer)
+                                }
                             }
                         }
+                        lastBlurredVersion = currentVersion
+                        lastBlurredDx = dx
+                        lastBlurredDy = dy
+                        lastBlurredScaledW = scaledW
+                        lastBlurredScaledH = scaledH
+                        lastBlurredFallbackColor = fallbackBackgroundColor
+                        canDrawBlurred = true
+                    } catch (_: Exception) {
+                        lastBlurredVersion = -1L
+                        canDrawBlurred = false
+                    } finally {
+                        isRecordingTarget = false
                     }
-                    lastBlurredVersion = currentVersion
-                    lastBlurredDx = dx
-                    lastBlurredDy = dy
-                    lastBlurredScaledW = scaledW
-                    lastBlurredScaledH = scaledH
-                    lastBlurredFallbackColor = fallbackBackgroundColor
-                    canDrawBlurred = true
-                } catch (_: Exception) {
-                    lastBlurredVersion = -1L
-                    canDrawBlurred = false
-                } finally {
-                    isRecordingTarget = false
                 }
-            }
 
-            if (canDrawBlurred && blurAlpha > 0.001f) {
-                clipRect {
-                    translate(left = -padLeft, top = -padTop) {
-                        scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
-                            drawLayer(targetLayer)
+                if (canDrawBlurred && blurAlpha > 0.001f) {
+                    clipRect {
+                        translate(left = -padLeft, top = -padTop) {
+                            scale(scaleX = 1f / downsample, scaleY = 1f / downsample, pivot = Offset.Zero) {
+                                drawLayer(targetLayer)
+                            }
                         }
                     }
                 }
@@ -557,10 +572,72 @@ private class BackdropBlurTargetNode(
     }
 }
 
+private fun evenFloor(v: Float): Float = ((v.coerceAtLeast(0f).toInt()) and 1.inv()).toFloat()
+
 @Composable
 fun isSdDarkTheme(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
 internal const val GLASS_OPACITY_DEFAULT_ANCHOR = 0.14f
+
+// Shared frosted glass & high-contrast legibility tokens matching MiniPlayerBar & LiquidBottomNavBar.
+const val GLASS_FROSTED_ALPHA_DARK = 0.24f
+const val GLASS_FROSTED_ALPHA_LIGHT = 0.34f
+const val GLASS_SPECULAR_STRENGTH_DARK = 1.08f
+const val GLASS_SPECULAR_STRENGTH_LIGHT = 1.28f
+val GLASS_BLUR_RADIUS: Dp = 22.dp
+
+fun glassFrostedAlpha(isDark: Boolean): Float =
+    if (isDark) GLASS_FROSTED_ALPHA_DARK else GLASS_FROSTED_ALPHA_LIGHT
+
+fun glassSpecularStrength(isDark: Boolean): Float =
+    if (isDark) GLASS_SPECULAR_STRENGTH_DARK else GLASS_SPECULAR_STRENGTH_LIGHT
+
+fun glassPrimaryTextColor(isDark: Boolean): Color =
+    if (isDark) Color.White else Color(0xFF090F1E)
+
+fun glassSecondaryTextColor(isDark: Boolean): Color =
+    if (isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1E293B)
+
+fun glassIconShadowColor(isDark: Boolean): Color =
+    if (isDark) Color.Black.copy(alpha = 0.76f) else Color.White.copy(alpha = 0.78f)
+
+@Composable
+fun rememberGlassTextShadow(isDark: Boolean): Shadow = remember(isDark) {
+    Shadow(
+        color = if (isDark) Color.Black.copy(alpha = 0.86f) else Color.White.copy(alpha = 0.82f),
+        offset = Offset(0f, 1f),
+        blurRadius = 5f
+    )
+}
+
+/**
+ * High-contrast icon matching MiniPlayerBar and LiquidBottomNavBar: renders a subtle
+ * offset drop-shadow silhouette behind the foreground icon so glyphs remain legible
+ * over any bright or busy blurred backdrop.
+ */
+@Composable
+fun GlassContrastIcon(
+    imageVector: ImageVector,
+    contentDescription: String?,
+    tint: Color,
+    isDark: Boolean = isSdDarkTheme(),
+    modifier: Modifier = Modifier
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = null,
+            tint = glassIconShadowColor(isDark),
+            modifier = modifier.offset(y = 0.8.dp)
+        )
+        Icon(
+            imageVector = imageVector,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier
+        )
+    }
+}
 
 internal fun resolveGlassFillAlpha(
     baseAlpha: Float,
@@ -767,7 +844,7 @@ fun GlossyGlassSurface(
                     Modifier.backdropBlurTarget(
                         state = backdropBlurState,
                         blurRadius = effectiveBlurRadius,
-                        fallbackBackgroundColor = scheme.background
+                        fallbackBackgroundColor = Color.Transparent
                     )
                 } else {
                     Modifier
@@ -1043,7 +1120,7 @@ fun GlassIconButton(
     val scheme = MaterialTheme.colorScheme
     val useLiveBlur = backdropBlurState != null && blurRadius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val bgBrush = remember(isDark, selected, useLiveBlur, scheme.primary, scheme.secondary, scheme.surface) {
+    val bgBrush = remember(isDark, selected, useLiveBlur, scheme.primary, scheme.secondary, scheme.surface, scheme.background) {
         if (selected) {
             Brush.verticalGradient(
                 colors = listOf(
@@ -1054,17 +1131,17 @@ fun GlassIconButton(
         } else if (isDark) {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to Color.White.copy(alpha = if (useLiveBlur) 0.22f else 0.18f),
-                    0.45f to Color.White.copy(alpha = if (useLiveBlur) 0.07f else 0.06f),
-                    1.00f to Color.White.copy(alpha = if (useLiveBlur) 0.12f else 0.09f)
+                    0.00f to Color(0xFF1F1C1A).copy(alpha = if (useLiveBlur) 0.22f else 0.28f),
+                    0.50f to scheme.surface.copy(alpha = if (useLiveBlur) 0.18f else 0.24f),
+                    1.00f to scheme.background.copy(alpha = if (useLiveBlur) 0.26f else 0.34f)
                 )
             )
         } else {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to Color.White.copy(alpha = if (useLiveBlur) 0.56f else 0.64f),
-                    0.50f to scheme.surface.copy(alpha = if (useLiveBlur) 0.28f else 0.36f),
-                    1.00f to Color.White.copy(alpha = if (useLiveBlur) 0.38f else 0.44f)
+                    0.00f to Color.White.copy(alpha = if (useLiveBlur) 0.42f else 0.54f),
+                    0.52f to scheme.surface.copy(alpha = if (useLiveBlur) 0.28f else 0.36f),
+                    1.00f to scheme.background.copy(alpha = if (useLiveBlur) 0.34f else 0.42f)
                 )
             )
         }
@@ -1082,34 +1159,34 @@ fun GlassIconButton(
         } else if (isDark) {
             Brush.linearGradient(
                 colorStops = arrayOf(
-                    0.00f to Color.White.copy(alpha = 0.62f),
-                    0.35f to Color.White.copy(alpha = 0.22f),
-                    0.65f to Color.White.copy(alpha = 0.14f),
-                    1.00f to Color.White.copy(alpha = 0.44f)
+                    0.00f to Color.White.copy(alpha = 0.72f),
+                    0.35f to Color.White.copy(alpha = 0.28f),
+                    0.65f to Color.White.copy(alpha = 0.16f),
+                    1.00f to Color.White.copy(alpha = 0.52f)
                 )
             )
         } else {
             Brush.linearGradient(
                 colorStops = arrayOf(
-                    0.00f to Color.White.copy(alpha = 0.94f),
-                    0.45f to scheme.primary.copy(alpha = 0.14f),
-                    0.82f to Color.White.copy(alpha = 0.62f),
+                    0.00f to Color.White.copy(alpha = 0.96f),
+                    0.45f to scheme.primary.copy(alpha = 0.16f),
+                    0.82f to Color.White.copy(alpha = 0.68f),
                     1.00f to scheme.outline.copy(alpha = 0.28f)
                 )
             )
         }
     }
 
-    val iconColor = if (selected) scheme.onPrimary else scheme.onSurface
+    val iconColor = if (selected) scheme.onPrimary else glassPrimaryTextColor(isDark)
 
     Box(
         modifier = modifier
             .size(size)
             .shadow(
-                elevation = if (selected) 8.dp else 4.dp,
+                elevation = if (selected) 8.dp else 6.dp,
                 shape = shape,
-                ambientColor = if (selected) scheme.primary.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.24f),
-                spotColor = if (selected) scheme.primary.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.30f)
+                ambientColor = if (selected) scheme.primary.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.30f),
+                spotColor = if (selected) scheme.primary.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.36f)
             )
             .clip(shape)
             .then(
@@ -1117,7 +1194,7 @@ fun GlassIconButton(
                     Modifier.backdropBlurTarget(
                         state = backdropBlurState,
                         blurRadius = blurRadius,
-                        fallbackBackgroundColor = scheme.background
+                        fallbackBackgroundColor = Color.Transparent
                     )
                 } else {
                     Modifier
@@ -1271,15 +1348,16 @@ fun GlassFilterChip(
         }
     }
 
-    val textColor = if (selected) scheme.onPrimary else scheme.onSurface
+    val textColor = if (selected) scheme.onPrimary else glassPrimaryTextColor(isDark)
+    val labelShadow = rememberGlassTextShadow(if (selected) true else isDark)
 
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (selected) 8.dp else 4.dp,
+                elevation = if (selected) 8.dp else 6.dp,
                 shape = shape,
-                ambientColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.22f),
-                spotColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.22f)
+                ambientColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.28f),
+                spotColor = if (selected) scheme.primary.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.34f)
             )
             .clip(shape)
             .clickable(
@@ -1353,7 +1431,9 @@ fun GlassFilterChip(
                 .border(1.dp, rimBrush, shape)
         )
         CompositionLocalProvider(LocalContentColor provides textColor) {
-            content()
+            ProvideTextStyle(LocalTextStyle.current.copy(shadow = labelShadow)) {
+                content()
+            }
         }
     }
 }

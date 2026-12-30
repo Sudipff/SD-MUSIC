@@ -75,6 +75,7 @@ import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.HomeUpdateNotificationBanner
 import com.sdmusic.app.ui.components.HelpFeedbackDialog
 import com.sdmusic.app.ui.components.ProfilePopupMenu
+import com.sdmusic.app.ui.components.SignOutConfirmationDialog
 import com.sdmusic.app.ui.components.ShimmerArtistsRail
 import com.sdmusic.app.ui.components.ShimmerHomeInitialFeedSkeleton
 import com.sdmusic.app.ui.components.ShimmerSquareShelf
@@ -82,13 +83,19 @@ import com.sdmusic.app.ui.components.ShimmerTrackRow
 import com.sdmusic.app.ui.components.rememberSdShimmerBrush
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.glassFrostedAlpha
+import com.sdmusic.app.ui.theme.glassPrimaryTextColor
+import com.sdmusic.app.ui.theme.glassSpecularStrength
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1206,8 +1213,7 @@ private fun HomeFloatingLiquidHeader(
         targetValue = when {
             allSelected && isDark -> HOME_SKY_PILL
             allSelected -> HOME_SKY_TEXT
-            isDark -> Color.White
-            else -> Color(0xFF0F172A)
+            else -> glassPrimaryTextColor(isDark)
         },
         animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "home_all_pill_text"
@@ -1216,13 +1222,24 @@ private fun HomeFloatingLiquidHeader(
     val avatarSize = if (isCompactLandscape) 38.dp else 46.dp
     val moodChipHeight = if (isCompactLandscape) 25.dp else 29.dp
     val headerGap = if (isCompactLandscape) 7.dp else 10.dp
-    val chipTextStyle = MaterialTheme.typography.labelMedium
+    val glassTextShadow = rememberGlassTextShadow(isDark)
+    val chipTextStyle = MaterialTheme.typography.labelMedium.copy(shadow = glassTextShadow)
 
     var showProfileMenu by remember { mutableStateOf(false) }
     var showHelpFeedbackDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirmDialog by remember { mutableStateOf(false) }
 
     if (showHelpFeedbackDialog) {
         HelpFeedbackDialog(onDismiss = { showHelpFeedbackDialog = false })
+    }
+    if (showSignOutConfirmDialog) {
+        SignOutConfirmationDialog(
+            onConfirm = {
+                showSignOutConfirmDialog = false
+                onSignOut()
+            },
+            onDismiss = { showSignOutConfirmDialog = false }
+        )
     }
 
     Row(
@@ -1280,7 +1297,7 @@ private fun HomeFloatingLiquidHeader(
                 onOpenProfile = onOpenAccount,
                 onOpenNotifications = onOpenNotifications,
                 onOpenHelpFeedback = { showHelpFeedbackDialog = true },
-                onSignOut = onSignOut
+                onSignOut = { showSignOutConfirmDialog = true }
             )
         }
 
@@ -1298,11 +1315,11 @@ private fun HomeFloatingLiquidHeader(
             GlossyGlassSurface(
                 modifier = Modifier.height(pillHeight),
                 shape = CircleShape,
-                shadowElevation = if (allSelected) 3.dp else 6.dp,
-                frostedAlpha = if (allSelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-                specularStrength = if (allSelected) 0.45f else 1.15f,
+                shadowElevation = if (allSelected) 6.dp else 10.dp,
+                frostedAlpha = glassFrostedAlpha(isDark),
+                specularStrength = if (allSelected) 0.72f else glassSpecularStrength(isDark),
                 backdropBlurState = backdropBlurState,
-                blurRadius = 18.dp,
+                blurRadius = GLASS_BLUR_RADIUS,
                 surfaceTintColor = allPillBg,
                 borderColorOverride = if (allSelected) allPillBorder else Color.Unspecified
             ) {
@@ -1326,208 +1343,191 @@ private fun HomeFloatingLiquidHeader(
 
         Spacer(modifier = Modifier.width(headerGap))
 
-        // Smooth animated switch between compact category pill ("Mood" or selected category) and expanded Liquid Glass Mood Rail
-        // across the full header space while the right action capsule (+ and Settings) hides with animation.
-        AnimatedContent(
-            targetState = moodRailExpanded,
-            transitionSpec = {
-                if (targetState) {
-                    (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(spring(dampingRatio = 0.82f, stiffness = 420f)) { it / 4 }) togetherWith
-                        (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 5 }) using
-                        SizeTransform(clip = false)
-                } else {
-                    (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(spring(dampingRatio = 0.82f, stiffness = 420f)) { -it / 4 }) togetherWith
-                        (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 5 }) using
-                        SizeTransform(clip = false)
-                }
+        // Stationary "Mood" trigger button + smooth side slide-in/slide-out sub-category chips rail.
+        // The main Mood button stays anchored in place while sub-category chips slide open/closed beside it.
+        val hasCategorySelected = selectedMood != "all"
+        val moodHighlighted = moodRailExpanded || hasCategorySelected
+        val selectedCategoryLabel = remember(selectedMood, moodRailExpanded) {
+            if (moodRailExpanded) {
+                "Mood"
+            } else {
+                moodOptions.firstOrNull { it.id == selectedMood }?.label ?: "Mood"
+            }
+        }
+        val moodPillBg by animateColorAsState(
+            targetValue = if (moodHighlighted) {
+                HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+            } else {
+                Color.Transparent
             },
-            label = "home_mood_rail_expand",
-            modifier = Modifier.weight(1f)
-        ) { expanded ->
-            if (!expanded) {
-                val hasCategorySelected = selectedMood != "all"
-                val selectedCategoryLabel = remember(selectedMood) {
-                    moodOptions.firstOrNull { it.id == selectedMood }?.label ?: "Mood"
-                }
-                val moodPillBg by animateColorAsState(
-                    targetValue = if (hasCategorySelected) {
-                        HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
-                    } else {
-                        Color.Transparent
-                    },
-                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                    label = "home_mood_pill_bg"
-                )
-                val moodPillBorder by animateColorAsState(
-                    targetValue = if (hasCategorySelected) {
-                        HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
-                    } else {
-                        Color.Transparent
-                    },
-                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                    label = "home_mood_pill_border"
-                )
-                val moodPillTextColor by animateColorAsState(
-                    targetValue = when {
-                        hasCategorySelected && isDark -> HOME_SKY_PILL
-                        hasCategorySelected -> HOME_SKY_TEXT
-                        isDark -> Color.White
-                        else -> Color(0xFF0F172A)
-                    },
-                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                    label = "home_mood_pill_text"
-                )
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.CenterStart
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            label = "home_mood_pill_bg"
+        )
+        val moodPillBorder by animateColorAsState(
+            targetValue = if (moodHighlighted) {
+                HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+            } else {
+                Color.Transparent
+            },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            label = "home_mood_pill_border"
+        )
+        val moodPillTextColor by animateColorAsState(
+            targetValue = when {
+                moodHighlighted && isDark -> HOME_SKY_PILL
+                moodHighlighted -> HOME_SKY_TEXT
+                isDark -> Color.White
+                else -> Color(0xFF0F172A)
+            },
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            label = "home_mood_pill_text"
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onToggleMoodRail)
+                    .testTag("home_pill_mood"),
+                contentAlignment = Alignment.Center
+            ) {
+                GlossyGlassSurface(
+                    modifier = Modifier
+                        .height(pillHeight)
+                        .widthIn(max = 148.dp)
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f)),
+                    shape = CircleShape,
+                    shadowElevation = if (moodHighlighted) 6.dp else 10.dp,
+                    frostedAlpha = glassFrostedAlpha(isDark),
+                    specularStrength = if (moodHighlighted) 0.72f else glassSpecularStrength(isDark),
+                    backdropBlurState = backdropBlurState,
+                    blurRadius = GLASS_BLUR_RADIUS,
+                    surfaceTintColor = moodPillBg,
+                    borderColorOverride = if (moodHighlighted) moodPillBorder else Color.Unspecified
                 ) {
                     Box(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onToggleMoodRail)
-                            .testTag("home_pill_mood"),
+                            .fillMaxHeight()
+                            .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        GlossyGlassSurface(
-                            modifier = Modifier
-                                .height(pillHeight)
-                                .widthIn(max = 148.dp)
-                                .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f)),
-                            shape = CircleShape,
-                            shadowElevation = if (hasCategorySelected) 3.dp else 6.dp,
-                            frostedAlpha = if (hasCategorySelected) (if (isDark) 0.10f else 0.18f) else if (isDark) 0.14f else 0.24f,
-                            specularStrength = if (hasCategorySelected) 0.45f else 1.15f,
-                            backdropBlurState = backdropBlurState,
-                            blurRadius = 18.dp,
-                            surfaceTintColor = moodPillBg,
-                            borderColorOverride = if (hasCategorySelected) moodPillBorder else Color.Unspecified
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AnimatedContent(
-                                    targetState = selectedCategoryLabel,
-                                    transitionSpec = {
-                                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
-                                            fadeOut(tween(130, easing = FastOutSlowInEasing))
-                                    },
-                                    label = "home_mood_pill_label"
-                                ) { label ->
-                                    Text(
-                                        text = label,
-                                        style = chipTextStyle,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = moodPillTextColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                        AnimatedContent(
+                            targetState = selectedCategoryLabel,
+                            transitionSpec = {
+                                fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                    fadeOut(tween(130, easing = FastOutSlowInEasing))
+                            },
+                            label = "home_mood_pill_label"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = chipTextStyle,
+                                fontWeight = FontWeight.SemiBold,
+                                color = moodPillTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
-            } else {
-                // Expanded horizontal Liquid Glass Mood Rail fills full remaining width while right actions are hidden
-                GlossyGlassSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(pillHeight)
-                        .testTag("home_expanded_mood_rail"),
-                    shape = CircleShape,
-                    shadowElevation = 6.dp,
-                    frostedAlpha = if (isDark) 0.14f else 0.24f,
-                    specularStrength = 1.15f,
-                    backdropBlurState = backdropBlurState,
-                    blurRadius = 18.dp
+            }
+
+            AnimatedVisibility(
+                visible = moodRailExpanded,
+                modifier = Modifier.weight(1f),
+                enter = expandHorizontally(
+                    expandFrom = Alignment.Start,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f)
+                ) + slideInHorizontally(
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f)
+                ) { -it / 3 } + fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                exit = shrinkHorizontally(
+                    shrinkTowards = Alignment.Start,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                ) + slideOutHorizontally(
+                    animationSpec = tween(200, easing = FastOutSlowInEasing)
+                ) { -it / 3 } + fadeOut(tween(140, easing = FastOutSlowInEasing)),
+                label = "home_mood_chips_slide"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LazyRow(
-                        state = moodListState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        contentPadding = PaddingValues(horizontal = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Spacer(modifier = Modifier.width(headerGap))
+                    GlossyGlassSurface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(pillHeight)
+                            .testTag("home_expanded_mood_rail"),
+                        shape = CircleShape,
+                        shadowElevation = 10.dp,
+                        frostedAlpha = glassFrostedAlpha(isDark),
+                        specularStrength = glassSpecularStrength(isDark),
+                        backdropBlurState = backdropBlurState,
+                        blurRadius = GLASS_BLUR_RADIUS
                     ) {
-                        item(key = "mood_toggle_chip") {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .height(moodChipHeight)
-                                    .clip(CircleShape)
-                                    .background(HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f),
-                                        shape = CircleShape
+                        LazyRow(
+                            state = moodListState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = PaddingValues(horizontal = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(moodOptions, key = { it.id }) { mood ->
+                                val active = selectedMood == mood.id
+                                val isPlayingMood = activeParentId == ActiveSourceKeys.mix(mood.id)
+                                val chipBg by animateColorAsState(
+                                    targetValue = when {
+                                        isPlayingMood -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.20f)
+                                        active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
+                                        else -> Color.Transparent
+                                    },
+                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                    label = "mood_chip_bg"
+                                )
+                                val chipBorder by animateColorAsState(
+                                    targetValue = when {
+                                        isPlayingMood -> MaterialTheme.colorScheme.primary
+                                        active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
+                                        else -> Color.Transparent
+                                    },
+                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                    label = "mood_chip_border"
+                                )
+                                val chipText by animateColorAsState(
+                                    targetValue = when {
+                                        isPlayingMood -> MaterialTheme.colorScheme.primary
+                                        active && isDark -> HOME_SKY_PILL
+                                        active -> HOME_SKY_TEXT
+                                        isDark -> Color.White
+                                        else -> Color(0xFF0F172A)
+                                    },
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    label = "mood_chip_text"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(moodChipHeight)
+                                        .clip(CircleShape)
+                                        .background(chipBg)
+                                        .border(1.dp, chipBorder, CircleShape)
+                                        .clickable { onSelectMood(mood.id) }
+                                        .padding(horizontal = 10.dp)
+                                        .testTag("home_mood_chip_${mood.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isPlayingMood) "● ${mood.label}" else mood.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(shadow = glassTextShadow),
+                                        fontWeight = FontWeight.Bold,
+                                        color = chipText,
+                                        maxLines = 1
                                     )
-                                    .clickable(onClick = onToggleMoodRail)
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Mood",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) HOME_SKY_PILL else HOME_SKY_TEXT
-                                )
-                            }
-                        }
-                        items(moodOptions, key = { it.id }) { mood ->
-                            val active = selectedMood == mood.id
-                            val isPlayingMood = activeParentId == ActiveSourceKeys.mix(mood.id)
-                            val chipBg by animateColorAsState(
-                                targetValue = when {
-                                    isPlayingMood -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.20f)
-                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.22f else 0.28f)
-                                    else -> Color.Transparent
-                                },
-                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                                label = "mood_chip_bg"
-                            )
-                            val chipBorder by animateColorAsState(
-                                targetValue = when {
-                                    isPlayingMood -> MaterialTheme.colorScheme.primary
-                                    active -> HOME_SKY_PILL.copy(alpha = if (isDark) 0.78f else 0.92f)
-                                    else -> Color.Transparent
-                                },
-                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                                label = "mood_chip_border"
-                            )
-                            val chipText by animateColorAsState(
-                                targetValue = when {
-                                    isPlayingMood -> MaterialTheme.colorScheme.primary
-                                    active && isDark -> HOME_SKY_PILL
-                                    active -> HOME_SKY_TEXT
-                                    isDark -> Color.White
-                                    else -> Color(0xFF0F172A)
-                                },
-                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                label = "mood_chip_text"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .height(moodChipHeight)
-                                    .clip(CircleShape)
-                                    .background(chipBg)
-                                    .border(1.dp, chipBorder, CircleShape)
-                                    .clickable { onSelectMood(mood.id) }
-                                    .padding(horizontal = 10.dp)
-                                    .testTag("home_mood_chip_${mood.id}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (isPlayingMood) "● ${mood.label}" else mood.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = chipText,
-                                    maxLines = 1
-                                )
+                                }
                             }
                         }
                     }
@@ -1566,11 +1566,11 @@ private fun HomeFloatingLiquidHeader(
                         .height(actionCapsuleHeight)
                         .testTag("home_right_actions_pill"),
                     shape = CircleShape,
-                    shadowElevation = 6.dp,
-                    frostedAlpha = if (isDark) 0.14f else 0.24f,
-                    specularStrength = 1.15f,
+                    shadowElevation = 10.dp,
+                    frostedAlpha = glassFrostedAlpha(isDark),
+                    specularStrength = glassSpecularStrength(isDark),
                     backdropBlurState = backdropBlurState,
-                    blurRadius = 18.dp
+                    blurRadius = GLASS_BLUR_RADIUS
                 ) {
                     Row(
                         modifier = Modifier
@@ -1591,10 +1591,11 @@ private fun HomeFloatingLiquidHeader(
                                 .testTag("home_header_add_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
+                            GlassContrastIcon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Listen Together",
-                                tint = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                tint = glassPrimaryTextColor(isDark),
+                                isDark = isDark,
                                 modifier = Modifier.size(if (isCompactLandscape) 21.dp else 24.dp)
                             )
                         }
@@ -1610,10 +1611,11 @@ private fun HomeFloatingLiquidHeader(
                                 .testTag("home_header_settings_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
+                            GlassContrastIcon(
                                 imageVector = Icons.Rounded.Settings,
                                 contentDescription = "Settings",
-                                tint = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                tint = glassPrimaryTextColor(isDark),
+                                isDark = isDark,
                                 modifier = Modifier.size(if (isCompactLandscape) 20.dp else 23.dp)
                             )
                         }

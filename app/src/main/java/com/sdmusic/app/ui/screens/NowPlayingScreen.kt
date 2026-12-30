@@ -116,8 +116,12 @@ import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.resolvePreferredTrackArtworkUrl
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
+import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
+import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
+import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.max
@@ -1047,14 +1051,15 @@ private fun NowPlayingCompactHeader(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val isNarrow = maxWidth < 360.dp
+        val textShadow = rememberGlassTextShadow(isDark = true)
         GlossyGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = if (isNarrow) 8.dp else 12.dp, vertical = 4.dp),
             shape = RoundedCornerShape(22.dp),
-            shadowElevation = 8.dp,
-            frostedAlpha = 0.16f,
-            specularStrength = 1.0f,
+            shadowElevation = 10.dp,
+            frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+            specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
             forceDarkGlass = true
         ) {
             Row(
@@ -1099,7 +1104,7 @@ private fun NowPlayingCompactHeader(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
@@ -1107,26 +1112,27 @@ private fun NowPlayingCompactHeader(
                         )
                         Text(
                             text = artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.74f),
+                            style = MaterialTheme.typography.bodySmall.copy(shadow = textShadow),
+                            color = Color.White.copy(alpha = 0.88f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             IconButton(onClick = onAddToPlaylist, modifier = Modifier.testTag("np_header_add_playlist")) {
-                Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(22.dp))
+                GlassContrastIcon(Icons.Rounded.AddCircleOutline, contentDescription = "Add to playlist", tint = Color.White, isDark = true, modifier = Modifier.size(22.dp))
             }
             IconButton(onClick = onToggleLike, modifier = Modifier.testTag("np_header_star_like")) {
-                Icon(
+                GlassContrastIcon(
                     imageVector = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                     contentDescription = if (isLiked) "Liked" else "Like",
                     tint = if (isLiked) Color(0xFFFDE047) else Color.White,
+                    isDark = true,
                     modifier = Modifier.size(23.dp)
                 )
             }
             IconButton(onClick = onMoreClick, modifier = Modifier.testTag("np_header_more")) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, modifier = Modifier.size(23.dp))
+                GlassContrastIcon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = Color.White, isDark = true, modifier = Modifier.size(23.dp))
             }
         }
     }
