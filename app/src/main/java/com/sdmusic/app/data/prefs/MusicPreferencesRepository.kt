@@ -116,8 +116,13 @@ class MusicPreferencesRepository(private val context: Context) {
         val PREFS_UPDATED_AT_MS = longPreferencesKey("prefs_updated_at_ms_v1")
     }
 
+    private val keepPlaybackSyncLock = Any()
+
     @Volatile
     private var lastSyncedKeepPlaybackFlag: Boolean? = null
+
+    @Volatile
+    private var pendingExplicitKeepPlaybackFlag: Boolean? = null
 
     @Volatile
     private var cachedLocalPreferencesUpdatedAtMs: Long = 0L
@@ -220,9 +225,19 @@ class MusicPreferencesRepository(private val context: Context) {
                 backupSeededFromDataStore = true
                 seedBackupIfMissing(context, mapped)
             }
-            if (lastSyncedKeepPlaybackFlag != mapped.keepPlaybackWhenAppClosed) {
-                lastSyncedKeepPlaybackFlag = mapped.keepPlaybackWhenAppClosed
-                setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = true)
+            synchronized(keepPlaybackSyncLock) {
+                val pending = pendingExplicitKeepPlaybackFlag
+                if (pending != null) {
+                    if (mapped.keepPlaybackWhenAppClosed == pending) {
+                        pendingExplicitKeepPlaybackFlag = null
+                    } else {
+                        return@synchronized
+                    }
+                }
+                if (lastSyncedKeepPlaybackFlag != mapped.keepPlaybackWhenAppClosed) {
+                    lastSyncedKeepPlaybackFlag = mapped.keepPlaybackWhenAppClosed
+                    setKeepPlaybackWhenAppClosedSync(context, mapped.keepPlaybackWhenAppClosed, commit = true)
+                }
             }
         }
         .flowOn(Dispatchers.Default)
@@ -380,8 +395,11 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setKeepPlaybackWhenAppClosed(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
-        lastSyncedKeepPlaybackFlag = enabled
-        setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
+        synchronized(keepPlaybackSyncLock) {
+            pendingExplicitKeepPlaybackFlag = enabled
+            lastSyncedKeepPlaybackFlag = enabled
+            setKeepPlaybackWhenAppClosedSync(context, enabled, commit = true)
+        }
         writeBackup(context) { putBoolean(BK_KEEP_PLAYBACK, enabled) }
         context.musicPrefsDataStore.edit { prefs ->
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = enabled
@@ -500,8 +518,11 @@ class MusicPreferencesRepository(private val context: Context) {
     ) {
         val normalizedLanguages = normalizeMusicLanguages(cloud.selectedLanguages)
         val safeQuality = normalizeAudioQuality(cloud.preferredAudioQuality)
-        lastSyncedKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
-        setKeepPlaybackWhenAppClosedSync(context, cloud.keepPlaybackWhenAppClosed, commit = true)
+        synchronized(keepPlaybackSyncLock) {
+            pendingExplicitKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
+            lastSyncedKeepPlaybackFlag = cloud.keepPlaybackWhenAppClosed
+            setKeepPlaybackWhenAppClosedSync(context, cloud.keepPlaybackWhenAppClosed, commit = true)
+        }
         writeBackup(context) {
             putString(BK_SEARCH_SOURCE, cloud.searchSource.apiValue)
             putString(BK_SELECTED_LANGUAGES, normalizedLanguages.joinToString(","))
@@ -545,10 +566,13 @@ class MusicPreferencesRepository(private val context: Context) {
     }
 
     suspend fun resetToDefaults() {
-        lastSyncedKeepPlaybackFlag = false
+        synchronized(keepPlaybackSyncLock) {
+            pendingExplicitKeepPlaybackFlag = null
+            lastSyncedKeepPlaybackFlag = false
+            setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+        }
         cachedLocalPreferencesUpdatedAtMs = 0L
         backupSeededFromDataStore = false
-        setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
         runCatching { backupPrefs(context).edit().clear().commit() }
         context.musicPrefsDataStore.edit { prefs ->
             prefs.clear()

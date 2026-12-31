@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -99,6 +100,9 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var bitmapExecutor: java.util.concurrent.ExecutorService? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var audioFocusManager: PlaybackAudioFocusManager? = null
+    @Volatile
+    private var volumeBeforeDuck: Float = 1f
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var stoppedForTaskRemoval = false
@@ -361,6 +365,18 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
     internal fun isWifiLockHeldForTest(): Boolean = wifiLock?.isHeld == true
 
+    internal fun isCpuWakeLockHeldForTest(): Boolean = cpuWakeLock?.isHeld == true
+
+    internal fun audioFocusManagerForTest(): PlaybackAudioFocusManager? = audioFocusManager
+
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun releaseBackgroundLocksSafe() {
         runCatching {
             cpuWakeLock?.let { wake ->
@@ -518,7 +534,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
             )
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
@@ -535,6 +551,65 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val initialSessionId = exoPlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
         _audioSessionIdFlow.value = initialSessionId
+        val focusManager = PlaybackAudioFocusManager(
+            context = this,
+            shouldPauseOnTransientLoss = {
+                !stoppedForTaskRemoval &&
+                    exoPlayer.playWhenReady &&
+                    exoPlayer.playbackState != Player.STATE_ENDED
+            },
+            onFocusLost = { permanent ->
+                runOnMainThread {
+                    if (permanent) {
+                        cancelKeepAliveTick()
+                        releaseBackgroundLocksSafe()
+                        playbackDelegate()?.onExternalPauseFromSession()
+                    }
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                    if (!stoppedForTaskRemoval) {
+                        triggerNotificationRefresh(forceForeground = false)
+                    }
+                }
+            },
+            onDuckChanged = { ducked ->
+                runOnMainThread {
+                    if (playbackDelegate()?.isTransitioningTrack() == true) return@runOnMainThread
+                    if (ducked) {
+                        val current = exoPlayer.volume
+                        if (current > 0f) {
+                            volumeBeforeDuck = current
+                        }
+                        exoPlayer.volume = audioFocusManager?.effectiveVolume(volumeBeforeDuck)
+                            ?: (volumeBeforeDuck * PlaybackAudioFocusManager.DUCK_VOLUME_FACTOR)
+                    } else {
+                        exoPlayer.volume = volumeBeforeDuck.coerceIn(0f, 1f)
+                    }
+                }
+            },
+            onFocusGained = { shouldResume ->
+                runOnMainThread {
+                    if (playbackDelegate()?.isTransitioningTrack() != true) {
+                        exoPlayer.volume = volumeBeforeDuck.coerceIn(0f, 1f)
+                    }
+                    if (shouldResume &&
+                        !stoppedForTaskRemoval &&
+                        playbackDelegate()?.isUserPaused() != true &&
+                        exoPlayer.mediaItemCount > 0 &&
+                        exoPlayer.playbackState != Player.STATE_ENDED
+                    ) {
+                        acquireBackgroundLocksSafe()
+                        scheduleKeepAliveTick()
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                        val needsFg = pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)
+                        triggerNotificationRefresh(forceForeground = needsFg)
+                    }
+                }
+            }
+        )
+        audioFocusManager = focusManager
+
         exoPlayer.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 _audioSessionIdFlow.value = audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
@@ -542,6 +617,14 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying && !stoppedForTaskRemoval) {
+                    val focusResult = focusManager.requestFocus()
+                    if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED ||
+                        focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+                    ) {
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
+                        return
+                    }
                     acquireBackgroundLocksSafe()
                     scheduleKeepAliveTick()
                     if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
@@ -576,6 +659,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
         val forwardingPlayer = SdMusicForwardingPlayer(
             player = exoPlayer,
             delegateProvider = { playbackDelegate() },
+            onRequestAudioFocus = { focusManager.requestFocus() },
+            effectiveVolume = { target -> focusManager.effectiveVolume(target) },
             onPlaybackResumed = {
                 val wasPendingRecovery = pendingForegroundRecovery
                 stoppedForTaskRemoval = false
@@ -600,6 +685,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     delegate?.isAwaitingPlaybackStart() != true &&
                     !awaitingNextOnEnd
                 ) {
+                    focusManager.abandonFocus(clearTransientState = true)
                     cancelKeepAliveTick()
                     releaseBackgroundLocksSafe()
                 }
@@ -735,6 +821,14 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 scheduleKeepAliveTick()
             }
             ensureForegroundNotificationNow()
+        } else if (intent?.action == ACTION_REFRESH_BACKGROUND_POLICY) {
+            if (shouldStick && hasPlayback) {
+                acquireBackgroundLocksSafe()
+                scheduleKeepAliveTick()
+                if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
+                    ensureForegroundNotificationNow()
+                }
+            }
         } else if (intent == null && shouldStick && hasPlayback) {
             awaitingSystemStartForeground = true
             acquireBackgroundLocksSafe()
@@ -1000,6 +1094,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
             isForegroundPromoted = false
             clearPendingNotificationWork()
             cancelKeepAliveTick()
+            audioFocusManager?.abandonFocus(clearTransientState = true)
             releaseBackgroundLocksSafe()
             delegate?.stopPlaybackOnTaskRemoved()
             player?.let { p ->
@@ -1114,6 +1209,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             mediaSession = null
         }
         cancelKeepAliveTick()
+        audioFocusManager?.abandonFocus(clearTransientState = true)
+        audioFocusManager = null
         releaseBackgroundLocksSafe()
         cpuWakeLock = null
         wifiLock = null
@@ -1126,6 +1223,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private class SdMusicForwardingPlayer(
         player: Player,
         private val delegateProvider: () -> PlaybackActionDelegate?,
+        private val onRequestAudioFocus: () -> Int = { AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+        private val effectiveVolume: (Float) -> Float = { it },
         private val onPlaybackResumed: () -> Unit = {},
         private val onPlaybackPaused: () -> Unit = {}
     ) : ForwardingPlayer(player) {
@@ -1282,6 +1381,13 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 delegate.onExternalPlayFromSession()
                 return
             }
+            val focusResult = onRequestAudioFocus()
+            if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED ||
+                focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+            ) {
+                rawPlayer.playWhenReady = false
+                return
+            }
             onPlaybackResumed()
             if (!isInternalPlay) {
                 delegate?.onExternalPlayFromSession()
@@ -1292,7 +1398,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 return
             }
             if (delegate?.isTransitioningTrack() != true) {
-                rawPlayer.volume = 1f
+                rawPlayer.volume = effectiveVolume(1f)
             }
             val realState = rawPlayer.playbackState
             val realError = rawPlayer.playerError
@@ -1329,6 +1435,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.sdmusic.app.EXTRA_OPEN_NOW_PLAYING"
         const val ACTION_START_FOREGROUND_PLAYBACK = "com.sdmusic.app.ACTION_START_FOREGROUND_PLAYBACK"
+        const val ACTION_REFRESH_BACKGROUND_POLICY = "com.sdmusic.app.ACTION_REFRESH_BACKGROUND_POLICY"
         internal const val NOTIFICATION_REFRESH_DEBOUNCE_MS = 280L
         internal const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 600L
         internal const val NOTIFICATION_VERIFY_DELAY_MS = 350L
@@ -1560,6 +1667,22 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         fun refreshNotification() {
             activeService?.triggerNotificationRefresh()
+        }
+
+        fun onBackgroundPlaybackSettingChanged(context: Context, enabled: Boolean) {
+            val appCtx = context.applicationContext
+            val service = activeService ?: return
+            if (service.stoppedForTaskRemoval && !service.hasActiveOrPendingPlayback()) return
+            if (!service.hasActiveOrPendingPlayback()) return
+            if (enabled) {
+                service.stoppedForTaskRemoval = false
+                service.acquireBackgroundLocksSafe()
+                service.scheduleKeepAliveTick()
+            }
+            val intent = Intent(appCtx, SdMusicPlaybackService::class.java).apply {
+                action = ACTION_REFRESH_BACKGROUND_POLICY
+            }
+            runCatching { appCtx.startService(intent) }
         }
 
         fun dismissNotification(context: Context) {

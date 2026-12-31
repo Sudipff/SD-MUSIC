@@ -98,9 +98,9 @@ fun ProfilePopupMenu(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(min = 248.dp, max = 300.dp)
+                .widthIn(min = 200.dp, max = 248.dp)
                 .testTag("profile_popup_menu"),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(18.dp),
             color = containerColor,
             border = BorderStroke(1.dp, borderColor),
             shadowElevation = 14.dp,
@@ -109,25 +109,25 @@ fun ProfilePopupMenu(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 4.dp)
             ) {
                 // Profile Header (Avatar + Display Name + Account Info)
                 val isSignedIn = authUser != null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 60.dp)
+                        .heightIn(min = 48.dp)
                         .clickable(enabled = !isSignedIn) {
                             onDismiss()
                             onOpenProfile()
                         }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("profile_popup_header"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(if (isDark) Color(0xFF2B313C) else Color(0xFFE2E8F0))
                             .border(1.dp, borderColor, CircleShape),
@@ -139,37 +139,37 @@ fun ProfilePopupMenu(
                                 contentDescription = displayName,
                                 modifier = Modifier.fillMaxSize(),
                                 shape = ArtworkShape.CIRCLE,
-                                decodeSizePx = 140
+                                decodeSizePx = 112
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Person,
                                 contentDescription = displayName,
                                 tint = iconTint,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = displayName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = primaryText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = authUser?.email?.takeIf { it.isNotBlank() }
                                 ?: stringResource(
                                     if (isSignedIn) R.string.profile_menu_signed_in_hint
                                     else R.string.profile_menu_guest_hint
                                 ),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = secondaryText.copy(alpha = 0.85f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -178,47 +178,45 @@ fun ProfilePopupMenu(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
                 // Notification Row
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
                         .clickable {
                             onDismiss()
                             onOpenNotifications()
                         }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("profile_popup_notification"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(22.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Notifications,
                             contentDescription = stringResource(R.string.profile_menu_notification),
                             tint = iconTint,
-                            modifier = Modifier.size(23.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         if (unreadNotificationCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .size(9.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primary)
-                                    .border(1.5.dp, containerColor, CircleShape)
+                                    .border(1.dp, containerColor, CircleShape)
                                     .testTag("profile_popup_notification_dot")
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = stringResource(R.string.profile_menu_notification),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.Medium,
                         color = primaryText,
                         modifier = Modifier.weight(1f),
@@ -235,7 +233,7 @@ fun ProfilePopupMenu(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -245,30 +243,30 @@ fun ProfilePopupMenu(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
                         .clickable {
                             onDismiss()
                             onOpenHelpFeedback()
                         }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("profile_popup_help_feedback"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(22.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Help,
                             contentDescription = stringResource(R.string.profile_menu_help_feedback),
                             tint = iconTint,
-                            modifier = Modifier.size(23.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = stringResource(R.string.profile_menu_help_feedback),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.Medium,
                         color = primaryText,
                         modifier = Modifier.weight(1f),
@@ -278,7 +276,7 @@ fun ProfilePopupMenu(
                 }
 
                 HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                     color = dividerColor
                 )
 
@@ -286,12 +284,12 @@ fun ProfilePopupMenu(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 50.dp)
+                        .heightIn(min = 48.dp)
                         .clickable {
                             onDismiss()
                             if (isSignedIn) onSignOut() else onOpenProfile()
                         }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag(if (isSignedIn) "profile_popup_sign_out" else "profile_popup_sign_in"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -301,7 +299,7 @@ fun ProfilePopupMenu(
                         MaterialTheme.colorScheme.primary
                     }
                     Box(
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(22.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -314,15 +312,15 @@ fun ProfilePopupMenu(
                                 if (isSignedIn) R.string.profile_menu_sign_out else R.string.profile_menu_sign_in
                             ),
                             tint = actionTint,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = stringResource(
                             if (isSignedIn) R.string.profile_menu_sign_out else R.string.profile_menu_sign_in
                         ),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.Medium,
                         color = actionTint,
                         maxLines = 1,

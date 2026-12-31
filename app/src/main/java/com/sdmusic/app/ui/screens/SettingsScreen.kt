@@ -255,7 +255,7 @@ fun SettingsScreen(
     val showAccountGroup = showAccountRow || showSyncRow
 
     val showThemeRow = matches("theme", "dark", "light", "system", "appearance")
-    val showLiquidGlassRow = matches("liquid glass", "glass", "blur", "transparency", "frost", "intensity", "opacity")
+    val showLiquidGlassRow = matches("liquid glass", "liquid glass look", "glass", "clear", "clearer", "tint", "tinted", "blur", "transparency", "frost", "intensity", "opacity")
     val showNowPlayingRow = matches("now playing", "apple music", "player", "style", "glass")
     val showAppIconRow = matches("app icon", "liquid glass", "icon")
     val showLyricsStyleRow = matches("lyrics style", "apple music", "centered", "compact")
@@ -773,6 +773,7 @@ fun SettingsScreen(
                             }
                             if (showBackgroundPlayRow) {
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                val rowContext = LocalContext.current
                                 SettingsToggleRow(
                                     title = "Background playback after close",
                                     subtitle = if (prefs.keepPlaybackWhenAppClosed) {
@@ -782,7 +783,12 @@ fun SettingsScreen(
                                     },
                                     checked = prefs.keepPlaybackWhenAppClosed,
                                     colors = colors,
-                                    onCheckedChange = onSetKeepPlaybackWhenAppClosed,
+                                    onCheckedChange = { enabled ->
+                                        onSetKeepPlaybackWhenAppClosed(enabled)
+                                        if (enabled && !isIgnoringBatteryOptimizations(rowContext)) {
+                                            requestBatteryOptimizationExemption(rowContext)
+                                        }
+                                    },
                                     testTag = "settings_background_playback_toggle"
                                 )
                                 added = true
@@ -1828,6 +1834,43 @@ private fun SettingsSectionBlock(
     }
 }
 
+internal fun liquidGlassLookFromPair(intensity: Float, opacity: Float): Float {
+    val defaultIntensity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+    val defaultOpacity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+    val safeIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1.5f) else defaultIntensity
+    val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else defaultOpacity
+    val fromIntensity = if (safeIntensity <= defaultIntensity) {
+        if (defaultIntensity > 0f) 0.5f * (safeIntensity / defaultIntensity) else 0.5f
+    } else {
+        0.5f + 0.5f * ((safeIntensity - defaultIntensity) / (1.5f - defaultIntensity))
+    }
+    val fromOpacity = if (safeOpacity <= defaultOpacity) {
+        if (defaultOpacity > 0f) 0.5f * (safeOpacity / defaultOpacity) else 0.5f
+    } else {
+        0.5f + 0.5f * ((safeOpacity - defaultOpacity) / (1f - defaultOpacity))
+    }
+    return ((fromIntensity + fromOpacity) * 0.5f).coerceIn(0f, 1f)
+}
+
+internal fun liquidGlassLookToPair(lookValue: Float): Pair<Float, Float> {
+    val defaultIntensity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+    val defaultOpacity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+    val t = if (lookValue.isFinite()) lookValue.coerceIn(0f, 1f) else 0.5f
+    return if (t <= 0.5f) {
+        val f = t / 0.5f
+        val intensity = ((defaultIntensity * f) * 100f).roundToInt().coerceIn(0, 150) / 100f
+        val opacity = ((defaultOpacity * f) * 100f).roundToInt().coerceIn(0, 100) / 100f
+        intensity to opacity
+    } else {
+        val f = (t - 0.5f) / 0.5f
+        val rawIntensity = defaultIntensity + (1.5f - defaultIntensity) * f
+        val rawOpacity = defaultOpacity + (1f - defaultOpacity) * f
+        val intensity = (rawIntensity * 100f).roundToInt().coerceIn(0, 150) / 100f
+        val opacity = (rawOpacity * 100f).roundToInt().coerceIn(0, 100) / 100f
+        intensity to opacity
+    }
+}
+
 @Composable
 private fun SettingsLiquidGlassRow(
     intensity: Float,
@@ -1838,53 +1881,31 @@ private fun SettingsLiquidGlassRow(
 ) {
     val defaultIntensity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY
     val defaultOpacity = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
-    val defaultOpacityPercent = (defaultOpacity * 100f).roundToInt()
+    val mappedValue = remember(intensity, opacity) {
+        liquidGlassLookFromPair(intensity, opacity)
+    }
 
-    val safeIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1.5f) else defaultIntensity
-    var localIntensity by remember { mutableFloatStateOf(safeIntensity) }
-    var isDraggingIntensity by remember { mutableStateOf(false) }
-    var pendingIntensity by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(intensity) {
-        if (isDraggingIntensity) return@LaunchedEffect
-        val pending = pendingIntensity
-        if (pending == null || abs(safeIntensity - pending) < 0.005f) {
-            pendingIntensity = null
-            localIntensity = safeIntensity
+    var localValue by remember { mutableFloatStateOf(mappedValue) }
+    var isDragging by remember { mutableStateOf(false) }
+    var pendingValue by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(mappedValue) {
+        if (isDragging) return@LaunchedEffect
+        val pending = pendingValue
+        if (pending == null || abs(mappedValue - pending) < 0.02f) {
+            pendingValue = null
+            localValue = mappedValue
         }
     }
 
-    val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else defaultOpacity
-    var localOpacity by remember { mutableFloatStateOf(safeOpacity) }
-    var isDraggingOpacity by remember { mutableStateOf(false) }
-    var pendingOpacity by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(opacity) {
-        if (isDraggingOpacity) return@LaunchedEffect
-        val pending = pendingOpacity
-        if (pending == null || abs(safeOpacity - pending) < 0.005f) {
-            pendingOpacity = null
-            localOpacity = safeOpacity
-        }
+    val lookPercent by remember {
+        derivedStateOf { (localValue * 100f).roundToInt().coerceIn(0, 100) }
     }
-
-    val blurPercent by remember {
-        derivedStateOf { (localIntensity * 100f).roundToInt().coerceIn(0, 150) }
-    }
-    val opacityPercent by remember {
-        derivedStateOf { (localOpacity * 100f).roundToInt().coerceIn(0, 100) }
-    }
-    val previewIntensity = blurPercent / 100f
-    val previewOpacity = opacityPercent / 100f
-    val presetLabel = when {
-        blurPercent == 0 -> "Off"
-        blurPercent < 75 -> "Light"
-        blurPercent <= 115 -> "Standard"
+    val lookLabel = when {
+        lookPercent <= 20 -> "Clear"
+        lookPercent in 45..55 -> "Default"
+        lookPercent < 45 -> "Light"
+        lookPercent <= 80 -> "Tinted"
         else -> "Strong"
-    }
-    val opacityLabel = when {
-        opacityPercent <= 3 -> "Crystal clear"
-        opacityPercent <= 20 -> "Default glass"
-        opacityPercent <= 55 -> "Frosted"
-        else -> "Dense"
     }
     val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -1892,6 +1913,11 @@ private fun SettingsLiquidGlassRow(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "liquid_glass_dropdown_rotation"
+    )
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = accent,
+        activeTrackColor = accent,
+        inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
     )
 
     Column(
@@ -1909,13 +1935,13 @@ private fun SettingsLiquidGlassRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Liquid Glass",
+                    text = "Liquid Glass Look",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Adjust blur/shine and opacity independently",
+                    text = "Make the glass clearer or more tinted",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -1934,12 +1960,9 @@ private fun SettingsLiquidGlassRow(
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable {
-                            isDraggingIntensity = false
-                            isDraggingOpacity = false
-                            pendingIntensity = defaultIntensity
-                            pendingOpacity = defaultOpacity
-                            localIntensity = defaultIntensity
-                            localOpacity = defaultOpacity
+                            isDragging = false
+                            pendingValue = 0.5f
+                            localValue = 0.5f
                             onIntensityChange(defaultIntensity)
                             onOpacityChange(defaultOpacity)
                         }
@@ -1973,280 +1996,85 @@ private fun SettingsLiquidGlassRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                LiquidGlassPreviewCard(
-                    previewIntensity = previewIntensity,
-                    previewOpacity = previewOpacity,
-                    presetLabel = presetLabel,
-                    opacityPercent = opacityPercent,
-                    colors = colors
-                )
-
-                LiquidGlassSliderSection(
-                    title = "Blur & shine ($presetLabel)",
-                    valueLabel = "$blurPercent%",
-                    value = localIntensity,
-                    valueRange = 0f..1.5f,
-                    startLegend = "Off",
-                    centerLegend = "${(defaultIntensity * 100f).roundToInt()}% default",
-                    endLegend = "150%",
-                    accent = accent,
-                    colors = colors,
-                    valueTestTag = "settings_liquid_glass_value",
-                    sliderTestTag = "settings_liquid_glass_slider",
-                    onValueChange = { updated ->
-                        isDraggingIntensity = true
-                        pendingIntensity = null
-                        localIntensity = updated.coerceIn(0f, 1.5f)
-                    },
-                    onValueChangeFinished = {
-                        val snapped = ((localIntensity * 100f).roundToInt().coerceIn(0, 150)) / 100f
-                        pendingIntensity = snapped
-                        localIntensity = snapped
-                        isDraggingIntensity = false
-                        onIntensityChange(snapped)
-                    }
-                )
-
-                LiquidGlassSliderSection(
-                    title = "Glass opacity ($opacityLabel)",
-                    valueLabel = "$opacityPercent%",
-                    value = localOpacity,
-                    valueRange = 0f..1f,
-                    startLegend = "Clear 0%",
-                    centerLegend = "$defaultOpacityPercent% default",
-                    endLegend = "Solid 100%",
-                    accent = accent,
-                    colors = colors,
-                    valueTestTag = "settings_liquid_glass_opacity_value",
-                    sliderTestTag = "settings_liquid_glass_opacity_slider",
-                    onValueChange = { updated ->
-                        isDraggingOpacity = true
-                        pendingOpacity = null
-                        localOpacity = updated.coerceIn(0f, 1f)
-                    },
-                    onValueChangeFinished = {
-                        val snapped = ((localOpacity * 100f).roundToInt().coerceIn(0, 100)) / 100f
-                        pendingOpacity = snapped
-                        localOpacity = snapped
-                        isDraggingOpacity = false
-                        onOpacityChange(snapped)
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LiquidGlassPreviewCard(
-    previewIntensity: Float,
-    previewOpacity: Float,
-    presetLabel: String,
-    opacityPercent: Int,
-    colors: DarkGlassSettingsColors
-) {
-    val previewBlurState = rememberBackdropBlurState()
-    val backdropBrush = remember(colors.isDark) {
-        Brush.linearGradient(
-            colors = if (colors.isDark) {
-                listOf(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0xFFEC4899))
-            } else {
-                listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFF472B6))
-            }
-        )
-    }
-    val animatedPreviewIntensity by animateFloatAsState(
-        targetValue = previewIntensity,
-        animationSpec = tween(durationMillis = 60),
-        label = "liquid_glass_preview_intensity"
-    )
-    val animatedPreviewOpacity by animateFloatAsState(
-        targetValue = previewOpacity,
-        animationSpec = tween(durationMillis = 60),
-        label = "liquid_glass_preview_opacity"
-    )
-    val previewBaseColor = if (colors.isDark) Color(0xFF0EA5E9) else Color(0xFF38BDF8)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(74.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .border(0.8.dp, colors.cardBorder, RoundedCornerShape(16.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .backdropBlurSource(previewBlurState, backgroundColor = previewBaseColor)
-                .background(backdropBrush)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .align(Alignment.TopStart)
-                    .offset(x = 18.dp, y = (-10).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFDE047).copy(alpha = 0.65f))
-            )
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-12).dp, y = 18.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF2DD4BF).copy(alpha = 0.72f))
-            )
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .align(Alignment.Center)
-                    .offset(x = (-42).dp, y = 12.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.45f))
-            )
-        }
-
-        val previewTextShadow = rememberGlassTextShadow(colors.isDark)
-        val previewPrimaryText = glassPrimaryTextColor(colors.isDark)
-        val previewSecondaryText = glassSecondaryTextColor(colors.isDark)
-        CompositionLocalProvider(
-            LocalLiquidGlassIntensity provides animatedPreviewIntensity,
-            LocalLiquidGlassOpacity provides animatedPreviewOpacity
-        ) {
-            GlossyGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(44.dp)
-                    .testTag("settings_liquid_glass_preview"),
-                shape = CircleShape,
-                shadowElevation = 10.dp,
-                frostedAlpha = glassFrostedAlpha(colors.isDark),
-                specularStrength = glassSpecularStrength(colors.isDark),
-                backdropBlurState = previewBlurState,
-                blurRadius = GLASS_BLUR_RADIUS
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassContrastIcon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = previewPrimaryText,
-                        isDark = colors.isDark,
-                        modifier = Modifier.size(16.dp)
-                    )
                     Text(
-                        text = "Live Glass Preview",
-                        style = MaterialTheme.typography.labelMedium.copy(shadow = previewTextShadow),
-                        fontWeight = FontWeight.SemiBold,
-                        color = previewPrimaryText,
+                        text = lookLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "$presetLabel · $opacityPercent%",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = "tnum",
-                            shadow = previewTextShadow
+                        text = "$lookPercent%",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
                         ),
-                        maxLines = 1,
-                        color = previewSecondaryText
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .widthIn(min = 42.dp)
+                            .testTag("settings_liquid_glass_value")
+                    )
+                }
+                Slider(
+                    value = localValue,
+                    onValueChange = { updated ->
+                        isDragging = true
+                        pendingValue = null
+                        val clamped = updated.coerceIn(0f, 1f)
+                        localValue = clamped
+                        val (nextIntensity, nextOpacity) = liquidGlassLookToPair(clamped)
+                        onIntensityChange(nextIntensity)
+                        onOpacityChange(nextOpacity)
+                    },
+                    onValueChangeFinished = {
+                        val snapped = (localValue * 100f).roundToInt().coerceIn(0, 100) / 100f
+                        pendingValue = snapped
+                        localValue = snapped
+                        isDragging = false
+                        val (nextIntensity, nextOpacity) = liquidGlassLookToPair(snapped)
+                        onIntensityChange(nextIntensity)
+                        onOpacityChange(nextOpacity)
+                    },
+                    valueRange = 0f..1f,
+                    colors = sliderColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_liquid_glass_slider")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Clearer",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "Default",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "More tinted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun LiquidGlassSliderSection(
-    title: String,
-    valueLabel: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    startLegend: String,
-    centerLegend: String,
-    endLegend: String,
-    accent: Color,
-    colors: DarkGlassSettingsColors,
-    valueTestTag: String,
-    sliderTestTag: String,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit
-) {
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = accent,
-        activeTrackColor = accent,
-        inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f)
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = valueLabel,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFeatureSettings = "tnum"
-                ),
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-                textAlign = TextAlign.End,
-                modifier = Modifier
-                    .widthIn(min = 42.dp)
-                    .testTag(valueTestTag)
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            valueRange = valueRange,
-            colors = sliderColors,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(sliderTestTag)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = startLegend,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
-            Text(
-                text = centerLegend,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
-            Text(
-                text = endLegend,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
         }
     }
 }
@@ -2319,7 +2147,7 @@ private fun SettingsBatteryOptimizationRow(
         subtitle = if (isUnrestricted) {
             "Unrestricted · Tap to review background data settings"
         } else {
-            "Set Battery to Unrestricted so music keeps playing after close"
+            "Tap to exempt from battery optimization so music keeps playing"
         },
         colors = colors,
         onClick = { openBatteryAndAppSettings(context) },
@@ -2328,15 +2156,24 @@ private fun SettingsBatteryOptimizationRow(
     )
 }
 
-private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     return runCatching {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
     }.getOrDefault(false)
 }
 
-private fun openBatteryAndAppSettings(context: Context) {
-    val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+internal fun buildBatteryOptimizationExemptionIntent(context: Context): Intent =
+    Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+internal fun requestBatteryOptimizationExemption(context: Context) {
+    val requestIntent = buildBatteryOptimizationExemptionIntent(context)
+    val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     val appDetailsIntent = Intent(
@@ -2345,12 +2182,29 @@ private fun openBatteryAndAppSettings(context: Context) {
     ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    // Open App Info directly when battery optimization is already exempted so the user
-    // can also toggle Background data; otherwise jump to Battery Optimization settings.
-    val primary = if (isIgnoringBatteryOptimizations(context)) appDetailsIntent else batteryIntent
-    val fallback = if (primary === batteryIntent) appDetailsIntent else batteryIntent
-    runCatching { context.startActivity(primary) }
-        .onFailure { runCatching { context.startActivity(fallback) } }
+    runCatching { context.startActivity(requestIntent) }
+        .onFailure {
+            runCatching { context.startActivity(batteryListIntent) }
+                .onFailure { runCatching { context.startActivity(appDetailsIntent) } }
+        }
+}
+
+private fun openBatteryAndAppSettings(context: Context) {
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (isIgnoringBatteryOptimizations(context)) {
+        val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(appDetailsIntent) }
+            .onFailure { runCatching { context.startActivity(batteryListIntent) } }
+    } else {
+        requestBatteryOptimizationExemption(context)
+    }
 }
 
 @Composable

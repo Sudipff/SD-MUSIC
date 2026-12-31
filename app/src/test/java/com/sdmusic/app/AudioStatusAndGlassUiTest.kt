@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
@@ -43,6 +44,7 @@ import com.sdmusic.app.data.firestore.ListenTogetherRoomDoc
 import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.HistoryEntry
+import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.MusicItemType
 import com.sdmusic.app.data.model.MusicSearchItem
@@ -537,6 +539,8 @@ class AudioStatusAndGlassUiTest {
             .performScrollToNode(hasAnyDescendant(hasTestTag("settings_liquid_glass_row")))
 
         composeRule.onNodeWithTag("settings_liquid_glass_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Liquid Glass Look").assertIsDisplayed()
+        composeRule.onNodeWithText("Make the glass clearer or more tinted").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_liquid_glass_dropdown").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_liquid_glass_preview").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_liquid_glass_slider").assertDoesNotExist()
@@ -546,10 +550,11 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("settings_liquid_glass_dropdown").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("settings_liquid_glass_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_preview").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_liquid_glass_slider").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_liquid_glass_reset").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_liquid_glass_value").assertTextEquals("50%")
 
         composeRule.onNodeWithTag("settings_liquid_glass_dropdown").performClick()
         composeRule.waitForIdle()
@@ -557,6 +562,25 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("settings_liquid_glass_preview").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_liquid_glass_slider").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_liquid_glass_opacity_slider").assertDoesNotExist()
+
+        // Verify unified slider mapping preserves current default appearance at 50%
+        assertEquals(
+            0.5f,
+            com.sdmusic.app.ui.screens.liquidGlassLookFromPair(
+                MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
+                MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
+            ),
+            0.001f
+        )
+        val defaultPair = com.sdmusic.app.ui.screens.liquidGlassLookToPair(0.5f)
+        assertEquals(MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY, defaultPair.first, 0.001f)
+        assertEquals(MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY, defaultPair.second, 0.001f)
+        val clearPair = com.sdmusic.app.ui.screens.liquidGlassLookToPair(0.0f)
+        assertEquals(0f, clearPair.first, 0.001f)
+        assertEquals(0f, clearPair.second, 0.001f)
+        val tintedPair = com.sdmusic.app.ui.screens.liquidGlassLookToPair(1.0f)
+        assertEquals(1.5f, tintedPair.first, 0.001f)
+        assertEquals(1.0f, tintedPair.second, 0.001f)
     }
 
     @Test

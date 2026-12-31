@@ -998,34 +998,34 @@ fun LiquidGlassTopHeaderBar(
         val reveal = animatedScrollFraction
         fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         if (isDark) {
-            val restTop = 0.58f
-            val restMid = 0.38f
-            val restLow = 0.13f
-            val scrolledTop = maxOf(0.62f, resolveGlassFillAlpha(lerp(0.80f, 0.58f, liveBlurBlend), glassOpacity, isDark = true))
-            val scrolledMid = maxOf(0.42f, resolveGlassFillAlpha(lerp(0.58f, 0.40f, liveBlurBlend), glassOpacity, isDark = true))
-            val scrolledLow = maxOf(0.16f, resolveGlassFillAlpha(lerp(0.28f, 0.16f, liveBlurBlend), glassOpacity, isDark = true))
+            val restTop = 0.78f
+            val restMid = 0.56f
+            val restLow = 0.24f
+            val scrolledTop = maxOf(0.82f, resolveGlassFillAlpha(lerp(0.92f, 0.78f, liveBlurBlend), glassOpacity, isDark = true))
+            val scrolledMid = maxOf(0.62f, resolveGlassFillAlpha(lerp(0.74f, 0.58f, liveBlurBlend), glassOpacity, isDark = true))
+            val scrolledLow = maxOf(0.28f, resolveGlassFillAlpha(lerp(0.40f, 0.26f, liveBlurBlend), glassOpacity, isDark = true))
             val darkBase = Color.Black
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to darkBase.copy(alpha = lerp(restTop, scrolledTop, reveal).coerceIn(0f, 0.90f)),
-                    0.56f to darkBase.copy(alpha = lerp(restMid, scrolledMid, reveal).coerceIn(0f, 0.78f)),
-                    0.88f to darkBase.copy(alpha = lerp(restLow, scrolledLow, reveal).coerceIn(0f, 0.52f)),
+                    0.00f to darkBase.copy(alpha = lerp(restTop, scrolledTop, reveal).coerceIn(0f, 0.96f)),
+                    0.56f to darkBase.copy(alpha = lerp(restMid, scrolledMid, reveal).coerceIn(0f, 0.88f)),
+                    0.88f to darkBase.copy(alpha = lerp(restLow, scrolledLow, reveal).coerceIn(0f, 0.64f)),
                     1.00f to Color.Transparent
                 )
             )
         } else {
             val lightDarkTint = Color(0xFF0F172A)
-            val restTop = 0.28f
-            val restMid = 0.18f
-            val restLow = 0.06f
-            val scrolledTop = maxOf(0.32f, resolveGlassFillAlpha(lerp(0.42f, 0.32f, liveBlurBlend), glassOpacity, isDark = false))
-            val scrolledMid = maxOf(0.21f, resolveGlassFillAlpha(lerp(0.28f, 0.20f, liveBlurBlend), glassOpacity, isDark = false))
-            val scrolledLow = maxOf(0.08f, resolveGlassFillAlpha(lerp(0.14f, 0.08f, liveBlurBlend), glassOpacity, isDark = false))
+            val restTop = 0.44f
+            val restMid = 0.30f
+            val restLow = 0.12f
+            val scrolledTop = maxOf(0.48f, resolveGlassFillAlpha(lerp(0.58f, 0.46f, liveBlurBlend), glassOpacity, isDark = false))
+            val scrolledMid = maxOf(0.34f, resolveGlassFillAlpha(lerp(0.42f, 0.32f, liveBlurBlend), glassOpacity, isDark = false))
+            val scrolledLow = maxOf(0.14f, resolveGlassFillAlpha(lerp(0.22f, 0.14f, liveBlurBlend), glassOpacity, isDark = false))
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to lightDarkTint.copy(alpha = lerp(restTop, scrolledTop, reveal).coerceIn(0f, 0.46f)),
-                    0.56f to lightDarkTint.copy(alpha = lerp(restMid, scrolledMid, reveal).coerceIn(0f, 0.32f)),
-                    0.88f to lightDarkTint.copy(alpha = lerp(restLow, scrolledLow, reveal).coerceIn(0f, 0.18f)),
+                    0.00f to lightDarkTint.copy(alpha = lerp(restTop, scrolledTop, reveal).coerceIn(0f, 0.64f)),
+                    0.56f to lightDarkTint.copy(alpha = lerp(restMid, scrolledMid, reveal).coerceIn(0f, 0.48f)),
+                    0.88f to lightDarkTint.copy(alpha = lerp(restLow, scrolledLow, reveal).coerceIn(0f, 0.28f)),
                     1.00f to Color.Transparent
                 )
             )

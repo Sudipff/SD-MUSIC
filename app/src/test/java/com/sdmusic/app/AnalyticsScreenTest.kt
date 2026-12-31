@@ -425,17 +425,19 @@ class AnalyticsScreenTest {
         }
 
         val dialogBounds = composeRule.onNodeWithTag("analytics_receipt_dialog").getUnclippedBoundsInRoot()
+        val receiptHeaderBounds = composeRule.onNodeWithTag("analytics_receipt_header").getUnclippedBoundsInRoot()
         val paperBounds = composeRule.onNodeWithTag("analytics_receipt_paper").getUnclippedBoundsInRoot()
         val saveBounds = composeRule.onNodeWithTag("analytics_receipt_save_button").getUnclippedBoundsInRoot()
         val shareBounds = composeRule.onNodeWithTag("analytics_receipt_share_confirm_button").getUnclippedBoundsInRoot()
         val closeBounds = composeRule.onNodeWithTag("analytics_receipt_close_button").getUnclippedBoundsInRoot()
 
+        assertTrue(receiptHeaderBounds.bottom <= paperBounds.top)
         assertTrue(closeBounds.left >= dialogBounds.left && closeBounds.right <= dialogBounds.right)
         assertTrue(saveBounds.left >= dialogBounds.left && saveBounds.right <= dialogBounds.right)
         assertTrue(saveBounds.bottom <= dialogBounds.bottom)
         assertTrue(saveBounds.top >= paperBounds.bottom && saveBounds.top > closeBounds.bottom)
         assertTrue(shareBounds.left >= dialogBounds.left && shareBounds.right <= dialogBounds.right)
-        assertTrue(shareBounds.bottom <= dialogBounds.bottom - 48.dp)
+        assertTrue(shareBounds.bottom <= dialogBounds.bottom - 60.dp)
         assertTrue(shareBounds.top >= paperBounds.bottom && shareBounds.top > closeBounds.bottom)
         assertTrue(shareBounds.bottom >= dialogBounds.bottom - 140.dp)
     }
