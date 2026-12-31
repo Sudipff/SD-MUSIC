@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -30,6 +31,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +47,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,6 +61,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -251,13 +256,30 @@ fun SdMusicApp(
             }
         }
     }
-    val showBottomChrome = currentScreen !is MusicScreen.NowPlaying &&
-        currentScreen !is MusicScreen.ListenTogether
-    val showMiniPlayer = hasActiveTrack && showBottomChrome
+    var isPlaylistSearchActive by remember { mutableStateOf(false) }
+    LaunchedEffect(currentScreen) {
+        isPlaylistSearchActive = false
+    }
+    val isNowPlayingOpen = currentScreen is MusicScreen.NowPlaying && hasActiveTrack
+    var lastContentScreen by remember {
+        mutableStateOf(if (currentScreen is MusicScreen.NowPlaying) MusicScreen.Home else currentScreen)
+    }
+    var lastContentDepth by remember {
+        mutableIntStateOf(if (currentScreen is MusicScreen.NowPlaying) 0 else navSlice.navDepth)
+    }
+    SideEffect {
+        if (currentScreen !is MusicScreen.NowPlaying) {
+            lastContentScreen = currentScreen
+            lastContentDepth = navSlice.navDepth
+        }
+    }
+    val showBottomChrome = lastContentScreen !is MusicScreen.ListenTogether &&
+        !isPlaylistSearchActive
+    val showMiniPlayer = hasActiveTrack && showBottomChrome && !isNowPlayingOpen
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
-    val navTransitionState = remember(navSlice.navDepth, currentScreen) {
-        NavTransitionState(depth = navSlice.navDepth, screen = currentScreen)
+    val navTransitionState = remember(lastContentDepth, lastContentScreen) {
+        NavTransitionState(depth = lastContentDepth, screen = lastContentScreen)
     }
     val saveableStateHolder = rememberSaveableStateHolder()
     val retainedScreenKeys = remember { mutableSetOf<String>() }
@@ -283,9 +305,9 @@ fun SdMusicApp(
         }
     }
 
-    val allowScrollDock = showBottomChrome
+    val allowScrollDock = showBottomChrome && !isNowPlayingOpen
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
-    LaunchedEffect(currentScreen, allowScrollDock) {
+    LaunchedEffect(lastContentScreen, allowScrollDock) {
         isBottomNavHiddenByScroll = false
     }
 
@@ -325,7 +347,7 @@ fun SdMusicApp(
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
             val useNavRail = responsive.useNavigationRail && showBottomChrome
-            val activeBottomTab = when (currentScreen) {
+            val activeBottomTab = when (lastContentScreen) {
                 is MusicScreen.Mix -> BottomNavTab.MIX
                 is MusicScreen.Analytics -> BottomNavTab.ANALYTICS
                 is MusicScreen.Library -> BottomNavTab.LIBRARY
@@ -334,6 +356,26 @@ fun SdMusicApp(
             }
             val backTranslationPx = with(density) { 32.dp.toPx() }
             val backCornerPx = with(density) { 24.dp.toPx() }
+            val playerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val playerExpandTopCornerPx = with(density) { 32.dp.toPx() }
+            val playerExpandBottomCornerPx = with(density) { 24.dp.toPx() }
+            val playerExpandProgress = remember { Animatable(if (isNowPlayingOpen) 1f else 0f) }
+            LaunchedEffect(isNowPlayingOpen, hasActiveTrack, reducedMotion) {
+                val target = if (isNowPlayingOpen) 1f else 0f
+                if (reducedMotion || !hasActiveTrack) {
+                    playerExpandProgress.snapTo(target)
+                } else {
+                    playerExpandProgress.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(
+                            durationMillis = if (isNowPlayingOpen) 380 else 320,
+                            easing = SdMotion.EmphasizedDecelerate
+                        )
+                    )
+                }
+            }
+            val currentExpandProgress = playerExpandProgress.value
+            val isPlayerOverlayVisible = hasActiveTrack && (isNowPlayingOpen || currentExpandProgress > 0.002f)
 
             CompositionLocalProvider(LocalUseNavigationRail provides useNavRail) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -424,16 +466,12 @@ fun SdMusicApp(
                                 )
                                 .graphicsLayer {
                                     val p = animatedBackProgress
-                                    if (p > 0.002f && !reducedMotion) {
+                                    if (!isNowPlayingOpen && p > 0.002f && !reducedMotion) {
                                         val scale = 1f - (0.055f * p)
                                         scaleX = scale
                                         scaleY = scale
-                                        if (currentScreen is MusicScreen.NowPlaying) {
-                                            translationY = backTranslationPx * 1.4f * p
-                                        } else {
-                                            val edgeDir = if (predictiveBackEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                                            translationX = edgeDir * backTranslationPx * p
-                                        }
+                                        val edgeDir = if (predictiveBackEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                                        translationX = edgeDir * backTranslationPx * p
                                         shape = RoundedCornerShape(backCornerPx * p)
                                         clip = true
                                     }
@@ -448,12 +486,19 @@ fun SdMusicApp(
                                         viewModel = viewModel,
                                         analyticsViewModel = analyticsViewModel
                                     )
-                                    is MusicScreen.Library -> LibraryScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.Library -> LibraryScreenRoute(
+                                        viewModel = viewModel,
+                                        onSearchModeChanged = { isPlaylistSearchActive = it }
+                                    )
                                     is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
-                                    is MusicScreen.NowPlaying -> NowPlayingScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.NowPlaying -> HomeScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
                                     is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
-                                    is MusicScreen.Playlist -> PlaylistScreenRoute(screen = screen, viewModel = viewModel)
+                                    is MusicScreen.Playlist -> PlaylistScreenRoute(
+                                        screen = screen,
+                                        viewModel = viewModel,
+                                        onSearchModeChanged = { isPlaylistSearchActive = it }
+                                    )
                                     is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
@@ -465,9 +510,9 @@ fun SdMusicApp(
                         // Bottom Overlay: Update/Offline Banners + Floating Liquid Glass Mini-Player (+ Bottom Nav when rail is hidden)
                         BottomOverlayHost(
                             viewModel = viewModel,
-                            currentScreen = currentScreen,
+                            currentScreen = lastContentScreen,
                             hasActiveTrack = hasActiveTrack,
-                            showBottomChrome = showBottomChrome,
+                            showBottomChrome = showBottomChrome && !isNowPlayingOpen,
                             isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
                             isLandscapeCompact = isLandscapeCompact,
                             useNavRail = useNavRail,
@@ -475,15 +520,65 @@ fun SdMusicApp(
                             triggerRestartApp = triggerRestartApp,
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
-
-                        // Floating feedback toast/notice pill
-                        NoticeOverlayHost(
-                            viewModel = viewModel,
-                            modifier = Modifier.align(Alignment.TopCenter)
-                        )
                     }
                 }
             }
+
+            // Smooth expanding/collapsing full-screen player overlay above persistent app chrome
+            if (isPlayerOverlayVisible) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (currentExpandProgress * 0.44f).coerceIn(0f, 0.44f)
+                        }
+                        .background(Color.Black)
+                )
+
+                val playerTapBlocker = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = currentExpandProgress.coerceIn(0f, 1f)
+                            val backP = if (isNowPlayingOpen && !reducedMotion) animatedBackProgress else 0f
+                            val expandScale = 0.90f + (0.10f * p)
+                            val backScale = 1f - (0.055f * backP)
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            scaleX = expandScale * backScale
+                            scaleY = expandScale * backScale
+                            translationY = ((1f - p) * playerHeightPx * 0.86f) + (backTranslationPx * 1.4f * backP)
+                            alpha = (p / 0.16f).coerceIn(0f, 1f)
+                            val topCorner = maxOf(playerExpandTopCornerPx * (1f - p), backCornerPx * backP)
+                            val bottomCorner = playerExpandBottomCornerPx * (1f - p)
+                            if (topCorner > 0.5f || bottomCorner > 0.5f) {
+                                shape = RoundedCornerShape(
+                                    topStart = topCorner,
+                                    topEnd = topCorner,
+                                    bottomStart = bottomCorner,
+                                    bottomEnd = bottomCorner
+                                )
+                                clip = true
+                            } else {
+                                clip = false
+                            }
+                        }
+                        .background(Color(0xFF141318))
+                        .clickable(
+                            interactionSource = playerTapBlocker,
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    NowPlayingScreenRoute(viewModel = viewModel)
+                }
+            }
+
+            // Floating feedback toast/notice pill (always above player overlay)
+            NoticeOverlayHost(
+                viewModel = viewModel,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
 
             // Global 14-option Track Action Sheet, Add-to-Playlist Picker, and Create Playlist Dialog
             TrackOverlaysHost(viewModel = viewModel)
@@ -783,7 +878,10 @@ private fun AnalyticsScreenRoute(
 }
 
 @Composable
-private fun LibraryScreenRoute(viewModel: MusicViewModel) {
+private fun LibraryScreenRoute(
+    viewModel: MusicViewModel,
+    onSearchModeChanged: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
@@ -861,7 +959,8 @@ private fun LibraryScreenRoute(viewModel: MusicViewModel) {
         onSyncNow = viewModel::syncLibraryWithCloud,
         onOpenSettings = viewModel::openSettings,
         openDownloadsToken = openDownloadsToken,
-        libraryFocusTarget = libraryFocusTarget
+        libraryFocusTarget = libraryFocusTarget,
+        onSearchModeChanged = onSearchModeChanged
     )
 }
 
@@ -1107,7 +1206,11 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
 }
 
 @Composable
-private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicViewModel) {
+private fun PlaylistScreenRoute(
+    screen: MusicScreen.Playlist,
+    viewModel: MusicViewModel,
+    onSearchModeChanged: (Boolean) -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val strictPlaylistMatch by viewModel.preferences.collectSliceWithLifecycle { it.strictPlaylistMatch }
     val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
@@ -1187,7 +1290,8 @@ private fun PlaylistScreenRoute(screen: MusicScreen.Playlist, viewModel: MusicVi
         },
         onAddToPlaylist = viewModel::openPlaylistPicker,
         onOpenTrackMenu = viewModel::openTrackMenu,
-        scrollToActiveTrackToken = scrollToActiveTrackToken
+        scrollToActiveTrackToken = scrollToActiveTrackToken,
+        onSearchModeChanged = onSearchModeChanged
     )
 }
 

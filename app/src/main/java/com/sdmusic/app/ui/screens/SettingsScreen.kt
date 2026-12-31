@@ -773,7 +773,6 @@ fun SettingsScreen(
                             }
                             if (showBackgroundPlayRow) {
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
-                                val rowContext = LocalContext.current
                                 SettingsToggleRow(
                                     title = "Background playback after close",
                                     subtitle = if (prefs.keepPlaybackWhenAppClosed) {
@@ -785,9 +784,6 @@ fun SettingsScreen(
                                     colors = colors,
                                     onCheckedChange = { enabled ->
                                         onSetKeepPlaybackWhenAppClosed(enabled)
-                                        if (enabled && !isIgnoringBatteryOptimizations(rowContext)) {
-                                            requestBatteryOptimizationExemption(rowContext)
-                                        }
                                     },
                                     testTag = "settings_background_playback_toggle"
                                 )
@@ -2587,9 +2583,11 @@ private fun StorageCacheDialog(
     val networkColor = Color(0xFFFBBF24)
     val total = snapshot.totalCacheBytes.coerceAtLeast(1L).toFloat()
 
+    val dialogContainerColor = if (colors.isDark) Color(0xFF0E1216) else Color.White
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.cardBg,
+        containerColor = dialogContainerColor,
+        tonalElevation = 0.dp,
         shape = RoundedCornerShape(24.dp),
         title = {
             Row(

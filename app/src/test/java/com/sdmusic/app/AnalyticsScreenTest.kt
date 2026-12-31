@@ -215,6 +215,76 @@ class AnalyticsScreenTest {
         assertTrue(snap.hasAnyData)
         assertEquals(3, snap.totalPlays)
         assertEquals("Legacy Song", snap.topTrack?.track?.title)
+        assertEquals(540_000L, snap.quickFacts.totalListenedMs)
+    }
+
+    @Test
+    fun engine_sumsExactListenedSecondsPerSessionWithoutFullTrackFallback() {
+        val nowMs = ts(0, 18, 0)
+        val events = listOf(
+            ListeningEvent(
+                id = "short_1",
+                videoId = "s1",
+                title = "Short Skip",
+                artist = "Artist A",
+                durationSeconds = 240,
+                listenedMs = 2_000L,
+                timestampMs = ts(0, 14, 0)
+            ),
+            ListeningEvent(
+                id = "short_2",
+                videoId = "s2",
+                title = "Partial Listen",
+                artist = "Artist B",
+                durationSeconds = 300,
+                listenedMs = 14_000L,
+                timestampMs = ts(0, 14, 2)
+            ),
+            ListeningEvent(
+                id = "zero_play",
+                videoId = "s3",
+                title = "Instant Skip",
+                artist = "Artist C",
+                durationSeconds = 180,
+                listenedMs = 0L,
+                timestampMs = ts(0, 14, 5)
+            )
+        )
+        val snap = ListeningAnalyticsEngine.compute(
+            events = events,
+            historyFallback = emptyList(),
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = nowMs,
+            zoneId = zone
+        )
+        assertEquals(3, snap.totalPlays)
+        assertEquals(16_000L, snap.quickFacts.totalListenedMs)
+        assertEquals(1, snap.quickFacts.listeningSessions)
+        assertEquals(16_000L, snap.quickFacts.longestSessionMs)
+        assertEquals("16 s", ListeningAnalyticsEngine.formatDurationCompact(snap.quickFacts.totalListenedMs))
+
+        val legacyZero = listOf(
+            HistoryEntry(
+                track = QueueTrack(
+                    videoId = "lz1",
+                    title = "Legacy Unknown Time",
+                    artist = "Artist Z",
+                    durationSeconds = 240
+                ),
+                playedAtMs = ts(0, 12, 0),
+                playCount = 2,
+                totalPlayedMs = 0L
+            )
+        )
+        val legacySnap = ListeningAnalyticsEngine.compute(
+            events = emptyList(),
+            historyFallback = legacyZero,
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = nowMs,
+            zoneId = zone
+        )
+        assertEquals(0L, legacySnap.quickFacts.totalListenedMs)
+        assertEquals(0L, legacySnap.quickFacts.longestSessionMs)
     }
 
     @Test

@@ -41,8 +41,10 @@ class SettingsScreenBackgroundPlaybackTest {
     fun backgroundPlaybackToggle_displaysUnderContentAndAudioAndUpdatesOnClick() {
         var latestValue: Boolean? = null
         var prefsState by mutableStateOf(MusicUserPreferences(keepPlaybackWhenAppClosed = true))
+        var hostActivity: Activity? = null
 
         composeRule.setContent {
+            hostActivity = LocalContext.current as? Activity
             SdMusicTheme {
                 SettingsScreen(
                     prefs = prefsState,
@@ -96,6 +98,8 @@ class SettingsScreenBackgroundPlaybackTest {
 
         composeRule.waitForIdle()
         assertEquals(true, latestValue)
+        assertNotNull(hostActivity)
+        assertEquals(null, Shadows.shadowOf(hostActivity).nextStartedActivity)
     }
 
     @Test

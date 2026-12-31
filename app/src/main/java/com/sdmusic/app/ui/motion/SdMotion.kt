@@ -149,20 +149,18 @@ object SdMotion {
             return fadeIn(tween(140)) togetherWith fadeOut(tween(120))
         }
         val enter = slideInVertically(
-            animationSpec = tween(durationMillis = 420, easing = EmphasizedDecelerate),
-            initialOffsetY = { fullHeight -> (fullHeight * 0.88f).toInt() }
+            animationSpec = tween(durationMillis = 380, easing = EmphasizedDecelerate),
+            initialOffsetY = { fullHeight -> (fullHeight * 0.86f).toInt() }
         ) + fadeIn(
-            animationSpec = tween(durationMillis = 240, easing = StandardEasing)
+            animationSpec = tween(durationMillis = 120, easing = StandardEasing)
         ) + scaleIn(
-            animationSpec = tween(durationMillis = 420, easing = EmphasizedDecelerate),
-            initialScale = 0.93f
+            animationSpec = tween(durationMillis = 380, easing = EmphasizedDecelerate),
+            initialScale = 0.92f
         )
 
         val exit = scaleOut(
             animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
-            targetScale = 0.94f
-        ) + fadeOut(
-            animationSpec = tween(durationMillis = 260, easing = StandardEasing)
+            targetScale = 0.96f
         )
 
         return (enter togetherWith exit).apply {
@@ -175,20 +173,18 @@ object SdMotion {
             return fadeIn(tween(140)) togetherWith fadeOut(tween(120))
         }
         val enter = scaleIn(
-            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
-            initialScale = 0.94f
-        ) + fadeIn(
-            animationSpec = tween(durationMillis = 280, easing = StandardEasing)
+            animationSpec = tween(durationMillis = 320, easing = EmphasizedDecelerate),
+            initialScale = 0.96f
         )
 
         val exit = slideOutVertically(
-            animationSpec = tween(durationMillis = 360, easing = EmphasizedDecelerate),
-            targetOffsetY = { fullHeight -> fullHeight }
+            animationSpec = tween(durationMillis = 320, easing = EmphasizedDecelerate),
+            targetOffsetY = { fullHeight -> (fullHeight * 0.88f).toInt() }
         ) + fadeOut(
-            animationSpec = tween(durationMillis = 240, delayMillis = 70, easing = EmphasizedAccelerate)
+            animationSpec = tween(durationMillis = 140, delayMillis = 160, easing = EmphasizedAccelerate)
         ) + scaleOut(
-            animationSpec = tween(durationMillis = 340, easing = EmphasizedDecelerate),
-            targetScale = 0.94f
+            animationSpec = tween(durationMillis = 320, easing = EmphasizedDecelerate),
+            targetScale = 0.92f
         )
 
         return (enter togetherWith exit).apply {

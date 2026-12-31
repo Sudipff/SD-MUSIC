@@ -444,6 +444,7 @@ fun NowPlayingScreen(
                     clip = true
                 }
             }
+            .background(Color(0xFF141318))
             .testTag("now_playing_root")
     ) {
         // Full-screen blurred album art background (replaces solid dark background)

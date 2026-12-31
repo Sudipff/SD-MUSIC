@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +56,8 @@ import com.sdmusic.app.ui.components.DownloadQueueSection
 import com.sdmusic.app.ui.components.ImmersivePlaylistHeroHeader
 import com.sdmusic.app.ui.components.ImmersivePlaylistTrackRow
 import com.sdmusic.app.ui.components.PlaylistFloatingGlassTopBar
+import com.sdmusic.app.ui.components.PlaylistSearchFullScreenOverlay
+import com.sdmusic.app.ui.components.PlaylistSearchTrackItem
 import com.sdmusic.app.ui.components.TrackDownloadBadge
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
@@ -74,6 +78,7 @@ import com.sdmusic.app.ui.theme.isSdDarkTheme
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val LIBRARY_SKY_PILL = Color(0xFF8FD3FE)
@@ -134,7 +139,8 @@ fun LibraryScreen(
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     openDownloadsToken: Int = 0,
-    libraryFocusTarget: LibraryFocusTarget = LibraryFocusTarget()
+    libraryFocusTarget: LibraryFocusTarget = LibraryFocusTarget(),
+    onSearchModeChanged: (Boolean) -> Unit = {}
 ) {
     val isDark = isSdDarkTheme()
     val hapticFeedback = LocalHapticFeedback.current
@@ -279,7 +285,8 @@ fun LibraryScreen(
                         youTubeState.selectedPlaylist.title
                     )
                 },
-                onOpenTrackMenu = onOpenTrackMenu
+                onOpenTrackMenu = onOpenTrackMenu,
+                onSearchModeChanged = onSearchModeChanged
             )
         } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
@@ -310,7 +317,8 @@ fun LibraryScreen(
                         trackPendingRemoveFromPlaylist = Triple(openedPlaylist.id, openedPlaylist.name, targetTrack)
                     }
                 },
-                onOpenTrackMenu = onOpenTrackMenu
+                onOpenTrackMenu = onOpenTrackMenu,
+                onSearchModeChanged = onSearchModeChanged
             )
         } else {
             val density = LocalDensity.current
@@ -323,8 +331,36 @@ fun LibraryScreen(
             )
             val hPad = responsive.screenPadding
             val sectionGap = if (responsive.isNarrow) 9.dp else 11.dp
-            val libraryListState = rememberLazyListState()
-            val headerScrollFraction = rememberHeaderScrollFraction(libraryListState)
+            val coroutineScope = rememberCoroutineScope()
+            val filterRowState = rememberLazyListState()
+            val playlistsListState = rememberLazyListState()
+            val likedListState = rememberLazyListState()
+            val downloadsListState = rememberLazyListState()
+            val historyListState = rememberLazyListState()
+            val pagerState = rememberPagerState(
+                initialPage = LibraryFilter.entries.indexOf(selectedFilter).coerceAtLeast(0),
+                pageCount = { LibraryFilter.entries.size }
+            )
+            LaunchedEffect(pagerState.settledPage) {
+                val filterAtPage = LibraryFilter.entries.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+                if (selectedFilterName != filterAtPage.name) {
+                    selectedFilterName = filterAtPage.name
+                }
+            }
+            LaunchedEffect(selectedFilterName) {
+                val targetIdx = LibraryFilter.entries.indexOfFirst { it.name == selectedFilterName }.coerceAtLeast(0)
+                if (pagerState.currentPage != targetIdx && !pagerState.isScrollInProgress) {
+                    pagerState.animateScrollToPage(targetIdx)
+                }
+                filterRowState.animateScrollToItem(targetIdx)
+            }
+            val activeTabListState = when (selectedFilter) {
+                LibraryFilter.PLAYLISTS -> playlistsListState
+                LibraryFilter.LIKED -> likedListState
+                LibraryFilter.DOWNLOADS -> downloadsListState
+                LibraryFilter.HISTORY -> historyListState
+            }
+            val headerScrollFraction = rememberHeaderScrollFraction(activeTabListState)
             val focusTargetVid = libraryFocusTarget.targetVideoId ?: activeVideoId
             LaunchedEffect(
                 pendingCollectionScrollToken,
@@ -361,7 +397,7 @@ fun LibraryScreen(
                     }
                     if (listItemIndex != null) {
                         lastHandledCollectionScrollToken = pendingCollectionScrollToken
-                        libraryListState.scrollToItem(listItemIndex)
+                        activeTabListState.scrollToItem(listItemIndex)
                     }
                 }
             }
@@ -373,20 +409,43 @@ fun LibraryScreen(
                     .backdropBlurSource(headerBlurState, bgColor),
                 contentAlignment = Alignment.TopCenter
             ) {
-                LazyColumn(
-                    state = libraryListState,
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
                     modifier = Modifier
-                        .widthIn(max = responsive.contentMaxWidth)
                         .fillMaxSize()
-                        .testTag("library_lazy_column"),
-                    contentPadding = PaddingValues(
-                        top = effectiveHeaderTopPad + 3.dp,
-                        bottom = bottomClearance
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(sectionGap)
-                ) {
-                // Custom Playlists Section
-                if (selectedFilter == LibraryFilter.PLAYLISTS) {
+                        .testTag("library_tab_pager")
+                ) { pageIndex ->
+                    val pageFilter = LibraryFilter.entries[pageIndex]
+                    val pageListState = when (pageFilter) {
+                        LibraryFilter.PLAYLISTS -> playlistsListState
+                        LibraryFilter.LIKED -> likedListState
+                        LibraryFilter.DOWNLOADS -> downloadsListState
+                        LibraryFilter.HISTORY -> historyListState
+                    }
+                    val pageTag = if (pageFilter == selectedFilter) {
+                        "library_lazy_column"
+                    } else {
+                        "library_lazy_column_${pageFilter.name.lowercase()}"
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        LazyColumn(
+                            state = pageListState,
+                            modifier = Modifier
+                                .widthIn(max = responsive.contentMaxWidth)
+                                .fillMaxSize()
+                                .testTag(pageTag),
+                            contentPadding = PaddingValues(
+                                top = effectiveHeaderTopPad + 3.dp,
+                                bottom = bottomClearance
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(sectionGap)
+                        ) {
+                        // Custom Playlists Section
+                        if (pageFilter == LibraryFilter.PLAYLISTS) {
                     item(key = "sec_playlists_header") {
                         Row(
                             modifier = Modifier
@@ -459,7 +518,7 @@ fun LibraryScreen(
                 }
 
                 // Liked Songs Section
-                if (selectedFilter == LibraryFilter.LIKED) {
+                if (pageFilter == LibraryFilter.LIKED) {
                     item(key = "sec_liked_header") {
                         Row(
                             modifier = Modifier
@@ -540,7 +599,7 @@ fun LibraryScreen(
                 }
 
                 // Offline Downloads Section
-                if (selectedFilter == LibraryFilter.DOWNLOADS) {
+                if (pageFilter == LibraryFilter.DOWNLOADS) {
                     item(key = "sec_downloads_header") {
                         if (isDownloadSelectionMode) {
                             val allSelected = libraryState.offlineTracks.isNotEmpty() &&
@@ -797,7 +856,7 @@ fun LibraryScreen(
                 }
 
                 // Listening History Section
-                if (selectedFilter == LibraryFilter.HISTORY) {
+                if (pageFilter == LibraryFilter.HISTORY) {
                     item(key = "sec_history_header") {
                         Row(
                             modifier = Modifier
@@ -878,7 +937,8 @@ fun LibraryScreen(
                         }
                     }
                 }
-
+                    }
+                }
             }
             }
 
@@ -948,6 +1008,7 @@ fun LibraryScreen(
 
                 val filterChipsRow: @Composable (Modifier, PaddingValues) -> Unit = { rowModifier, contentPad ->
                     LazyRow(
+                        state = filterRowState,
                         modifier = rowModifier.testTag("library_filters_row"),
                         contentPadding = contentPad,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -988,7 +1049,13 @@ fun LibraryScreen(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Tab) { selectedFilterName = filter.name }
+                                    .clickable(role = Role.Tab) {
+                                        selectedFilterName = filter.name
+                                        val targetIdx = LibraryFilter.entries.indexOf(filter)
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(targetIdx)
+                                        }
+                                    }
                                     .testTag("library_filter_${filter.name.lowercase()}"),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1320,7 +1387,8 @@ private fun UserPlaylistDetailView(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onRemoveTrack: (String) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onSearchModeChanged: (Boolean) -> Unit = {}
 ) {
     val detailBlurState = rememberBackdropBlurState()
     val isDark = isSdDarkTheme()
@@ -1335,6 +1403,13 @@ private fun UserPlaylistDetailView(
 
     var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
+
+    LaunchedEffect(isSearchOpen) {
+        onSearchModeChanged(isSearchOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSearchModeChanged(false) }
+    }
 
     val filteredTracks = remember(playlist.tracks, searchQuery) {
         val q = searchQuery.trim()
@@ -1531,6 +1606,42 @@ private fun UserPlaylistDetailView(
             },
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        if (isSearchOpen) {
+            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks) {
+                filteredTracks.mapIndexed { idx, track ->
+                    PlaylistSearchTrackItem(
+                        key = "upls_${track.videoId}_$idx",
+                        videoId = track.videoId,
+                        title = track.title,
+                        artistSubtitle = track.artist,
+                        artworkUrl = track.thumbnail,
+                        isCurrent = track.videoId == activeVideoId,
+                        isDownloaded = track.videoId in offlineIds,
+                        downloadTask = downloadTasks[track.videoId]
+                    )
+                }
+            }
+            PlaylistSearchFullScreenOverlay(
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onClose = {
+                    isSearchOpen = false
+                    searchQuery = ""
+                },
+                items = searchItems,
+                hasAnyPlaylistTracks = playlist.tracks.isNotEmpty(),
+                emptyFilteredMessage = "No matching tracks in this playlist.",
+                emptyPlaylistMessage = "This playlist is empty.",
+                maxContentWidth = responsive.detailMaxWidth,
+                onItemClick = { idx ->
+                    onPlayTracks(filteredTracks, idx)
+                },
+                onItemMenuClick = { idx ->
+                    filteredTracks.getOrNull(idx)?.let(onOpenTrackMenu)
+                }
+            )
+        }
     }
 }
 
@@ -1735,7 +1846,8 @@ private fun YouTubePlaylistDetailView(
     scrollToTrackToken: Int = 0,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit
+    onOpenTrackMenu: (QueueTrack) -> Unit,
+    onSearchModeChanged: (Boolean) -> Unit = {}
 ) {
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val baseBg = MaterialTheme.colorScheme.background
@@ -1753,6 +1865,13 @@ private fun YouTubePlaylistDetailView(
 
     var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
+
+    LaunchedEffect(isSearchOpen) {
+        onSearchModeChanged(isSearchOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSearchModeChanged(false) }
+    }
 
     val filteredTracks = remember(tracks, searchQuery) {
         val q = searchQuery.trim()
@@ -1917,6 +2036,42 @@ private fun YouTubePlaylistDetailView(
             } else null,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        if (isSearchOpen) {
+            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks) {
+                filteredTracks.mapIndexed { idx, track ->
+                    PlaylistSearchTrackItem(
+                        key = "ytpls_${track.videoId}_$idx",
+                        videoId = track.videoId,
+                        title = track.title,
+                        artistSubtitle = track.artist,
+                        artworkUrl = track.thumbnail,
+                        isCurrent = track.videoId == activeVideoId,
+                        isDownloaded = track.videoId in offlineIds,
+                        downloadTask = downloadTasks[track.videoId]
+                    )
+                }
+            }
+            PlaylistSearchFullScreenOverlay(
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onClose = {
+                    isSearchOpen = false
+                    searchQuery = ""
+                },
+                items = searchItems,
+                hasAnyPlaylistTracks = tracks.isNotEmpty(),
+                emptyFilteredMessage = "No matching tracks in this playlist.",
+                emptyPlaylistMessage = "This playlist has no playable songs.",
+                maxContentWidth = responsive.detailMaxWidth,
+                onItemClick = { idx ->
+                    onPlayTracks(filteredTracks, idx)
+                },
+                onItemMenuClick = { idx ->
+                    filteredTracks.getOrNull(idx)?.let(onOpenTrackMenu)
+                }
+            )
+        }
     }
 }
 

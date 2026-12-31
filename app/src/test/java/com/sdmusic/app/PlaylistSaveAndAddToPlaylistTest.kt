@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import com.sdmusic.app.data.model.MusicAlbumTrack
 import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.MusicItemType
@@ -255,5 +256,77 @@ class PlaylistSaveAndAddToPlaylistTest {
             "Playlist poster should extend underneath the top header (headerTop=${headerBounds.top}, headerBottom=${headerBounds.bottom}, posterTop=${posterBounds.top}, posterBottom=${posterBounds.bottom})",
             posterBounds.top <= headerBounds.top && posterBounds.bottom > headerBounds.bottom
         )
+    }
+
+    @Test
+    fun playlistDetailScreen_searchModeShowsFullScreenOverlayAndTogglesChromeCallback() {
+        var searchModeActive = false
+        val details = MusicPlaylistDetails(
+            playlistId = "PL_SRCH_TEST",
+            browseId = "VLPL_SRCH_TEST",
+            title = "Night Mix",
+            author = "Curator",
+            description = "Late night tracks",
+            thumbnail = "",
+            tracks = listOf(
+                MusicAlbumTrack(
+                    videoId = "t1",
+                    title = "Mazaa",
+                    artists = listOf(MusicArtistRef("B Praak")),
+                    duration = "3:30",
+                    durationSeconds = 210,
+                    thumbnail = ""
+                ),
+                MusicAlbumTrack(
+                    videoId = "t2",
+                    title = "Ishq Tera",
+                    artists = listOf(MusicArtistRef("Guru Randhawa")),
+                    duration = "3:15",
+                    durationSeconds = 195,
+                    thumbnail = ""
+                )
+            )
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                PlaylistDetailScreen(
+                    titleHint = "Night Mix",
+                    playlistDetails = details,
+                    isLoading = false,
+                    isPullRefreshing = false,
+                    error = null,
+                    activeVideoId = null,
+                    onBack = {},
+                    onRetry = {},
+                    onRefreshPrepend = {},
+                    onPlayTracks = { _, _ -> },
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onOpenArtist = { _, _ -> },
+                    onSearchModeChanged = { searchModeActive = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("playlist_detail_search_button").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(searchModeActive)
+        composeRule.onNodeWithTag("playlist_search_fullscreen_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_search_back_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_search_close_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_search_result_row_t1").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_search_result_row_t2").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("playlist_in_list_search_bar").performTextInput("Mazaa")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_search_result_row_t1").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_search_result_row_t2").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("playlist_search_back_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, searchModeActive)
+        composeRule.onNodeWithTag("playlist_search_fullscreen_overlay").assertDoesNotExist()
     }
 }

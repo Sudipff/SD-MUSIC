@@ -970,10 +970,9 @@ fun LiquidGlassTopHeaderBar(
     val headerTopInsetModifier = Modifier
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
         .padding(top = if (compactLandscapeTopPadding) 0.dp else 2.dp)
-    val rawIntensity = LocalLiquidGlassIntensity.current
-    val rawOpacity = LocalLiquidGlassOpacity.current
-    val glassIntensity = (if (rawIntensity.isFinite()) rawIntensity else 1f).coerceIn(0f, 1.5f)
-    val glassOpacity = (if (rawOpacity.isFinite()) rawOpacity else GLASS_OPACITY_DEFAULT_ANCHOR).coerceIn(0f, 1.0f)
+    // Header styling is intentionally decoupled from the Liquid Glass slider settings so it stays static.
+    val glassIntensity = 0.27f
+    val glassOpacity = 0.12f
     val safeScrollFraction = (if (scrollFraction.isFinite()) scrollFraction else 1f).coerceIn(0f, 1f)
 
     val animatedScrollFraction by animateFloatAsState(
@@ -989,12 +988,7 @@ fun LiquidGlassTopHeaderBar(
         0f
     }
 
-    val glassTintBrush = remember(isDark, liveBlurBlend, scheme.surface, fallbackBackgroundColor, glassOpacity, animatedScrollFraction) {
-        val baseColor = if (fallbackBackgroundColor != Color.Unspecified) {
-            fallbackBackgroundColor
-        } else {
-            scheme.background
-        }
+    val glassTintBrush = remember(isDark, liveBlurBlend, scheme.surface, fallbackBackgroundColor, animatedScrollFraction) {
         val reveal = animatedScrollFraction
         fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         if (isDark) {
@@ -1032,8 +1026,8 @@ fun LiquidGlassTopHeaderBar(
         }
     }
 
-    val specularSheenBrush = remember(isDark, accentTint, glassIntensity, animatedScrollFraction) {
-        val factor = glassIntensity.coerceIn(0f, 1.5f) * animatedScrollFraction
+    val specularSheenBrush = remember(isDark, accentTint, animatedScrollFraction) {
+        val factor = glassIntensity * animatedScrollFraction
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.00f to Color.White.copy(alpha = ((if (isDark) 0.08f else 0.14f) * factor).coerceIn(0f, 0.24f)),
@@ -1044,8 +1038,8 @@ fun LiquidGlassTopHeaderBar(
         )
     }
 
-    val bottomRimBrush = remember(isDark, accentTint, glassIntensity, animatedScrollFraction) {
-        val factor = glassIntensity.coerceIn(0f, 1.5f) * animatedScrollFraction
+    val bottomRimBrush = remember(isDark, accentTint, animatedScrollFraction) {
+        val factor = glassIntensity * animatedScrollFraction
         Brush.horizontalGradient(
             colors = listOf(
                 Color.Transparent,
@@ -1462,6 +1456,14 @@ fun BlurredAlbumBackdrop(
     val isDark = forceImmersiveDark || isSdDarkTheme()
     val scheme = MaterialTheme.colorScheme
     val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val isAndroid12Family = Build.VERSION.SDK_INT == Build.VERSION_CODES.S ||
+        Build.VERSION.SDK_INT == Build.VERSION_CODES.S_V2
+    val effectiveBlurRadius = if (isAndroid12Family) blurRadius.coerceAtMost(24.dp) else blurRadius
+    val effectiveEdgeTreatment = if (isAndroid12Family) {
+        BlurredEdgeTreatment.Rectangle
+    } else {
+        BlurredEdgeTreatment.Unbounded
+    }
 
     val fallbackBrush = remember(isDark, forceImmersiveDark, scheme.background, scheme.primary, scheme.secondary) {
         if (forceImmersiveDark) {
@@ -1520,11 +1522,11 @@ fun BlurredAlbumBackdrop(
         ) { target ->
             val url = target.artworkUrl
             if (url.isNotBlank()) {
-                val request = remember(context, url, supportsNativeBlur) {
+                val request = remember(context, url, supportsNativeBlur, isAndroid12Family) {
                     ImageRequest.Builder(context)
                         .data(url)
                         .diskCacheKey(url)
-                        .memoryCacheKey("${url}_backdrop_${if (supportsNativeBlur) "gpu" else "sw"}")
+                        .memoryCacheKey("${url}_backdrop_${if (supportsNativeBlur) "gpu" else "sw"}_${if (isAndroid12Family) "a12" else "std"}")
                         .precision(Precision.INEXACT)
                         .scale(Scale.FILL)
                         .size(if (supportsNativeBlur) 180 else 72)
@@ -1533,7 +1535,7 @@ fun BlurredAlbumBackdrop(
                                 allowHardware(false)
                                 transformations(FastBoxBlurTransformation(radius = 8))
                             } else {
-                                allowRgb565(true)
+                                allowRgb565(!isAndroid12Family)
                             }
                         }
                         .build()
@@ -1552,8 +1554,8 @@ fun BlurredAlbumBackdrop(
                         .then(
                             if (supportsNativeBlur) {
                                 Modifier.blur(
-                                    radius = blurRadius,
-                                    edgeTreatment = BlurredEdgeTreatment.Unbounded
+                                    radius = effectiveBlurRadius,
+                                    edgeTreatment = effectiveEdgeTreatment
                                 )
                             } else {
                                 Modifier

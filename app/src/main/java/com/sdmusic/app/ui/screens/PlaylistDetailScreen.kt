@@ -14,6 +14,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +36,8 @@ import com.sdmusic.app.ui.components.FullScreenErrorState
 import com.sdmusic.app.ui.components.ImmersivePlaylistHeroHeader
 import com.sdmusic.app.ui.components.ImmersivePlaylistTrackRow
 import com.sdmusic.app.ui.components.PlaylistFloatingGlassTopBar
+import com.sdmusic.app.ui.components.PlaylistSearchFullScreenOverlay
+import com.sdmusic.app.ui.components.PlaylistSearchTrackItem
 import com.sdmusic.app.ui.components.RouteSkeletonLoader
 import com.sdmusic.app.ui.components.RouteSkeletonSpec
 import com.sdmusic.app.ui.components.SkeletonRouteKey
@@ -76,7 +79,8 @@ fun PlaylistDetailScreen(
     onSavePlaylist: (MusicPlaylistDetails, List<QueueTrack>) -> Unit = { _, _ -> },
     onAddToPlaylist: (QueueTrack) -> Unit = {},
     onOpenTrackMenu: ((QueueTrack) -> Unit)? = null,
-    scrollToActiveTrackToken: Int = 0
+    scrollToActiveTrackToken: Int = 0,
+    onSearchModeChanged: (Boolean) -> Unit = {}
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
@@ -112,6 +116,13 @@ fun PlaylistDetailScreen(
 
     var isSearchOpen by rememberSaveable(playlistDetails?.playlistId) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(playlistDetails?.playlistId) { mutableStateOf("") }
+
+    LaunchedEffect(isSearchOpen) {
+        onSearchModeChanged(isSearchOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSearchModeChanged(false) }
+    }
 
     val queueTracksAll = remember(visibleTracksAll, playlistDetails?.thumbnail) {
         val fallback = playlistDetails?.thumbnail.orEmpty()
@@ -479,5 +490,47 @@ fun PlaylistDetailScreen(
             } else null,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        if (isSearchOpen && playlistDetails != null) {
+            val fallbackThumb = playlistDetails.thumbnail
+            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks, fallbackThumb) {
+                filteredTracks.mapIndexed { idx, track ->
+                    PlaylistSearchTrackItem(
+                        key = "pls_${track.videoId}_$idx",
+                        videoId = track.videoId,
+                        title = track.title,
+                        artistSubtitle = track.artists.displayNames(),
+                        artworkUrl = track.thumbnail.ifBlank { fallbackThumb },
+                        isCurrent = activeVideoId == track.videoId,
+                        isDownloaded = track.videoId in offlineIds,
+                        downloadTask = downloadTasks[track.videoId]
+                    )
+                }
+            }
+            PlaylistSearchFullScreenOverlay(
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onClose = {
+                    isSearchOpen = false
+                    searchQuery = ""
+                },
+                items = searchItems,
+                hasAnyPlaylistTracks = visibleTracksAll.isNotEmpty(),
+                emptyFilteredMessage = "No matching tracks",
+                emptyPlaylistMessage = "No playable songs in this playlist",
+                maxContentWidth = responsive.detailMaxWidth,
+                onItemClick = { index ->
+                    onPlayTracks(filteredQueueTracks, index)
+                },
+                onItemMenuClick = { index ->
+                    val qt = filteredQueueTracks.getOrNull(index)
+                    if (qt != null && onOpenTrackMenu != null) {
+                        onOpenTrackMenu(qt)
+                    } else if (qt != null) {
+                        onAddToPlaylist(qt)
+                    }
+                }
+            )
+        }
     }
 }

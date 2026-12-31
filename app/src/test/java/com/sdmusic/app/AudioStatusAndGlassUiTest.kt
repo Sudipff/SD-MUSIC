@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -1142,5 +1143,35 @@ class AudioStatusAndGlassUiTest {
         composeRule.onNodeWithTag("liquid_bottom_nav_pill").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_nav_search_circle").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_nav_docked_home_circle").assertIsDisplayed()
+    }
+
+    @Test
+    fun liquidGlassTopHeaderBar_ignoresLiquidGlassSliderCompositionLocals() {
+        var intensity by mutableStateOf(0f)
+        var opacity by mutableStateOf(0f)
+        composeRule.setContent {
+            SdMusicTheme(
+                liquidGlassIntensity = intensity,
+                liquidGlassOpacity = opacity
+            ) {
+                val blurState = rememberBackdropBlurState()
+                LiquidGlassTopHeaderBar(
+                    backdropBlurState = blurState,
+                    modifier = Modifier.testTag("static_header_under_test")
+                ) {
+                    Text("Static Header")
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val initialBounds = composeRule.onNodeWithTag("static_header_under_test").getUnclippedBoundsInRoot()
+        composeRule.onNodeWithText("Static Header").assertIsDisplayed()
+
+        intensity = 1.5f
+        opacity = 1.0f
+        composeRule.waitForIdle()
+        val updatedBounds = composeRule.onNodeWithTag("static_header_under_test").getUnclippedBoundsInRoot()
+        assertEquals(initialBounds, updatedBounds)
+        composeRule.onNodeWithText("Static Header").assertIsDisplayed()
     }
 }

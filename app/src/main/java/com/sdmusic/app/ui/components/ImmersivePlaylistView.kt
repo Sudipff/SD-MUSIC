@@ -18,8 +18,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,14 +39,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import coil.compose.AsyncImage
 import coil.imageLoader
@@ -612,73 +620,304 @@ fun PlaylistFloatingGlassTopBar(
                 }
             }
 
-        AnimatedVisibility(
-            visible = isSearchOpen,
-            enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+        }
+    }
+}
+
+/**
+ * Lightweight display model shared by playlist search overlays across Library and Playlist Detail screens.
+ */
+@Immutable
+data class PlaylistSearchTrackItem(
+    val key: String,
+    val videoId: String,
+    val title: String,
+    val artistSubtitle: String,
+    val artworkUrl: String?,
+    val isCurrent: Boolean = false,
+    val isDownloaded: Boolean = false,
+    val downloadTask: DownloadTask? = null
+)
+
+/**
+ * Distraction-free full-screen playlist search view matching the minimal dark reference layout:
+ * - Covers the entire screen edge-to-edge (hiding header, hero, mini-player, and navigation bar).
+ * - Minimal top search row: back chevron, borderless "Search" input, and close/clear X button.
+ * - Clean scrollable track list with square rounded thumbnails, title/artist, and 3-dot overflow menu.
+ */
+@Composable
+fun PlaylistSearchFullScreenOverlay(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    items: List<PlaylistSearchTrackItem>,
+    onItemClick: (Int) -> Unit,
+    onItemMenuClick: (Int) -> Unit,
+    emptyFilteredMessage: String = "No matching tracks in this playlist.",
+    emptyPlaylistMessage: String = "This playlist has no tracks yet.",
+    hasAnyPlaylistTracks: Boolean = true,
+    maxContentWidth: Dp = Dp.Unspecified,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isSdDarkTheme()
+    val backgroundColor = if (isDark) Color.Black else MaterialTheme.colorScheme.background
+    val primaryText = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryText = if (isDark) Color.White.copy(alpha = 0.68f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val placeholderColor = if (isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    BackHandler(enabled = true) {
+        keyboardController?.hide()
+        onClose()
+    }
+
+    Surface(
+        color = backgroundColor,
+        modifier = modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .testTag("playlist_search_fullscreen_overlay")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            GlossyGlassSurface(
+            // Top distraction-free search bar row: [ < ]  Search input  [ X ]
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("playlist_in_list_search_bar"),
-                shape = CircleShape,
-                shadowElevation = 10.dp,
-                frostedAlpha = glassFrostedAlpha(isDark),
-                specularStrength = glassSpecularStrength(isDark),
-                backdropBlurState = backdropBlurState,
-                blurRadius = GLASS_BLUR_RADIUS
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .then(
+                        if (maxContentWidth != Dp.Unspecified) Modifier.widthIn(max = maxContentWidth)
+                        else Modifier
+                    )
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .heightIn(min = 52.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                IconButton(
+                    onClick = {
+                        keyboardController?.hide()
+                        onClose()
+                    },
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .size(48.dp)
+                        .testTag("playlist_search_back_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = iconColor.copy(alpha = 0.78f),
-                        modifier = Modifier.size(19.dp)
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "Close search",
+                        tint = primaryText,
+                        modifier = Modifier.size(30.dp)
                     )
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search tracks in playlist...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = iconColor.copy(alpha = 0.56f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = iconColor),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = placeholderColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(48.dp)
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 17.sp,
+                            color = primaryText
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .testTag("playlist_in_list_search_bar")
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (searchQuery.isNotEmpty()) {
+                            onSearchQueryChange("")
+                            runCatching { focusRequester.requestFocus() }
+                        } else {
+                            keyboardController?.hide()
+                            onClose()
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("playlist_search_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = if (searchQuery.isNotEmpty()) "Clear search" else "Close search",
+                        tint = primaryText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+            )
+
+            // Search results list
+            if (items.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hasAnyPlaylistTracks) Icons.Rounded.SearchOff else Icons.Rounded.MusicOff,
+                            contentDescription = null,
+                            tint = secondaryText.copy(alpha = 0.7f),
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = if (hasAnyPlaylistTracks && searchQuery.isNotBlank()) emptyFilteredMessage else emptyPlaylistMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = primaryText.copy(alpha = 0.88f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .then(
+                            if (maxContentWidth != Dp.Unspecified) Modifier.widthIn(max = maxContentWidth)
+                            else Modifier
+                        )
+                        .testTag("playlist_search_results_list"),
+                    contentPadding = PaddingValues(bottom = navBottom + 16.dp)
+                ) {
+                    itemsIndexed(
+                        items = items,
+                        key = { _, item -> item.key }
+                    ) { index, item ->
+                        val titleColor = if (item.isCurrent) MaterialTheme.colorScheme.primary else primaryText
+                        val subtitleColor = if (item.isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else secondaryText
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (item.isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.10f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    keyboardController?.hide()
+                                    onItemClick(index)
+                                }
+                                .testTag("playlist_search_result_row_${item.videoId}")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Clear,
-                                contentDescription = "Clear search",
-                                tint = iconColor.copy(alpha = 0.78f),
-                                modifier = Modifier.size(18.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 66.dp)
+                                    .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                ArtworkImage(
+                                    url = item.artworkUrl,
+                                    contentDescription = item.title,
+                                    modifier = Modifier.size(50.dp),
+                                    shape = ArtworkShape.ROUNDED,
+                                    decodeSizePx = 180
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.5.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = titleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (item.isDownloaded || (item.downloadTask != null && item.downloadTask.status.isActiveOrPending)) {
+                                            TrackDownloadBadge(
+                                                isDownloaded = item.isDownloaded,
+                                                task = item.downloadTask,
+                                                size = 14.dp
+                                            )
+                                        }
+                                        Text(
+                                            text = item.artistSubtitle,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                                            color = subtitleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onItemMenuClick(index) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Track options for ${item.title}",
+                                        tint = if (item.isCurrent) MaterialTheme.colorScheme.primary else primaryText.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 80.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = dividerColor
                             )
                         }
                     }
                 }
             }
-        }
         }
     }
 }

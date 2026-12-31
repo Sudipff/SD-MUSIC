@@ -13,6 +13,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import com.sdmusic.app.data.auth.AuthUiState
 import com.sdmusic.app.data.auth.AuthUser
 import com.sdmusic.app.data.library.UserLibraryState
@@ -356,5 +358,65 @@ class LibraryMixAndConfirmationsTest {
 
         val chipsBoundsAfter = composeRule.onNodeWithTag("library_filters_row").getUnclippedBoundsInRoot()
         assertEquals(chipsBoundsBefore.top, chipsBoundsAfter.top)
+    }
+
+    @Test
+    fun libraryScreen_swipesLeftAndRightBetweenAllFourTabs() {
+        composeRule.setContent {
+            SdMusicTheme {
+                LibraryScreen(
+                    libraryState = UserLibraryState(
+                        playlists = listOf(UserPlaylist(id = "p1", name = "Road Trips")),
+                        likedTracks = listOf(QueueTrack("l1", "Liked Melody", "Artist L")),
+                        offlineTracks = listOf(
+                            OfflineTrack(
+                                track = QueueTrack("d1", "Offline Beat", "Artist D"),
+                                localPath = "/tmp/d1.m4a",
+                                sizeBytes = 1_500_000L
+                            )
+                        ),
+                        history = listOf(
+                            HistoryEntry(
+                                track = QueueTrack("h1", "Played Track", "Artist H"),
+                                playedAtMs = 1_000L
+                            )
+                        )
+                    ),
+                    downloadProgress = emptyMap(),
+                    authState = AuthUiState(),
+                    activeVideoId = null,
+                    hasActiveTrack = false,
+                    onPlayTracks = { _, _ -> },
+                    onOpenTrackMenu = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onRemoveFromPlaylist = { _, _ -> },
+                    onDeleteDownload = {},
+                    onUndoDislike = {},
+                    onClearHistory = {},
+                    onSyncNow = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Playlists (1)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("library_tab_pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Liked Songs (1)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("library_tab_pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Offline Downloads (1)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("library_tab_pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Listening History (1)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("library_tab_pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Offline Downloads (1)").assertIsDisplayed()
     }
 }

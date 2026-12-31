@@ -29,7 +29,6 @@ import kotlin.math.roundToInt
 object ListeningAnalyticsEngine {
 
     private const val SESSION_GAP_MS = 30L * 60L * 1000L
-    private const val DEFAULT_PLAY_DURATION_MS = 3L * 60L * 1000L
     private const val CALENDAR_WEEKS = 22
     private val MILESTONE_LADDER = longArrayOf(
         10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000
@@ -407,9 +406,7 @@ object ListeningAnalyticsEngine {
         val out = ArrayList<ListeningEvent>(historyFallback.size)
         for (h in historyFallback) {
             val count = h.playCount.coerceIn(1, 25)
-            val perPlayMs = if (h.totalPlayedMs > 0L) (h.totalPlayedMs / count) else {
-                (h.track.durationSeconds?.toLong()?.times(1000L) ?: DEFAULT_PLAY_DURATION_MS)
-            }
+            val perPlayMs = if (h.totalPlayedMs > 0L) (h.totalPlayedMs / count) else 0L
             for (i in 0 until count) {
                 val ts = (h.playedAtMs - (i * 6L * 60_000L)).coerceAtLeast(1_000L)
                 out.add(
@@ -470,12 +467,8 @@ object ListeningAnalyticsEngine {
         }
     }
 
-    private fun effectiveListenedMs(ev: ListeningEvent): Long {
-        if (ev.listenedMs >= 5_000L) return ev.listenedMs
-        val durSecs = ev.durationSeconds
-        return if (durSecs != null && durSecs > 0) (durSecs * 1000L).coerceAtMost(15L * 60_000L)
-        else DEFAULT_PLAY_DURATION_MS
-    }
+    private fun effectiveListenedMs(ev: ListeningEvent): Long =
+        ev.listenedMs.coerceAtLeast(0L)
 
     private fun percentDelta(current: Long, previous: Long): Int? {
         if (current == 0L && previous == 0L) return null
@@ -490,19 +483,24 @@ object ListeningAnalyticsEngine {
         val sorted = events.sortedBy { it.timestampMs }
         val sessions = ArrayList<ListeningSession>()
         var sessionStart = sorted.first().timestampMs
-        var sessionEnd = sessionStart + effectiveListenedMs(sorted.first())
+        val firstListenedMs = effectiveListenedMs(sorted.first())
+        var sessionEnd = sessionStart + firstListenedMs
+        var sessionListenedMs = firstListenedMs
         for (i in 1 until sorted.size) {
             val ev = sorted[i]
-            val evEnd = ev.timestampMs + effectiveListenedMs(ev)
+            val evListenedMs = effectiveListenedMs(ev)
+            val evEnd = ev.timestampMs + evListenedMs
             if (ev.timestampMs - sessionEnd <= SESSION_GAP_MS) {
                 sessionEnd = maxOf(sessionEnd, evEnd)
+                sessionListenedMs += evListenedMs
             } else {
-                sessions.add(ListeningSession(sessionStart, sessionEnd, (sessionEnd - sessionStart).coerceAtLeast(60_000L)))
+                sessions.add(ListeningSession(sessionStart, sessionEnd, sessionListenedMs))
                 sessionStart = ev.timestampMs
                 sessionEnd = evEnd
+                sessionListenedMs = evListenedMs
             }
         }
-        sessions.add(ListeningSession(sessionStart, sessionEnd, (sessionEnd - sessionStart).coerceAtLeast(60_000L)))
+        sessions.add(ListeningSession(sessionStart, sessionEnd, sessionListenedMs))
         return sessions
     }
 

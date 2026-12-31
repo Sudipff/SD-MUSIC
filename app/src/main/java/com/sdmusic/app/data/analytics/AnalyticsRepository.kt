@@ -239,6 +239,10 @@ class AnalyticsRepository(
                 synchronized(durationLock) {
                     val prevId = activeVideoId
                     if (videoId != prevId) {
+                        val currentActiveId = playerController.state.value.activeTrack?.videoId
+                        if (videoId != currentActiveId) {
+                            return@collect
+                        }
                         if (!prevId.isNullOrBlank() && pendingDurationMs >= MIN_FLUSH_THRESHOLD_MS) {
                             toFlushEventId = activeEventId
                             toFlushVideoId = prevId
@@ -483,11 +487,7 @@ class AnalyticsRepository(
         val out = ArrayList<ListeningEventEntity>(history.size)
         for (h in history) {
             val count = h.playCount.coerceIn(1, 25)
-            val perPlayMs = if (h.totalPlayedMs > 0L) {
-                (h.totalPlayedMs / count)
-            } else {
-                (h.track.durationSeconds?.toLong()?.times(1000L) ?: DEFAULT_PLAY_DURATION_MS)
-            }
+            val perPlayMs = if (h.totalPlayedMs > 0L) (h.totalPlayedMs / count) else 0L
             for (i in 0 until count) {
                 val ts = (h.playedAtMs - (i * 6L * 60_000L)).coerceAtLeast(1_000L)
                 out.add(
@@ -508,10 +508,9 @@ class AnalyticsRepository(
         private const val PREFS_NAME = "sd_music_analytics_prefs"
         private const val KEY_TIME_RANGE = "analytics_time_range"
         private const val KEY_LEGACY_MIGRATED_V1 = "analytics_legacy_migrated_v1"
-        private const val MIN_FLUSH_THRESHOLD_MS = 1_000L
-        private const val MIN_IMMEDIATE_FLUSH_MS = 500L
-        private const val PERIODIC_FLUSH_THRESHOLD_MS = 10_000L
+        private const val MIN_FLUSH_THRESHOLD_MS = 1L
+        private const val MIN_IMMEDIATE_FLUSH_MS = 1L
+        private const val PERIODIC_FLUSH_THRESHOLD_MS = 1_000L
         private const val MAX_EVENT_DURATION_MS = 30L * 60L * 1000L
-        private const val DEFAULT_PLAY_DURATION_MS = 3L * 60L * 1000L
     }
 }
