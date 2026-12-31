@@ -21,6 +21,8 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -103,19 +105,6 @@ fun AnalyticsScreen(
         lerp(Color(0xFF211013), rawDominant, 0.36f)
     }
 
-    val shareReceiptText: (String) -> Unit = remember(context) {
-        { text ->
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "SD Music Listening Receipt")
-                putExtra(Intent.EXTRA_TEXT, text)
-            }
-            runCatching {
-                context.startActivity(Intent.createChooser(sendIntent, "Share listening receipt"))
-            }
-        }
-    }
-
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
     val headerScrollFraction = rememberHeaderScrollFraction(listState)
@@ -150,7 +139,7 @@ fun AnalyticsScreen(
                     AnalyticsHeroPoster(
                         snapshot = snapshot,
                         tintColor = midTintColor,
-                        onHeroClick = {
+                        onHeroHoldPlay = {
                             snapshot.topTrack?.track?.let(onPlayTrack)
                         }
                     )
@@ -315,7 +304,7 @@ fun AnalyticsScreen(
                             RecentlyPlayedAnalyticsRow(
                                 event = ev,
                                 isOffline = ev.videoId in offlineIds,
-                                onClick = { onPlayTrack(ev.toQueueTrack()) },
+                                onHoldPlay = { onPlayTrack(ev.toQueueTrack()) },
                                 onOpenMenu = { onOpenTrackMenu(ev.toQueueTrack()) }
                             )
                         }
@@ -499,17 +488,18 @@ fun AnalyticsScreen(
                 isSharingReceipt = true
                 coroutineScope.launch {
                     try {
-                        val fallbackText = ListeningAnalyticsEngine.formatListeningReceiptText(snapshot)
-                        val shareResult = runCatching {
-                            ReceiptImageExporter.shareReceiptImage(
-                                context = context,
-                                snapshot = snapshot,
-                                userName = userName,
-                                fallbackText = fallbackText
-                            )
-                        }
+                        val shareResult = ReceiptImageExporter.shareReceiptImage(
+                            context = context,
+                            snapshot = snapshot,
+                            userName = userName
+                        )
                         if (shareResult.isFailure) {
-                            shareReceiptText(fallbackText)
+                            val message = "Couldn't share receipt"
+                            if (onShowNotice != null) {
+                                onShowNotice(message, true)
+                            } else {
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     } finally {
                         isSharingReceipt = false
@@ -684,87 +674,132 @@ private fun AnalyticsTopHeaderBar(
 private fun AnalyticsHeroPoster(
     snapshot: ListeningAnalyticsSnapshot,
     tintColor: Color,
-    onHeroClick: () -> Unit
+    onHeroHoldPlay: () -> Unit
 ) {
     val top = snapshot.topTrack
     val heroTextShadow = rememberGlassTextShadow(isDark = true)
     val supportsBottomBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var holdProgress by remember(top?.track?.videoId) { mutableFloatStateOf(0f) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(296.dp)
-            .clickable(enabled = top != null, onClick = onHeroClick)
+            .height(312.dp)
+            .pressAndHoldToPlay(
+                enabled = top != null,
+                onProgressChanged = { holdProgress = it },
+                onHoldTrigger = onHeroHoldPlay
+            )
             .testTag("analytics_hero_poster")
     ) {
-        if (top != null && top.track.thumbnail.isNotBlank()) {
-            AsyncImage(
-                model = top.track.thumbnail,
-                contentDescription = top.track.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Soft bottom-edge blur veil (API 31+) masked smoothly into the artwork
-            if (supportsBottomBlur) {
+        // Composite crisp artwork + bottom-only blur into an offscreen buffer that fades smoothly
+        // to Transparent at 1.00f so the top stays completely clear (like PlaylistHero) while
+        // the bottom blends seamlessly into the Analytics background with zero sharp cut.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.White,
+                            0.68f to Color.White,
+                            0.84f to Color.White.copy(alpha = 0.56f),
+                            0.94f to Color.White.copy(alpha = 0.18f),
+                            1.00f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+        ) {
+            if (top != null && top.track.thumbnail.isNotBlank()) {
+                // Full-bleed crisp artwork: completely sharp across the top and middle
                 AsyncImage(
                     model = top.track.thumbnail,
-                    contentDescription = null,
+                    contentDescription = top.track.title,
                     contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                // Gentle blur veil confined strictly to the lower ~40% (never touches the top)
+                if (supportsBottomBlur) {
+                    AsyncImage(
+                        model = top.track.thumbnail,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to Color.Transparent,
+                                        0.60f to Color.Transparent,
+                                        0.78f to Color.White.copy(alpha = 0.65f),
+                                        0.92f to Color.White,
+                                        1.00f to Color.White
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                            .blur(radius = 16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                    )
+                }
+            } else {
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.42f to Color.Transparent,
-                                    0.68f to Color.White.copy(alpha = 0.72f),
-                                    0.86f to Color.White,
-                                    1.00f to Color.White
-                                ),
-                                blendMode = BlendMode.DstIn
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xFF4A2520), tintColor)
                             )
-                        }
-                        .blur(radius = 22.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        )
                 )
             }
-        } else {
+
+            // Smooth bottom fade matching ImmersivePlaylistHeroHeader (top stays crystal clear)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xFF4A2520), tintColor)
+                            0.00f to Color.Transparent,
+                            0.48f to Color.Transparent,
+                            0.68f to tintColor.copy(alpha = 0.42f),
+                            0.86f to tintColor.copy(alpha = 0.78f),
+                            1.00f to tintColor.copy(alpha = 0.92f)
                         )
                     )
             )
         }
 
-        // Smooth multi-stop bottom gradient mask blending seamlessly into the analytics background
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.32f to Color.Transparent,
-                        0.50f to tintColor.copy(alpha = 0.18f),
-                        0.66f to tintColor.copy(alpha = 0.46f),
-                        0.80f to tintColor.copy(alpha = 0.76f),
-                        0.92f to tintColor.copy(alpha = 0.94f),
-                        1.00f to tintColor
-                    )
-                )
-        )
+        if (holdProgress > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        drawRect(color = Color.White.copy(alpha = 0.08f * holdProgress))
+                        val barHeight = 3.dp.toPx()
+                        drawRect(
+                            color = AnalyticsSky,
+                            topLeft = Offset(0f, size.height - barHeight),
+                            size = Size(size.width * holdProgress, barHeight)
+                        )
+                    }
+            )
+        }
 
         // Bottom overlay: Top song title, artist & listened time
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 22.dp)
         ) {
             Text(
                 text = if (top != null) "Top song" else "Listening analytics",

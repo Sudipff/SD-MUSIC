@@ -2,6 +2,8 @@ package com.sdmusic.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,17 +17,34 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.model.AnalyticsAlbumStat
@@ -39,6 +58,73 @@ import com.sdmusic.app.data.model.ListeningEvent
 import com.sdmusic.app.data.model.QueueTrack
 
 internal val AnalyticsCardBg = Color(0xFF20181A).copy(alpha = 0.78f)
+
+internal const val ANALYTICS_HOLD_TO_PLAY_MS = 2200L
+
+/**
+ * Requires pressing and holding within touch slop for [holdDurationMs] (2.2s default)
+ * before invoking [onHoldTrigger]. Quick taps do nothing, and dragging beyond touch slop
+ * cancels immediately so parent LazyColumn scrolling and child buttons keep working.
+ */
+internal fun Modifier.pressAndHoldToPlay(
+    enabled: Boolean = true,
+    holdDurationMs: Long = ANALYTICS_HOLD_TO_PLAY_MS,
+    onProgressChanged: (Float) -> Unit = {},
+    onHoldTrigger: () -> Unit
+): Modifier = composed {
+    val currentOnHoldTrigger by rememberUpdatedState(onHoldTrigger)
+    val currentOnProgressChanged by rememberUpdatedState(onProgressChanged)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    this.pointerInput(enabled, holdDurationMs) {
+        if (!enabled) return@pointerInput
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val touchSlop = viewConfiguration.touchSlop
+            val origin = down.position
+            var triggered = false
+            var active = true
+            val holdJob = scope.launch {
+                val startMs = withFrameMillis { it }
+                while (isActive && active) {
+                    val nowMs = withFrameMillis { it }
+                    val elapsed = (nowMs - startMs).coerceAtLeast(0L)
+                    val fraction = (elapsed.toFloat() / holdDurationMs.toFloat()).coerceIn(0f, 1f)
+                    currentOnProgressChanged(fraction)
+                    if (elapsed >= holdDurationMs) {
+                        triggered = true
+                        active = false
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOnProgressChanged(0f)
+                        currentOnHoldTrigger()
+                        break
+                    }
+                }
+            }
+            try {
+                while (active) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || !change.pressed || change.isConsumed) {
+                        active = false
+                    } else {
+                        val moved = (change.position - origin).getDistance()
+                        if (moved > touchSlop) {
+                            active = false
+                        } else if (triggered) {
+                            change.consume()
+                        }
+                    }
+                }
+            } finally {
+                active = false
+                holdJob.cancel()
+                currentOnProgressChanged(0f)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun QuickFactsGrid(
@@ -243,16 +329,33 @@ internal fun MilestonesSection(
 internal fun RecentlyPlayedAnalyticsRow(
     event: ListeningEvent,
     isOffline: Boolean,
-    onClick: () -> Unit,
+    onHoldPlay: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
+    var holdProgress by remember(event.id) { mutableFloatStateOf(0f) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 5.dp),
+            .pressAndHoldToPlay(
+                onProgressChanged = { holdProgress = it },
+                onHoldTrigger = onHoldPlay
+            )
+            .drawWithContent {
+                drawContent()
+                if (holdProgress > 0.01f) {
+                    drawRect(color = Color.White.copy(alpha = 0.08f * holdProgress))
+                    val barHeight = 2.5.dp.toPx()
+                    drawRect(
+                        color = AnalyticsSky,
+                        topLeft = Offset(0f, size.height - barHeight),
+                        size = Size(size.width * holdProgress, barHeight)
+                    )
+                }
+            }
+            .padding(vertical = 5.dp)
+            .testTag("analytics_recent_row_${event.videoId}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AnalyticsArtworkBox(
@@ -547,13 +650,30 @@ internal fun TopTracksAnalyticsSection(
         }
 
         visible.forEach { stat ->
+            var holdProgress by remember(stat.track.videoId) { mutableFloatStateOf(0f) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { onPlayTrack(stat.track) }
-                    .padding(vertical = 5.dp),
+                    .pressAndHoldToPlay(
+                        onProgressChanged = { holdProgress = it },
+                        onHoldTrigger = { onPlayTrack(stat.track) }
+                    )
+                    .drawWithContent {
+                        drawContent()
+                        if (holdProgress > 0.01f) {
+                            drawRect(color = Color.White.copy(alpha = 0.08f * holdProgress))
+                            val barHeight = 2.5.dp.toPx()
+                            drawRect(
+                                color = AnalyticsSky,
+                                topLeft = Offset(0f, size.height - barHeight),
+                                size = Size(size.width * holdProgress, barHeight)
+                            )
+                        }
+                    }
+                    .padding(vertical = 5.dp)
+                    .testTag("analytics_top_track_row_${stat.track.videoId}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AnalyticsArtworkBox(

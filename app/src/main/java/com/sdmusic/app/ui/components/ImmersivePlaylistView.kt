@@ -50,8 +50,6 @@ import coil.request.SuccessResult
 import coil.size.Scale
 import com.sdmusic.app.data.model.DownloadStatus
 import com.sdmusic.app.data.model.DownloadTask
-import com.sdmusic.app.data.model.PlaylistDownloadState
-import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
@@ -67,8 +65,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val PlaylistDominantColorCache = LruCache<String, Int>(48)
-private val DOWNLOAD_ACCENT_CYAN = Color(0xFF0EA5E9)
-private val DOWNLOAD_DONE_GREEN = Color(0xFF22C55E)
 
 /**
  * Extracts a rich dominant color from a playlist artwork URL using Coil + lightweight HSV tuning,
@@ -225,14 +221,8 @@ fun ImmersivePlaylistHeroHeader(
     trackCountLabel: String,
     canPlay: Boolean,
     canShuffle: Boolean,
-    allDownloaded: Boolean = false,
-    isDownloadingAny: Boolean = false,
-    playlistDownloadStatus: PlaylistDownloadStatus? = null,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
-    onDownloadAll: (() -> Unit)? = null,
-    onPauseDownloadAll: (() -> Unit)? = null,
-    onResumeDownloadAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
@@ -354,8 +344,7 @@ fun ImmersivePlaylistHeroHeader(
             }
         }
 
-        // Centered 3-button action row matching exact screenshot button sizes:
-        // [ 52dp Shuffle circle ]  [ 52dp-tall wide solid Play pill ]  [ 52dp Download circle ]
+        // Centered 2-button action row: [ 52dp Shuffle circle ]  [ 52dp-tall wide solid Play pill ]
         Spacer(modifier = Modifier.height(6.dp))
         val secondaryCircleBg = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
         val secondaryCircleBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
@@ -422,137 +411,6 @@ fun ImmersivePlaylistHeroHeader(
                         softWrap = false
                     )
                 }
-            }
-
-            // Right Download circular button (52dp) with live queue status & pause/resume
-            if (onDownloadAll != null || playlistDownloadStatus != null) {
-                val dlState = playlistDownloadStatus?.state ?: when {
-                    isDownloadingAny -> PlaylistDownloadState.DOWNLOADING
-                    allDownloaded -> PlaylistDownloadState.COMPLETED
-                    else -> PlaylistDownloadState.NONE
-                }
-                val isClickable = when (dlState) {
-                    PlaylistDownloadState.DOWNLOADING,
-                    PlaylistDownloadState.QUEUED -> onPauseDownloadAll != null
-                    PlaylistDownloadState.PAUSED -> onResumeDownloadAll != null || onDownloadAll != null
-                    PlaylistDownloadState.COMPLETED -> false
-                    PlaylistDownloadState.PARTIAL,
-                    PlaylistDownloadState.NONE -> canPlay && onDownloadAll != null
-                }
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(secondaryCircleBg.copy(alpha = if (canPlay || isClickable) secondaryCircleBg.alpha else 0.05f))
-                        .border(0.8.dp, secondaryCircleBorder, CircleShape)
-                        .clickable(
-                            enabled = isClickable,
-                            role = Role.Button,
-                            onClick = {
-                                when (dlState) {
-                                    PlaylistDownloadState.DOWNLOADING,
-                                    PlaylistDownloadState.QUEUED -> onPauseDownloadAll?.invoke()
-                                    PlaylistDownloadState.PAUSED -> (onResumeDownloadAll ?: onDownloadAll)?.invoke()
-                                    else -> onDownloadAll?.invoke()
-                                }
-                            }
-                        )
-                        .testTag("playlist_download_all_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when (dlState) {
-                        PlaylistDownloadState.DOWNLOADING,
-                        PlaylistDownloadState.QUEUED -> {
-                            val ringProgress = playlistDownloadStatus?.progress ?: 0f
-                            if (ringProgress > 0.01f) {
-                                CircularProgressIndicator(
-                                    progress = { ringProgress.coerceIn(0f, 1f) },
-                                    color = DOWNLOAD_ACCENT_CYAN,
-                                    trackColor = DOWNLOAD_ACCENT_CYAN.copy(alpha = 0.25f),
-                                    strokeWidth = 2.6.dp,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            } else {
-                                CircularProgressIndicator(
-                                    color = DOWNLOAD_ACCENT_CYAN,
-                                    strokeWidth = 2.4.dp,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            Icon(
-                                imageVector = if (onPauseDownloadAll != null) Icons.Rounded.Pause else Icons.Rounded.ArrowDownward,
-                                contentDescription = if (onPauseDownloadAll != null) "Pause playlist download" else "Downloading playlist",
-                                tint = DOWNLOAD_ACCENT_CYAN,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        PlaylistDownloadState.PAUSED -> {
-                            val ringProgress = playlistDownloadStatus?.progress ?: 0f
-                            CircularProgressIndicator(
-                                progress = { ringProgress.coerceIn(0.05f, 1f) },
-                                color = SdAccentAmber,
-                                trackColor = SdAccentAmber.copy(alpha = 0.25f),
-                                strokeWidth = 2.6.dp,
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Resume playlist download",
-                                tint = SdAccentAmber,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        PlaylistDownloadState.COMPLETED -> Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(DOWNLOAD_DONE_GREEN),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "All tracks downloaded",
-                                tint = Color(0xFF0A0F0A),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        PlaylistDownloadState.PARTIAL -> {
-                            val ringProgress = playlistDownloadStatus?.progress ?: 0f
-                            CircularProgressIndicator(
-                                progress = { ringProgress.coerceIn(0.05f, 1f) },
-                                color = DOWNLOAD_DONE_GREEN,
-                                trackColor = DOWNLOAD_ACCENT_CYAN.copy(alpha = 0.28f),
-                                strokeWidth = 2.4.dp,
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = "Download remaining tracks",
-                                tint = DOWNLOAD_ACCENT_CYAN,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                        PlaylistDownloadState.NONE -> Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (canPlay) DOWNLOAD_ACCENT_CYAN
-                                    else DOWNLOAD_ACCENT_CYAN.copy(alpha = 0.35f)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = "Download playlist",
-                                tint = Color(0xFF0A141D),
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.size(52.dp))
             }
         }
 

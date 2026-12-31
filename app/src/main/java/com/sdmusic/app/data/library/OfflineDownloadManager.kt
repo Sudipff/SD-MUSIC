@@ -5,7 +5,6 @@ import android.util.Log
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.data.model.DownloadStatus
 import com.sdmusic.app.data.model.DownloadTask
-import com.sdmusic.app.data.model.DownloadedPlaylist
 import com.sdmusic.app.data.model.MusicAudioStreamOption
 import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.QueueTrack
@@ -150,9 +149,7 @@ class OfflineDownloadManager(
      */
     fun enqueueTrack(
         track: QueueTrack,
-        preferredStreams: List<MusicAudioStreamOption> = emptyList(),
-        playlistId: String? = null,
-        playlistTitle: String? = null
+        preferredStreams: List<MusicAudioStreamOption> = emptyList()
     ) {
         val videoId = track.videoId.trim()
         if (videoId.isBlank()) return
@@ -180,10 +177,6 @@ class OfflineDownloadManager(
                 if (existingTask != null &&
                     (existingTask.status == DownloadStatus.DOWNLOADING || existingTask.status == DownloadStatus.QUEUED)
                 ) {
-                    // Attach playlist metadata if user just queued the containing playlist
-                    if (playlistId != null && existingTask.playlistId == null) {
-                        updateTask(videoId) { it.copy(playlistId = playlistId, playlistTitle = playlistTitle) }
-                    }
                     return@withLock
                 }
                 val partBytes = File(offlineDir, "${sanitizeId(videoId)}.part")
@@ -196,8 +189,6 @@ class OfflineDownloadManager(
                     progress = preservedProgress,
                     bytesDownloaded = maxOf(existingTask?.bytesDownloaded ?: 0L, partBytes),
                     totalBytes = existingTask?.totalBytes ?: -1L,
-                    playlistId = playlistId ?: existingTask?.playlistId,
-                    playlistTitle = playlistTitle ?: existingTask?.playlistTitle,
                     errorMessage = null,
                     enqueuedAtMs = existingTask?.enqueuedAtMs ?: System.currentTimeMillis()
                 )
@@ -208,84 +199,6 @@ class OfflineDownloadManager(
                 added = true
             }
             if (added) pumpQueue()
-        }
-    }
-
-    /**
-     * Enqueues all missing tracks from a playlist as a grouped download, storing the
-     * [DownloadedPlaylist] metadata so it appears as a selectable offline playlist in Downloads.
-     */
-    fun enqueuePlaylist(
-        playlistId: String,
-        title: String,
-        tracks: List<QueueTrack>,
-        author: String? = null,
-        thumbnail: String = ""
-    ) {
-        val cleanTracks = tracks.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
-        if (cleanTracks.isEmpty()) return
-        val resolvedId = playlistId.ifBlank { "pl_${title.lowercase().hashCode()}" }
-        val resolvedThumb = thumbnail.ifBlank { cleanTracks.firstOrNull()?.thumbnail.orEmpty() }
-
-        queueScope.launch {
-            libraryRepository.saveDownloadedPlaylist(
-                DownloadedPlaylist(
-                    id = resolvedId,
-                    title = title.ifBlank { "Playlist" },
-                    author = author,
-                    thumbnail = resolvedThumb,
-                    trackIds = cleanTracks.map { it.videoId },
-                    downloadedAtMs = System.currentTimeMillis()
-                )
-            )
-            var queuedCount = 0
-            val offlineSnapshot = libraryRepository.state.value.offlineIds
-            queueMutex.withLock {
-                for (track in cleanTracks) {
-                    val vid = track.videoId
-                    if (vid in offlineSnapshot && getLocalAudioFile(vid) != null) continue
-                    cancelledIds.remove(vid)
-                    pausedIds.remove(vid)
-                    val existing = _downloadTasks.value[vid]
-                    if (existing != null &&
-                        (existing.status == DownloadStatus.DOWNLOADING || existing.status == DownloadStatus.QUEUED)
-                    ) {
-                        if (existing.playlistId == null) {
-                            updateTask(vid) { it.copy(playlistId = resolvedId, playlistTitle = title) }
-                        }
-                        continue
-                    }
-                    val partBytes = File(offlineDir, "${sanitizeId(vid)}.part")
-                        .takeIf { it.exists() }?.length() ?: 0L
-                    _downloadTasks.update {
-                        it + (vid to DownloadTask(
-                            videoId = vid,
-                            track = track,
-                            status = DownloadStatus.QUEUED,
-                            progress = existing?.progress ?: 0f,
-                            bytesDownloaded = maxOf(existing?.bytesDownloaded ?: 0L, partBytes),
-                            totalBytes = existing?.totalBytes ?: -1L,
-                            playlistId = resolvedId,
-                            playlistTitle = title,
-                            errorMessage = null,
-                            enqueuedAtMs = existing?.enqueuedAtMs ?: System.currentTimeMillis()
-                        ))
-                    }
-                    if (vid !in queuedIds) {
-                        queuedIds.addLast(vid)
-                    }
-                    queuedCount++
-                }
-            }
-            if (queuedCount > 0) {
-                onNotice?.invoke(
-                    "Queued $queuedCount download${if (queuedCount == 1) "" else "s"}",
-                    false
-                )
-                pumpQueue()
-            } else {
-                onNotice?.invoke("Already downloaded", false)
-            }
         }
     }
 
@@ -331,7 +244,6 @@ class OfflineDownloadManager(
 
     fun cancelDownload(videoId: String) {
         queueScope.launch {
-            val playlistId = _downloadTasks.value[videoId]?.playlistId
             queueMutex.withLock {
                 cancelledIds.add(videoId)
                 pausedIds.remove(videoId)
@@ -340,45 +252,6 @@ class OfflineDownloadManager(
                 removeTaskAndProgress(videoId)
             }
             runCatching { File(offlineDir, "${sanitizeId(videoId)}.part").delete() }
-            if (playlistId != null) {
-                pruneEmptyDownloadedPlaylist(playlistId)
-            }
-            pumpQueue()
-        }
-    }
-
-    fun pausePlaylist(playlistId: String) {
-        val targets = _downloadTasks.value.values
-            .filter { it.playlistId == playlistId && (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED) }
-            .map { it.videoId }
-        targets.forEach(::pauseDownload)
-    }
-
-    fun resumePlaylist(playlistId: String) {
-        val targets = _downloadTasks.value.values
-            .filter { it.playlistId == playlistId && (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) }
-            .map { it.videoId }
-        targets.forEach(::resumeDownload)
-    }
-
-    fun cancelPlaylist(playlistId: String) {
-        queueScope.launch {
-            val targets = _downloadTasks.value.values
-                .filter { it.playlistId == playlistId && it.status.isActiveOrPending }
-                .map { it.videoId }
-            queueMutex.withLock {
-                for (vid in targets) {
-                    cancelledIds.add(vid)
-                    pausedIds.remove(vid)
-                    queuedIds.remove(vid)
-                    activeJobs.remove(vid)?.cancel()
-                    removeTaskAndProgress(vid)
-                }
-            }
-            for (vid in targets) {
-                runCatching { File(offlineDir, "${sanitizeId(vid)}.part").delete() }
-            }
-            pruneEmptyDownloadedPlaylist(playlistId)
             pumpQueue()
         }
     }
@@ -401,7 +274,6 @@ class OfflineDownloadManager(
         queueScope.launch {
             val targets = _downloadTasks.value.values
                 .filter { it.status.isActiveOrPending }
-            val playlistIds = targets.mapNotNull { it.playlistId }.distinct()
             queueMutex.withLock {
                 for (task in targets) {
                     val vid = task.videoId
@@ -414,40 +286,6 @@ class OfflineDownloadManager(
             }
             for (task in targets) {
                 runCatching { File(offlineDir, "${sanitizeId(task.videoId)}.part").delete() }
-            }
-            playlistIds.forEach { pruneEmptyDownloadedPlaylist(it) }
-        }
-    }
-
-    private suspend fun pruneEmptyDownloadedPlaylist(playlistId: String) {
-        val state = libraryRepository.state.value
-        val pl = state.downloadedPlaylists.firstOrNull { it.id == playlistId } ?: return
-        val hasAnyDownloaded = pl.trackIds.any { it in state.offlineIds }
-        val hasAnyPending = _downloadTasks.value.values.any { it.playlistId == playlistId && it.status.isActiveOrPending }
-        if (!hasAnyDownloaded && !hasAnyPending) {
-            libraryRepository.removeDownloadedPlaylist(playlistId)
-        }
-    }
-
-    /**
-     * Deletes a downloaded playlist entry and removes from device storage any of its tracks
-     * that are not referenced by another remaining downloaded playlist.
-     */
-    suspend fun deleteDownloadedPlaylist(playlistId: String) {
-        cancelPlaylist(playlistId)
-        val state = libraryRepository.state.value
-        val target = state.downloadedPlaylists.firstOrNull { it.id == playlistId }
-        val otherTrackIds = state.downloadedPlaylists
-            .filterNot { it.id == playlistId }
-            .flatMap { it.trackIds }
-            .toSet()
-        libraryRepository.removeDownloadedPlaylist(playlistId)
-        val exclusiveTrackIds = target?.trackIds
-            ?.filter { it !in otherTrackIds }
-            .orEmpty()
-        for (vid in exclusiveTrackIds) {
-            if (vid in libraryRepository.state.value.offlineIds) {
-                deleteDownload(vid)
             }
         }
     }

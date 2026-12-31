@@ -42,28 +42,21 @@ import com.sdmusic.app.data.library.UserLibraryRepository
 import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.ActiveSourceKeys
 import com.sdmusic.app.data.model.DownloadTask
-import com.sdmusic.app.data.model.DownloadedPlaylist
 import com.sdmusic.app.data.model.OfflineTrack
-import com.sdmusic.app.data.model.PlaylistDownloadState
-import com.sdmusic.app.data.model.PlaylistDownloadStatus
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
-import com.sdmusic.app.data.model.computePlaylistDownloadStatus
 import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
 import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
 import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.CreatePlaylistDialog
 import com.sdmusic.app.ui.components.DownloadQueueSection
-import com.sdmusic.app.ui.components.DownloadedPlaylistCard
 import com.sdmusic.app.ui.components.ImmersivePlaylistHeroHeader
 import com.sdmusic.app.ui.components.ImmersivePlaylistTrackRow
-import com.sdmusic.app.ui.components.PlaylistDownloadBadge
 import com.sdmusic.app.ui.components.PlaylistFloatingGlassTopBar
 import com.sdmusic.app.ui.components.TrackDownloadBadge
 import com.sdmusic.app.ui.components.activePlaylistHighlight
 import com.sdmusic.app.ui.components.activeTrackHighlight
-import com.sdmusic.app.ui.components.formatBytesCompact
 import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
 import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -97,7 +90,6 @@ enum class LibraryFilter(val label: String) {
 data class LibraryFocusTarget(
     val filter: LibraryFilter = LibraryFilter.PLAYLISTS,
     val userPlaylistId: String? = null,
-    val downloadedPlaylistId: String? = null,
     val keepYouTubePlaylistOpen: Boolean = false,
     val targetVideoId: String? = null,
     val token: Int = 0
@@ -130,19 +122,13 @@ fun LibraryScreen(
     onRemoveFromPlaylist: (String, String) -> Unit,
     onDeleteDownload: (QueueTrack) -> Unit,
     onDeleteDownloads: (List<QueueTrack>) -> Unit = { tracks -> tracks.forEach(onDeleteDownload) },
-    onDownloadPlaylist: ((List<QueueTrack>) -> Unit)? = null,
     downloadTasks: Map<String, DownloadTask> = emptyMap(),
-    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
     onPauseDownload: (String) -> Unit = {},
     onResumeDownload: (String) -> Unit = {},
     onCancelDownload: (String) -> Unit = {},
-    onPausePlaylistDownload: (String) -> Unit = {},
-    onResumePlaylistDownload: (String) -> Unit = {},
-    onCancelPlaylistDownload: (String) -> Unit = {},
     onPauseAllDownloads: () -> Unit = {},
     onResumeAllDownloads: () -> Unit = {},
     onCancelAllDownloads: () -> Unit = {},
-    onDeleteDownloadedPlaylist: (String) -> Unit = {},
     onUndoDislike: (QueueTrack) -> Unit,
     onClearHistory: () -> Unit,
     onSyncNow: () -> Unit,
@@ -159,12 +145,10 @@ fun LibraryScreen(
     var selectedFilterName by rememberSaveable { mutableStateOf(libraryFocusTarget.filter.name) }
     val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
-    var openDownloadedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openDownloadsToken) {
         if (openDownloadsToken > 0) {
             selectedFilterName = LibraryFilter.DOWNLOADS.name
             openPlaylistId = null
-            openDownloadedPlaylistId = null
             if (youTubeState.selectedPlaylist != null) {
                 onCloseYouTubePlaylist()
             }
@@ -178,12 +162,10 @@ fun LibraryScreen(
             lastHandledFocusToken = libraryFocusTarget.token
             selectedFilterName = libraryFocusTarget.filter.name
             openPlaylistId = libraryFocusTarget.userPlaylistId
-            openDownloadedPlaylistId = libraryFocusTarget.downloadedPlaylistId
             if (!libraryFocusTarget.keepYouTubePlaylistOpen && youTubeState.selectedPlaylist != null) {
                 onCloseYouTubePlaylist()
             }
             if (libraryFocusTarget.userPlaylistId == null &&
-                libraryFocusTarget.downloadedPlaylistId == null &&
                 !libraryFocusTarget.keepYouTubePlaylistOpen
             ) {
                 pendingCollectionScrollToken = libraryFocusTarget.token
@@ -194,8 +176,6 @@ fun LibraryScreen(
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var playlistPendingDelete by remember { mutableStateOf<UserPlaylist?>(null) }
     var downloadPendingDelete by remember { mutableStateOf<QueueTrack?>(null) }
-    var downloadedPlaylistPendingDelete by remember { mutableStateOf<DownloadedPlaylist?>(null) }
-    var cancelPlaylistDownloadPending by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showConfirmCancelAllDownloads by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteDownloadsConfirm by remember { mutableStateOf(false) }
@@ -246,22 +226,14 @@ fun LibraryScreen(
     val openedPlaylist = remember(openPlaylistId, visiblePlaylists) {
         visiblePlaylists.firstOrNull { it.id == openPlaylistId }
     }
-    val openedDownloadedPlaylist = remember(openDownloadedPlaylistId, libraryState.downloadedPlaylists) {
-        libraryState.downloadedPlaylists.firstOrNull { it.id == openDownloadedPlaylistId }
-    }
-    val offlineById = remember(libraryState.offlineTracks) {
-        libraryState.offlineTracks.associateBy { it.track.videoId }
-    }
 
     BackHandler(
         enabled = openedPlaylist != null ||
-            openedDownloadedPlaylist != null ||
             youTubeState.selectedPlaylist != null ||
             isDownloadSelectionMode
     ) {
         when {
             youTubeState.selectedPlaylist != null -> onCloseYouTubePlaylist()
-            openedDownloadedPlaylist != null -> openDownloadedPlaylistId = null
             openedPlaylist != null -> openPlaylistId = null
             isDownloadSelectionMode -> selectedDownloadIds = emptyList()
         }
@@ -307,40 +279,7 @@ fun LibraryScreen(
                         youTubeState.selectedPlaylist.title
                     )
                 },
-                onOpenTrackMenu = onOpenTrackMenu,
-                onDownloadAll = onDownloadPlaylist,
-                onDownloadPlaylistMeta = onDownloadPlaylistMeta,
-                onPausePlaylistDownload = onPausePlaylistDownload,
-                onResumePlaylistDownload = onResumePlaylistDownload,
-                onRequestCancelPlaylistDownload = { id, title -> cancelPlaylistDownloadPending = id to title }
-            )
-        } else if (openedDownloadedPlaylist != null) {
-            OfflineDownloadedPlaylistDetailView(
-                playlist = openedDownloadedPlaylist,
-                offlineById = offlineById,
-                downloadTasks = downloadTasks,
-                activeVideoId = activeVideoId,
-                isPlaying = isPlaying,
-                bottomClearance = bottomClearance,
-                scrollToTrackToken = if (libraryFocusTarget.downloadedPlaylistId == openedDownloadedPlaylist.id) libraryFocusTarget.token else 0,
-                onBack = { openDownloadedPlaylistId = null },
-                onPlayTracks = { tr, idx ->
-                    onPlayCollectionTracks(
-                        tr,
-                        idx,
-                        ActiveSourceKeys.DOWNLOADS,
-                        openedDownloadedPlaylist.title
-                    )
-                },
-                onOpenTrackMenu = onOpenTrackMenu,
-                onPausePlaylistDownload = { onPausePlaylistDownload(openedDownloadedPlaylist.id) },
-                onResumePlaylistDownload = { onResumePlaylistDownload(openedDownloadedPlaylist.id) },
-                onRequestCancelPlaylistDownload = {
-                    cancelPlaylistDownloadPending = openedDownloadedPlaylist.id to openedDownloadedPlaylist.title
-                },
-                onRequestRemovePlaylist = {
-                    downloadedPlaylistPendingDelete = openedDownloadedPlaylist
-                }
+                onOpenTrackMenu = onOpenTrackMenu
             )
         } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
@@ -349,7 +288,6 @@ fun LibraryScreen(
                 activeParentId = activeParentId,
                 isPlaying = isPlaying,
                 offlineIds = libraryState.offlineIds,
-                downloadProgress = downloadProgress,
                 downloadTasks = downloadTasks,
                 bottomClearance = bottomClearance,
                 scrollToTrackToken = if (libraryFocusTarget.userPlaylistId == openedPlaylist.id) libraryFocusTarget.token else 0,
@@ -372,12 +310,7 @@ fun LibraryScreen(
                         trackPendingRemoveFromPlaylist = Triple(openedPlaylist.id, openedPlaylist.name, targetTrack)
                     }
                 },
-                onOpenTrackMenu = onOpenTrackMenu,
-                onDownloadAll = onDownloadPlaylist,
-                onDownloadPlaylistMeta = onDownloadPlaylistMeta,
-                onPausePlaylistDownload = onPausePlaylistDownload,
-                onResumePlaylistDownload = onResumePlaylistDownload,
-                onRequestCancelPlaylistDownload = { id, title -> cancelPlaylistDownloadPending = id to title }
+                onOpenTrackMenu = onOpenTrackMenu
             )
         } else {
             val density = LocalDensity.current
@@ -416,10 +349,7 @@ fun LibraryScreen(
                             if (idx >= 0) {
                                 val hasActiveQueue = downloadTasks.values.any { it.status.isActiveOrPending }
                                 val queueHeaderCount = if (hasActiveQueue || downloadProgress.isNotEmpty()) 1 else 0
-                                val dlPlCount = if (libraryState.downloadedPlaylists.isNotEmpty()) {
-                                    1 + libraryState.downloadedPlaylists.size + 1
-                                } else 0
-                                1 + queueHeaderCount + dlPlCount + (if (cols >= 2) idx / 2 else idx)
+                                1 + queueHeaderCount + (if (cols >= 2) idx / 2 else idx)
                             } else null
                         }
                         LibraryFilter.HISTORY -> {
@@ -498,18 +428,10 @@ fun LibraryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 pair.forEach { pl ->
-                                    val plStatus = remember(pl.tracks, libraryState.offlineIds, downloadTasks) {
-                                        computePlaylistDownloadStatus(
-                                            trackIds = pl.tracks.map { it.videoId },
-                                            offlineIds = libraryState.offlineIds,
-                                            downloadTasks = downloadTasks
-                                        )
-                                    }
                                     LibraryPlaylistRow(
                                         playlist = pl,
                                         isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
                                         isPlaying = isPlaying,
-                                        downloadStatus = plStatus,
                                         hPad = 4.dp,
                                         onOpen = { openPlaylistId = pl.id },
                                         onRename = { renamingPlaylist = pl },
@@ -522,18 +444,10 @@ fun LibraryScreen(
                         }
                     } else {
                         items(visiblePlaylists, key = { "pl_${it.id}" }) { pl ->
-                            val plStatus = remember(pl.tracks, libraryState.offlineIds, downloadTasks) {
-                                computePlaylistDownloadStatus(
-                                    trackIds = pl.tracks.map { it.videoId },
-                                    offlineIds = libraryState.offlineIds,
-                                    downloadTasks = downloadTasks
-                                )
-                            }
                             LibraryPlaylistRow(
                                 playlist = pl,
                                 isActiveParent = activeParentId == ActiveSourceKeys.userPlaylist(pl.id),
                                 isPlaying = isPlaying,
-                                downloadStatus = plStatus,
                                 hPad = hPad,
                                 onOpen = { openPlaylistId = pl.id },
                                 onRename = { renamingPlaylist = pl },
@@ -738,11 +652,6 @@ fun LibraryScreen(
                                 onPauseTrack = onPauseDownload,
                                 onResumeTrack = onResumeDownload,
                                 onCancelTrack = onCancelDownload,
-                                onPausePlaylist = onPausePlaylistDownload,
-                                onResumePlaylist = onResumePlaylistDownload,
-                                onRequestCancelPlaylist = { id, title ->
-                                    cancelPlaylistDownloadPending = id to title
-                                },
                                 onPauseAll = onPauseAllDownloads,
                                 onResumeAll = onResumeAllDownloads,
                                 onRequestCancelAll = { showConfirmCancelAllDownloads = true }
@@ -777,68 +686,10 @@ fun LibraryScreen(
                         }
                     }
 
-                    // Downloaded Playlists Section
-                    if (libraryState.downloadedPlaylists.isNotEmpty()) {
-                        item(key = "sec_downloaded_playlists_header") {
-                            Text(
-                                text = "Downloaded Playlists (${libraryState.downloadedPlaylists.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .padding(horizontal = hPad)
-                                    .padding(top = 6.dp)
-                                    .testTag("downloaded_playlists_header")
-                            )
-                        }
-                        items(
-                            items = libraryState.downloadedPlaylists,
-                            key = { "dl_pl_${it.id}" }
-                        ) { dlPlaylist ->
-                            val plOfflineTracks = remember(dlPlaylist.trackIds, offlineById) {
-                                dlPlaylist.trackIds.mapNotNull { offlineById[it]?.track }
-                            }
-                            DownloadedPlaylistCard(
-                                playlist = dlPlaylist,
-                                offlineById = offlineById,
-                                downloadTasks = downloadTasks,
-                                isActive = activeParentId == ActiveSourceKeys.DOWNLOADS &&
-                                    activeVideoId in dlPlaylist.trackIds,
-                                hPad = hPad,
-                                onOpen = { openDownloadedPlaylistId = dlPlaylist.id },
-                                onPlayOffline = {
-                                    if (plOfflineTracks.isNotEmpty()) {
-                                        onPlayCollectionTracks(
-                                            plOfflineTracks,
-                                            0,
-                                            ActiveSourceKeys.DOWNLOADS,
-                                            dlPlaylist.title
-                                        )
-                                    }
-                                },
-                                onRemove = { downloadedPlaylistPendingDelete = dlPlaylist }
-                            )
-                        }
-                        if (libraryState.offlineTracks.isNotEmpty()) {
-                            item(key = "sec_individual_downloads_header") {
-                                Text(
-                                    text = "Individual Tracks (${libraryState.offlineTracks.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .padding(horizontal = hPad)
-                                        .padding(top = 8.dp)
-                                        .testTag("individual_downloads_header")
-                                )
-                            }
-                        }
-                    }
-
-                    if (libraryState.offlineTracks.isEmpty() && !hasActiveQueue && libraryState.downloadedPlaylists.isEmpty()) {
+                    if (libraryState.offlineTracks.isEmpty() && !hasActiveQueue) {
                         item(key = "sec_downloads_empty") {
                             EmptyLibraryHint(
-                                text = "Use the 3-dot menu -> Download on any song or playlist to save it for offline playback.",
+                                text = "Use the 3-dot menu -> Download on any song to save it for offline playback.",
                                 modifier = Modifier.padding(horizontal = hPad)
                             )
                         }
@@ -1426,69 +1277,6 @@ fun LibraryScreen(
         )
     }
 
-    downloadedPlaylistPendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { downloadedPlaylistPendingDelete = null },
-            modifier = Modifier.testTag("confirm_delete_downloaded_playlist_dialog"),
-            title = { Text("Remove downloaded playlist?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("Offline files for \"${target.title}\" will be removed from storage. Tracks also saved in other downloaded playlists will be kept.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (openDownloadedPlaylistId == target.id) {
-                            openDownloadedPlaylistId = null
-                        }
-                        onDeleteDownloadedPlaylist(target.id)
-                        downloadedPlaylistPendingDelete = null
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("confirm_delete_downloaded_playlist_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.confirm_remove_action),
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { downloadedPlaylistPendingDelete = null }) {
-                    Text(stringResource(R.string.confirm_cancel_action))
-                }
-            }
-        )
-    }
-
-    cancelPlaylistDownloadPending?.let { (plId, plTitle) ->
-        AlertDialog(
-            onDismissRequest = { cancelPlaylistDownloadPending = null },
-            modifier = Modifier.testTag("confirm_cancel_playlist_dl_dialog"),
-            title = { Text("Cancel playlist download?", fontWeight = FontWeight.Bold) },
-            text = { Text("Pending downloads for \"$plTitle\" will be stopped and removed from the queue.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onCancelPlaylistDownload(plId)
-                        cancelPlaylistDownloadPending = null
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("confirm_cancel_playlist_dl_button")
-                ) {
-                    Text("Cancel Downloads", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { cancelPlaylistDownloadPending = null }) {
-                    Text("Keep")
-                }
-            }
-        )
-    }
-
     if (showConfirmCancelAllDownloads) {
         AlertDialog(
             onDismissRequest = { showConfirmCancelAllDownloads = false },
@@ -1518,231 +1306,12 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun OfflineDownloadedPlaylistDetailView(
-    playlist: DownloadedPlaylist,
-    offlineById: Map<String, OfflineTrack>,
-    downloadTasks: Map<String, DownloadTask>,
-    activeVideoId: String?,
-    isPlaying: Boolean,
-    bottomClearance: androidx.compose.ui.unit.Dp,
-    scrollToTrackToken: Int = 0,
-    onBack: () -> Unit,
-    onPlayTracks: (List<QueueTrack>, Int) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit,
-    onPausePlaylistDownload: () -> Unit,
-    onResumePlaylistDownload: () -> Unit,
-    onRequestCancelPlaylistDownload: () -> Unit,
-    onRequestRemovePlaylist: () -> Unit
-) {
-    val detailBlurState = rememberBackdropBlurState()
-    val isDark = isSdDarkTheme()
-    val baseBg = MaterialTheme.colorScheme.background
-    val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val iconTint = if (isDark) Color.White else Color(0xFF0F172A)
-
-    val offlineEntries = remember(playlist.trackIds, offlineById) {
-        playlist.trackIds.mapNotNull { offlineById[it] }
-    }
-    val offlineTracks = remember(offlineEntries) { offlineEntries.map { it.track } }
-    val totalBytes = remember(offlineEntries) { offlineEntries.sumOf { it.sizeBytes } }
-    val collageUrls = remember(offlineTracks, playlist.thumbnail) {
-        resolvePlaylistCollageUrls(
-            trackThumbnails = offlineTracks.map { it.thumbnail },
-            fallbackThumbnail = playlist.thumbnail
-        )
-    }
-    val screenBg = rememberPlaylistDominantColor(artworkUrls = collageUrls, fallbackColor = baseBg)
-    val plStatus = remember(playlist.trackIds, offlineById, downloadTasks) {
-        computePlaylistDownloadStatus(playlist.trackIds, offlineById.keys, downloadTasks)
-    }
-
-    var isSearchOpen by rememberSaveable(playlist.id) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
-    val filteredTracks = remember(offlineTracks, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) offlineTracks
-        else offlineTracks.filter {
-            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
-        }
-    }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(screenBg)
-    ) {
-        val responsive = remember(maxWidth, maxHeight) {
-            calculateResponsiveSpec(maxWidth, maxHeight)
-        }
-        val heroHeight = if (responsive.isShortScreen || responsive.isLandscape) {
-            (statusTopPad + 232.dp).coerceAtMost(maxHeight * 0.62f)
-        } else {
-            (statusTopPad + 368.dp).coerceIn(330.dp, 420.dp)
-        }
-        val trackCountText = "${offlineTracks.size}/${playlist.trackIds.size} offline"
-        val listState = rememberLazyListState()
-        val headerScrollFraction = rememberHeaderScrollFraction(listState)
-        val density = LocalDensity.current
-        var lastHandledScrollToken by remember { mutableIntStateOf(0) }
-        LaunchedEffect(scrollToTrackToken, activeVideoId, offlineTracks.size) {
-            if (scrollToTrackToken > 0 &&
-                scrollToTrackToken != lastHandledScrollToken &&
-                activeVideoId != null
-            ) {
-                val targetIdx = offlineTracks.indexOfFirst { it.videoId == activeVideoId }
-                if (targetIdx >= 0) {
-                    if (searchQuery.isNotBlank() && filteredTracks.none { it.videoId == activeVideoId }) {
-                        searchQuery = ""
-                    }
-                    lastHandledScrollToken = scrollToTrackToken
-                    val topOffsetPx = with(density) { (statusTopPad + 76.dp).roundToPx() }
-                    listState.scrollToItem(index = targetIdx + 1, scrollOffset = -topOffsetPx)
-                }
-            }
-        }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = responsive.detailMaxWidth)
-                .fillMaxSize()
-                .background(screenBg)
-                .backdropBlurSource(detailBlurState, screenBg),
-            contentPadding = PaddingValues(bottom = bottomClearance)
-        ) {
-            item(key = "dl_pl_hero") {
-                ImmersivePlaylistHeroHeader(
-                    title = playlist.title,
-                    author = playlist.author ?: "Offline Downloads",
-                    metaLine = if (totalBytes > 0L) "Offline Playlist • ${formatBytesCompact(totalBytes)}" else "Offline Playlist",
-                    collageUrls = collageUrls,
-                    surfaceColor = screenBg,
-                    heroHeight = heroHeight,
-                    titleStyle = MaterialTheme.typography.headlineSmall,
-                    description = null,
-                    trackCountLabel = if (searchQuery.isNotBlank()) "${filteredTracks.size} of $trackCountText" else trackCountText,
-                    canPlay = offlineTracks.isNotEmpty(),
-                    canShuffle = offlineTracks.size > 1,
-                    allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED,
-                    isDownloadingAny = plStatus.state == PlaylistDownloadState.DOWNLOADING || plStatus.state == PlaylistDownloadState.QUEUED,
-                    playlistDownloadStatus = plStatus,
-                    onPlay = { onPlayTracks(offlineTracks, 0) },
-                    onShuffle = { onPlayTracks(offlineTracks.shuffled(), 0) },
-                    onPauseDownloadAll = onPausePlaylistDownload,
-                    onResumeDownloadAll = onResumePlaylistDownload
-                )
-            }
-            if (offlineTracks.isEmpty()) {
-                item(key = "dl_pl_empty") {
-                    EmptyLibraryHint(
-                        text = "Tracks are still downloading or unavailable offline.",
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                }
-            } else if (filteredTracks.isEmpty()) {
-                item(key = "dl_pl_search_empty") {
-                    EmptyLibraryHint(
-                        text = "No matching offline tracks in this playlist.",
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                }
-            } else {
-                itemsIndexed(filteredTracks, key = { idx, tr -> "dl_plt_${tr.videoId}_$idx" }) { idx, track ->
-                    val isCurrent = track.videoId == activeVideoId
-                    ImmersivePlaylistTrackRow(
-                        title = track.title,
-                        artistSubtitle = track.artist,
-                        artworkUrl = track.thumbnail,
-                        isCurrent = isCurrent,
-                        isDownloaded = true,
-                        downloadTask = downloadTasks[track.videoId],
-                        onClick = { onPlayTracks(filteredTracks, idx) },
-                        rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else "offline_pl_track_${track.videoId}",
-                        menuButton = {
-                            IconButton(
-                                onClick = { onOpenTrackMenu(track) },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Track options",
-                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else iconTint.copy(alpha = 0.85f)
-                                )
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        PlaylistFloatingGlassTopBar(
-            backdropBlurState = detailBlurState,
-            onBack = onBack,
-            searchQuery = searchQuery,
-            isSearchOpen = isSearchOpen,
-            onToggleSearch = {
-                isSearchOpen = !isSearchOpen
-                if (!isSearchOpen) searchQuery = ""
-            },
-            onSearchQueryChange = { searchQuery = it },
-            fallbackBackgroundColor = screenBg,
-            scrollFraction = headerScrollFraction,
-            maxContentWidth = responsive.detailMaxWidth,
-            moreActionSlot = {
-                var menuExpanded by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Offline playlist options",
-                            tint = iconTint,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
-                            plStatus.state == PlaylistDownloadState.QUEUED ||
-                            plStatus.state == PlaylistDownloadState.PAUSED
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Cancel Pending Downloads") },
-                                leadingIcon = { Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRequestCancelPlaylistDownload()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Remove from Storage", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onRequestRemovePlaylist()
-                            }
-                        )
-                    }
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
-    }
-}
-
-@Composable
 private fun UserPlaylistDetailView(
     playlist: UserPlaylist,
     activeVideoId: String?,
     activeParentId: String? = null,
     isPlaying: Boolean = false,
     offlineIds: Set<String> = emptySet(),
-    downloadProgress: Map<String, Float> = emptyMap(),
     downloadTasks: Map<String, DownloadTask> = emptyMap(),
     bottomClearance: androidx.compose.ui.unit.Dp,
     scrollToTrackToken: Int = 0,
@@ -1751,12 +1320,7 @@ private fun UserPlaylistDetailView(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onRemoveTrack: (String) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit,
-    onDownloadAll: ((List<QueueTrack>) -> Unit)? = null,
-    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
-    onPausePlaylistDownload: (String) -> Unit = {},
-    onResumePlaylistDownload: (String) -> Unit = {},
-    onRequestCancelPlaylistDownload: (String, String) -> Unit = { _, _ -> }
+    onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
     val detailBlurState = rememberBackdropBlurState()
     val isDark = isSdDarkTheme()
@@ -1778,19 +1342,6 @@ private fun UserPlaylistDetailView(
         else playlist.tracks.filter {
             it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
         }
-    }
-    val plStatus = remember(playlist.tracks, offlineIds, downloadTasks) {
-        computePlaylistDownloadStatus(
-            trackIds = playlist.tracks.map { it.videoId },
-            offlineIds = offlineIds,
-            downloadTasks = downloadTasks
-        )
-    }
-    val allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED
-    val isDownloadingAny = remember(playlist.tracks, downloadProgress, plStatus) {
-        plStatus.state == PlaylistDownloadState.DOWNLOADING ||
-            plStatus.state == PlaylistDownloadState.QUEUED ||
-            playlist.tracks.any { it.videoId in downloadProgress }
     }
 
     BoxWithConstraints(
@@ -1855,28 +1406,8 @@ private fun UserPlaylistDetailView(
                     },
                     canPlay = playlist.tracks.isNotEmpty(),
                     canShuffle = playlist.tracks.size > 1,
-                    allDownloaded = allDownloaded,
-                    isDownloadingAny = isDownloadingAny,
-                    playlistDownloadStatus = plStatus,
                     onPlay = { onPlayTracks(playlist.tracks, 0) },
-                    onShuffle = { onPlayTracks(playlist.tracks.shuffled(), 0) },
-                    onDownloadAll = when {
-                        onDownloadPlaylistMeta != null -> {
-                            {
-                                onDownloadPlaylistMeta(
-                                    playlist.id,
-                                    playlist.name,
-                                    playlist.tracks,
-                                    "Your Library",
-                                    playlist.tracks.firstOrNull()?.thumbnail.orEmpty()
-                                )
-                            }
-                        }
-                        onDownloadAll != null -> { { onDownloadAll(playlist.tracks) } }
-                        else -> null
-                    },
-                    onPauseDownloadAll = { onPausePlaylistDownload(playlist.id) },
-                    onResumeDownloadAll = { onResumePlaylistDownload(playlist.id) }
+                    onShuffle = { onPlayTracks(playlist.tracks.shuffled(), 0) }
                 )
             }
             if (playlist.tracks.isEmpty()) {
@@ -1981,47 +1512,6 @@ private fun UserPlaylistDetailView(
                                 onRename()
                             }
                         )
-                        if ((onDownloadPlaylistMeta != null || onDownloadAll != null) && playlist.tracks.isNotEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text(if (allDownloaded) "All Downloaded" else "Download All") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                        contentDescription = null
-                                    )
-                                },
-                                enabled = !allDownloaded && !isDownloadingAny,
-                                onClick = {
-                                    menuExpanded = false
-                                    if (onDownloadPlaylistMeta != null) {
-                                        onDownloadPlaylistMeta(
-                                            playlist.id,
-                                            playlist.name,
-                                            playlist.tracks,
-                                            "Your Library",
-                                            playlist.tracks.firstOrNull()?.thumbnail.orEmpty()
-                                        )
-                                    } else {
-                                        onDownloadAll?.invoke(playlist.tracks)
-                                    }
-                                }
-                            )
-                        }
-                        if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
-                            plStatus.state == PlaylistDownloadState.QUEUED ||
-                            plStatus.state == PlaylistDownloadState.PAUSED
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Cancel Playlist Download") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRequestCancelPlaylistDownload(playlist.id, playlist.name)
-                                }
-                            )
-                        }
                         DropdownMenuItem(
                             text = { Text("Delete Playlist", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = {
@@ -2049,7 +1539,6 @@ private fun LibraryPlaylistRow(
     playlist: UserPlaylist,
     isActiveParent: Boolean = false,
     isPlaying: Boolean = false,
-    downloadStatus: PlaylistDownloadStatus = PlaylistDownloadStatus(),
     hPad: androidx.compose.ui.unit.Dp,
     onOpen: () -> Unit,
     onRename: () -> Unit,
@@ -2085,17 +1574,11 @@ private fun LibraryPlaylistRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "${playlist.tracks.size} songs",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isActiveParent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                PlaylistDownloadBadge(status = downloadStatus)
-            }
+            Text(
+                text = "${playlist.tracks.size} songs",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isActiveParent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         IconButton(onClick = onRename) {
             Icon(
@@ -2252,12 +1735,7 @@ private fun YouTubePlaylistDetailView(
     scrollToTrackToken: Int = 0,
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
-    onOpenTrackMenu: (QueueTrack) -> Unit,
-    onDownloadAll: ((List<QueueTrack>) -> Unit)? = null,
-    onDownloadPlaylistMeta: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
-    onPausePlaylistDownload: (String) -> Unit = {},
-    onResumePlaylistDownload: (String) -> Unit = {},
-    onRequestCancelPlaylistDownload: (String, String) -> Unit = { _, _ -> }
+    onOpenTrackMenu: (QueueTrack) -> Unit
 ) {
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val baseBg = MaterialTheme.colorScheme.background
@@ -2282,19 +1760,6 @@ private fun YouTubePlaylistDetailView(
         else tracks.filter {
             it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
         }
-    }
-    val plStatus = remember(tracks, offlineIds, downloadTasks) {
-        computePlaylistDownloadStatus(
-            trackIds = tracks.map { it.videoId },
-            offlineIds = offlineIds,
-            downloadTasks = downloadTasks
-        )
-    }
-    val allDownloaded = plStatus.state == PlaylistDownloadState.COMPLETED
-    val isDownloadingAny = remember(tracks, downloadProgress, plStatus) {
-        plStatus.state == PlaylistDownloadState.DOWNLOADING ||
-            plStatus.state == PlaylistDownloadState.QUEUED ||
-            tracks.any { it.videoId in downloadProgress }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(screenBg)) {
@@ -2356,28 +1821,8 @@ private fun YouTubePlaylistDetailView(
                     },
                     canPlay = tracks.isNotEmpty(),
                     canShuffle = tracks.size > 1,
-                    allDownloaded = allDownloaded,
-                    isDownloadingAny = isDownloadingAny,
-                    playlistDownloadStatus = plStatus,
                     onPlay = { onPlayTracks(tracks, 0) },
-                    onShuffle = { onPlayTracks(tracks.shuffled(), 0) },
-                    onDownloadAll = when {
-                        onDownloadPlaylistMeta != null -> {
-                            {
-                                onDownloadPlaylistMeta(
-                                    playlist.id,
-                                    playlist.title,
-                                    tracks,
-                                    "YouTube",
-                                    playlist.thumbnail
-                                )
-                            }
-                        }
-                        onDownloadAll != null -> { { onDownloadAll(tracks) } }
-                        else -> null
-                    },
-                    onPauseDownloadAll = { onPausePlaylistDownload(playlist.id) },
-                    onResumeDownloadAll = { onResumePlaylistDownload(playlist.id) }
+                    onShuffle = { onPlayTracks(tracks.shuffled(), 0) }
                 )
             }
             if (isLoading) {
@@ -2466,47 +1911,6 @@ private fun YouTubePlaylistDetailView(
                                     onPlayTracks(tracks.shuffled(), 0)
                                 }
                             )
-                            if (onDownloadPlaylistMeta != null || onDownloadAll != null) {
-                                DropdownMenuItem(
-                                    text = { Text(if (allDownloaded) "All Downloaded" else "Download All") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = !allDownloaded && !isDownloadingAny,
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (onDownloadPlaylistMeta != null) {
-                                            onDownloadPlaylistMeta(
-                                                playlist.id,
-                                                playlist.title,
-                                                tracks,
-                                                "YouTube",
-                                                playlist.thumbnail
-                                            )
-                                        } else {
-                                            onDownloadAll?.invoke(tracks)
-                                        }
-                                    }
-                                )
-                            }
-                            if (plStatus.state == PlaylistDownloadState.DOWNLOADING ||
-                                plStatus.state == PlaylistDownloadState.QUEUED ||
-                                plStatus.state == PlaylistDownloadState.PAUSED
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Cancel Playlist Download") },
-                                    leadingIcon = {
-                                        Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onRequestCancelPlaylistDownload(playlist.id, playlist.title)
-                                    }
-                                )
-                            }
                         }
                     }
                 }

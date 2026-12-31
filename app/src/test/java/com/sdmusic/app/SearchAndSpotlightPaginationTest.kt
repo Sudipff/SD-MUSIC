@@ -653,6 +653,123 @@ class SearchAndSpotlightPaginationTest {
         assertEquals(listOf("offline_dl_99"), viewModel.uiState.value.searchResults.map { it.videoId })
     }
 
+    @Test
+    fun viewModel_homeRefreshResetsAllSeeMoreSectionsToInitialState() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Shadows.shadowOf(context as Application).setComponentNameAndServiceForBindService(
+            ComponentName(context, SdMusicPlaybackService::class.java),
+            Binder()
+        )
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val onlineCaps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(onlineCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(onlineCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, onlineCaps)
+
+        var reqCounter = 0
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val bodyStr = requestBodyString(req)
+            val query = runCatching { JSONObject(bodyStr).optString("query", "") }.getOrNull().orEmpty()
+            val json = when {
+                url.contains("music.youtube.com/youtubei/v1/search") -> {
+                    reqCounter++
+                    val tag = "r${reqCounter}_${Integer.toHexString(query.hashCode()).take(3)}"
+                    val tracks = (1..12).map { idx ->
+                        ytmListItemJson(
+                            videoId = "${tag}_${idx.toString().padStart(2, '0')}",
+                            title = "$query Song $idx",
+                            artist = "Artist $idx"
+                        )
+                    }
+                    ytmInitialSearchResponseJson(tracks, nextToken = null)
+                }
+                url.contains("music.youtube.com/youtubei/v1/next") -> """{"contents":{}}"""
+                else -> "{}"
+            }
+            jsonResponse(req, json)
+        }
+
+        val mockHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val api = MusicApiClient(httpClient = mockHttpClient, apiBaseUrl = "")
+        val repository = MusicRepository(api)
+        val prefsRepo = MusicPreferencesRepository(context)
+        prefsRepo.resetToDefaults()
+        val libraryRepo = UserLibraryRepository(context, mockHttpClient)
+        val networkMonitor = NetworkMonitor(context)
+        val offlineDownloadManager = OfflineDownloadManager(context, mockHttpClient, repository, libraryRepo)
+        val playerController = MusicPlayerController(context, repository, networkMonitor, offlineDownloadManager)
+        val auth = FirebaseAuth.getInstance()
+        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+
+        val viewModel = MusicViewModel(
+            authClient = FirebaseAuthClient(context),
+            repository = repository,
+            preferencesRepository = prefsRepo,
+            playerController = playerController,
+            networkMonitor = networkMonitor,
+            appUpdateManager = AppUpdateManager(mockHttpClient, versionFileUrl = ""),
+            userLibraryRepository = libraryRepo,
+            offlineDownloadManager = offlineDownloadManager,
+            firestoreLikedTracksRepository = FirestoreLikedTracksRepository(db, auth),
+            firestoreUserDataRepository = FirestoreUserDataRepository(db, auth),
+            listenTogetherRepository = ListenTogetherRepository(db, auth)
+        )
+
+        waitUntil("initial discovery") {
+            !viewModel.uiState.value.recLoadingInitial && viewModel.uiState.value.spotlightTracks.isNotEmpty()
+        }
+        val initialSpotlightCount = viewModel.uiState.value.spotlightTracks.size
+        assertTrue(initialSpotlightCount in 1..8)
+        assertTrue(viewModel.uiState.value.recBatches.isEmpty())
+
+        // Expand both "See More Mixes" and "See More" (Spotlight) multiple times
+        repeat(2) { round ->
+            viewModel.loadMoreRecommendations()
+            waitUntil("rec loadMore $round") {
+                !viewModel.uiState.value.recLoadingMore && viewModel.uiState.value.recBatches.isNotEmpty()
+            }
+            val prevSpotlightCount = viewModel.uiState.value.spotlightTracks.size
+            viewModel.loadMoreSpotlightTracks()
+            waitUntil("spotlight loadMore $round") {
+                !viewModel.uiState.value.spotlightLoadingMore && viewModel.uiState.value.spotlightTracks.size > prevSpotlightCount
+            }
+        }
+        assertTrue(viewModel.uiState.value.recBatches.isNotEmpty())
+        assertTrue(viewModel.uiState.value.spotlightTracks.size > initialSpotlightCount)
+
+        // Refresh Home -> both "See More Mixes" batches & "See More" spotlight tracks reset immediately and stay reset
+        viewModel.pullToRefreshPrepend()
+        assertTrue("See More Mixes batches must clear immediately on refresh", viewModel.uiState.value.recBatches.isEmpty())
+        assertTrue("Spotlight tracks must collapse back to <= 8 immediately on refresh", viewModel.uiState.value.spotlightTracks.size <= 8)
+
+        waitUntil("home pull refresh complete") {
+            !viewModel.uiState.value.isPullRefreshing
+        }
+        assertTrue("recBatches must remain empty after refresh completes", viewModel.uiState.value.recBatches.isEmpty())
+        assertTrue("spotlightTracks must stay <= 8 after refresh completes", viewModel.uiState.value.spotlightTracks.size <= 8)
+        assertTrue(viewModel.uiState.value.recHasMore)
+        assertTrue(viewModel.uiState.value.spotlightHasMore)
+
+        // Repeat expand -> refresh a second time to verify repeatability
+        viewModel.loadMoreSpotlightTracks()
+        waitUntil("spotlight loadMore after refresh") {
+            !viewModel.uiState.value.spotlightLoadingMore && viewModel.uiState.value.spotlightTracks.size > 8
+        }
+        viewModel.pullToRefreshPrepend()
+        waitUntil("second home pull refresh complete") {
+            !viewModel.uiState.value.isPullRefreshing
+        }
+        assertTrue(viewModel.uiState.value.recBatches.isEmpty())
+        assertTrue(viewModel.uiState.value.spotlightTracks.size <= 8)
+        assertTrue(viewModel.uiState.value.recHasMore)
+        assertTrue(viewModel.uiState.value.spotlightHasMore)
+    }
+
     private suspend fun waitUntil(label: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
         val start = System.currentTimeMillis()
         while (!predicate()) {

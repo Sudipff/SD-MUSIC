@@ -174,6 +174,11 @@ fun HomeDiscoverScreen(
     LaunchedEffect(uiState.selectedMood) {
         moodRailExpanded = false
     }
+    LaunchedEffect(uiState.isPullRefreshing) {
+        if (uiState.isPullRefreshing) {
+            moodRailExpanded = false
+        }
+    }
 
     val hiddenFailedIds = remember(uiState.failedVideoIds, libraryState.offlineIds) {
         uiState.failedVideoIds - libraryState.offlineIds

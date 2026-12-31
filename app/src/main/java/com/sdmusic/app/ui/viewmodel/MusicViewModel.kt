@@ -438,7 +438,10 @@ class MusicViewModel(
     private var homeRefreshCycle = 0
     private var homeCatalogPage = 1
     private var homeCatalogQueryIdx = 0
+    private var homeFeedResetEpoch = 0L
     private var discoveryJob: Job? = null
+    private var loadMoreRecommendationsJob: Job? = null
+    private var loadMoreSpotlightJob: Job? = null
     private var homePrecheckJob: Job? = null
     private var deviceAudioScanJob: Job? = null
     private var searchJob: Job? = null
@@ -2983,8 +2986,16 @@ class MusicViewModel(
         val feedKey = "${prefs.searchSource.apiValue}|$mood|${prefs.selectedLanguages.joinToString(",")}"
         lastLoadedFeedKey = feedKey
 
+        homeFeedResetEpoch += 1L
         discoveryJob?.cancel()
+        loadMoreRecommendationsJob?.cancel()
+        loadMoreRecommendationsJob = null
+        loadMoreSpotlightJob?.cancel()
+        loadMoreSpotlightJob = null
+        crossPlaylistRefreshJob?.cancel()
+        crossPlaylistRefreshJob = null
         spotlightMetadataJob?.cancel()
+        spotlightHasUserLoadedMore = false
         if (bypassCache) {
             _uiState.update {
                 it.copy(
@@ -3533,9 +3544,11 @@ class MusicViewModel(
         val st = _uiState.value
         if (st.recLoadingMore || !st.recHasMore) return
         val prefs = preferences.value
+        val requestEpoch = homeFeedResetEpoch
 
         _uiState.update { it.copy(recLoadingMore = true, recLoadMoreError = null) }
-        viewModelScope.launch(vmErrorHandler) {
+        loadMoreRecommendationsJob?.cancel()
+        loadMoreRecommendationsJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 var currentPage: Int? = st.recNextPage
                 var attempts = 0
@@ -3586,6 +3599,7 @@ class MusicViewModel(
                     latestNextPage = data.nextPage
                     latestHasMore = data.hasMore
                     if (fresh.isNotEmpty()) {
+                        if (homeFeedResetEpoch != requestEpoch) return@launch
                         val loadedPage = currentPage
                         _uiState.update { s ->
                             s.copy(
@@ -3619,6 +3633,7 @@ class MusicViewModel(
                         vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
                     }.take(12)
                     if (collabItems.isNotEmpty()) {
+                        if (homeFeedResetEpoch != requestEpoch) return@launch
                         val listenerCount = latestCollaborativeResult?.matchedListenerCount ?: 0
                         val label = if (listenerCount > 0) {
                             "Listeners like you ($listenerCount)"
@@ -3672,6 +3687,7 @@ class MusicViewModel(
                             vid != null && vid !in hiddenIds && MusicApiClient.isAllowedOnHomeFeed(item) && seenRecVideoIds.add(vid)
                         }
                         if (freshPlaylistTracks.isNotEmpty()) {
+                            if (homeFeedResetEpoch != requestEpoch) return@launch
                             crossPlaylistCycle += 1
                             _uiState.update { s ->
                                 s.copy(
@@ -3688,6 +3704,7 @@ class MusicViewModel(
                 }
 
                 val catalogFresh = catalogDeferred.await()
+                if (homeFeedResetEpoch != requestEpoch) return@launch
                 if (catalogFresh.isNotEmpty()) {
                     val catalogPageMarker = 10_000 + homeCatalogQueryIdx * 100 + homeCatalogPage
                     _uiState.update { s ->
@@ -3716,6 +3733,7 @@ class MusicViewModel(
                     throw ytError
                 }
 
+                if (homeFeedResetEpoch != requestEpoch) return@launch
                 // Keep infinite scroll alive seamlessly by wrapping catalog rotation if needed.
                 if (homeCatalogQueryIdx > 24) {
                     homeCatalogQueryIdx = 0
@@ -3743,6 +3761,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (homeFeedResetEpoch != requestEpoch) return@launch
                 _uiState.update {
                     it.copy(
                         recLoadingMore = false,
@@ -3761,6 +3780,7 @@ class MusicViewModel(
         val st = _uiState.value
         if (st.spotlightLoadingMore || !st.spotlightHasMore) return
         val prefs = preferences.value
+        val requestEpoch = homeFeedResetEpoch
         spotlightHasUserLoadedMore = true
 
         if (seenSpotlightVideoIds.isEmpty()) {
@@ -3768,7 +3788,8 @@ class MusicViewModel(
         }
 
         _uiState.update { it.copy(spotlightLoadingMore = true, spotlightLoadMoreError = null) }
-        viewModelScope.launch(vmErrorHandler) {
+        loadMoreSpotlightJob?.cancel()
+        loadMoreSpotlightJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 var currentPage: Int? = st.spotlightNextPage ?: 1
                 var attempts = 0
@@ -3843,6 +3864,7 @@ class MusicViewModel(
                     throw ytError
                 }
 
+                if (homeFeedResetEpoch != requestEpoch) return@launch
                 _uiState.update { s ->
                     val existingIds = s.spotlightTracks.mapNotNull { it.videoId }.toHashSet()
                     val dedupedNew = collected.filter { it.videoId != null && it.videoId !in existingIds }
@@ -3867,6 +3889,7 @@ class MusicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (homeFeedResetEpoch != requestEpoch) return@launch
                 _uiState.update {
                     it.copy(
                         spotlightLoadingMore = false,
@@ -3970,9 +3993,50 @@ class MusicViewModel(
                     }
 
                     is MusicScreen.Home -> {
+                        homeFeedResetEpoch += 1L
+                        loadMoreRecommendationsJob?.cancel()
+                        loadMoreRecommendationsJob = null
+                        loadMoreSpotlightJob?.cancel()
+                        loadMoreSpotlightJob = null
+                        crossPlaylistRefreshJob?.cancel()
+                        crossPlaylistRefreshJob = null
+                        spotlightHasUserLoadedMore = false
+                        pullRefreshPage = 1
+                        homeCatalogPage = 1
+                        homeCatalogQueryIdx = 0
+                        crossPlaylistCycle = 0
+
+                        val resetSpotlight = st.spotlightTracks.take(8)
+                        seenSpotlightVideoIds.clear()
+                        resetSpotlight.mapNotNullTo(seenSpotlightVideoIds) { it.videoId }
+
+                        _uiState.update { cur ->
+                            cur.copy(
+                                recBatches = emptyList(),
+                                recLoadingMore = false,
+                                recLoadMoreError = null,
+                                recHasMore = true,
+                                spotlightTracks = cur.spotlightTracks.take(8),
+                                spotlightNextPage = 1,
+                                spotlightHasMore = true,
+                                spotlightLoadingMore = false,
+                                spotlightLoadMoreError = null
+                            )
+                        }
+                        val resetFeedKey = "${prefs.searchSource.apiValue}|${st.selectedMood}|${prefs.selectedLanguages.joinToString(",")}"
+                        repository.updateCachedHomeFeed(resetFeedKey) { existing ->
+                            existing.copy(
+                                recBatches = emptyList(),
+                                recNextPage = 1,
+                                recHasMore = true,
+                                spotlightTracks = existing.spotlightTracks.take(8),
+                                spotlightNextPage = 1,
+                                spotlightHasMore = true
+                            )
+                        }
+
                         activeUid()?.let { refreshCollaborativeRecommendations(it, forcePublish = false) }
                         val tasteProfile = withContext(Dispatchers.Default) { buildCurrentTasteProfile() }
-                        val tasteShifted = tasteProfile.signature != lastLoadedTasteSignature
                         if (st.songMixes.isEmpty() && st.homeSections.isEmpty()) {
                             homeRefreshCycle += 1
                             recentHomeShownVideoIds.clear()
@@ -3985,10 +4049,6 @@ class MusicViewModel(
                         spotlightMetadataJob?.cancel()
 
                         homeRefreshCycle += 1
-                        if (tasteShifted) {
-                            homeCatalogQueryIdx += 1
-                            homeCatalogPage = 1
-                        }
                         val cycle = homeRefreshCycle
                         val mood = st.selectedMood
                         val feedKey = "${prefs.searchSource.apiValue}|$mood|${prefs.selectedLanguages.joinToString(",")}"
@@ -5085,9 +5145,6 @@ class MusicViewModel(
 
             parentId.startsWith("upl:") -> {
                 val uplId = parentId.removePrefix("upl:").trim()
-                val matchingDlPlaylist = libraryState.value.downloadedPlaylists.firstOrNull {
-                    it.id == uplId || (!parentTitle.isNullOrBlank() && it.title == parentTitle && track.videoId in it.trackIds)
-                }
                 when {
                     libraryState.value.playlists.any { it.id == uplId } ||
                         (uplId.isNotBlank() && libraryState.value.playlists.isEmpty()) -> {
@@ -5096,15 +5153,6 @@ class MusicViewModel(
                         _libraryFocusTarget.value = LibraryFocusTarget(
                             filter = LibraryFilter.PLAYLISTS,
                             userPlaylistId = uplId,
-                            targetVideoId = track.videoId,
-                            token = nextLibraryToken
-                        )
-                    }
-                    matchingDlPlaylist != null -> {
-                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
-                        _libraryFocusTarget.value = LibraryFocusTarget(
-                            filter = LibraryFilter.DOWNLOADS,
-                            downloadedPlaylistId = matchingDlPlaylist.id,
                             targetVideoId = track.videoId,
                             token = nextLibraryToken
                         )
@@ -5248,20 +5296,9 @@ class MusicViewModel(
             }
 
             parentId == ActiveSourceKeys.DOWNLOADS -> {
-                val matchingDlPlaylist = if (!parentTitle.isNullOrBlank() &&
-                    parentTitle != "Offline Downloads" &&
-                    parentTitle != "Offline"
-                ) {
-                    libraryState.value.downloadedPlaylists.firstOrNull {
-                        it.title == parentTitle && track.videoId in it.trackIds
-                    }
-                } else {
-                    null
-                }
                 _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.DOWNLOADS,
-                    downloadedPlaylistId = matchingDlPlaylist?.id,
                     targetVideoId = track.videoId,
                     token = nextLibraryToken
                 )
@@ -5480,50 +5517,6 @@ class MusicViewModel(
         }
     }
 
-    fun downloadPlaylistTracks(tracks: List<QueueTrack>) {
-        val pending = tracks
-            .distinctBy { it.videoId }
-            .filter {
-                it.videoId.isNotBlank() &&
-                    it.videoId !in libraryState.value.offlineIds &&
-                    downloadTasks.value[it.videoId]?.status != DownloadStatus.DOWNLOADING &&
-                    downloadTasks.value[it.videoId]?.status != DownloadStatus.QUEUED
-            }
-        if (pending.isEmpty()) {
-            showNotice("Already downloaded")
-            return
-        }
-        pending.forEach { track ->
-            val activeStreams = playerState.value.streamData
-                ?.takeIf { it.videoId == track.videoId && !playerState.value.isPlayingOffline }
-                ?.streams
-                .orEmpty()
-            offlineDownloadManager.enqueueTrack(track, preferredStreams = activeStreams)
-        }
-        showNotice("Queued ${pending.size} download${if (pending.size == 1) "" else "s"}")
-    }
-
-    fun downloadPlaylist(
-        playlistId: String,
-        title: String,
-        tracks: List<QueueTrack>,
-        author: String? = null,
-        thumbnail: String = ""
-    ) {
-        val clean = tracks.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
-        if (clean.isEmpty()) {
-            showNotice("No tracks to download")
-            return
-        }
-        offlineDownloadManager.enqueuePlaylist(
-            playlistId = playlistId,
-            title = title,
-            tracks = clean,
-            author = author,
-            thumbnail = thumbnail
-        )
-    }
-
     fun pauseDownload(videoId: String) {
         offlineDownloadManager.pauseDownload(videoId)
     }
@@ -5536,18 +5529,6 @@ class MusicViewModel(
         offlineDownloadManager.cancelDownload(videoId)
     }
 
-    fun pausePlaylistDownload(playlistId: String) {
-        offlineDownloadManager.pausePlaylist(playlistId)
-    }
-
-    fun resumePlaylistDownload(playlistId: String) {
-        offlineDownloadManager.resumePlaylist(playlistId)
-    }
-
-    fun cancelPlaylistDownload(playlistId: String) {
-        offlineDownloadManager.cancelPlaylist(playlistId)
-    }
-
     fun pauseAllDownloads() {
         offlineDownloadManager.pauseAll()
     }
@@ -5558,13 +5539,6 @@ class MusicViewModel(
 
     fun cancelAllDownloads() {
         offlineDownloadManager.cancelAll()
-    }
-
-    fun deleteDownloadedPlaylist(playlistId: String) {
-        viewModelScope.launch(vmErrorHandler) {
-            offlineDownloadManager.deleteDownloadedPlaylist(playlistId)
-            showNotice("Playlist download removed")
-        }
     }
 
     fun deleteDownloads(tracks: List<QueueTrack>) {

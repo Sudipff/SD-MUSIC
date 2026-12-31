@@ -76,11 +76,6 @@ fun PlaylistDetailScreen(
     onSavePlaylist: (MusicPlaylistDetails, List<QueueTrack>) -> Unit = { _, _ -> },
     onAddToPlaylist: (QueueTrack) -> Unit = {},
     onOpenTrackMenu: ((QueueTrack) -> Unit)? = null,
-    onDownloadAll: ((List<QueueTrack>) -> Unit)? = null,
-    onDownloadPlaylist: ((playlistId: String, title: String, tracks: List<QueueTrack>, author: String?, thumbnail: String) -> Unit)? = null,
-    onPausePlaylistDownload: ((playlistId: String) -> Unit)? = null,
-    onResumePlaylistDownload: ((playlistId: String) -> Unit)? = null,
-    onCancelPlaylistDownload: ((playlistId: String) -> Unit)? = null,
     scrollToActiveTrackToken: Int = 0
 ) {
     val headerBlurState = rememberBackdropBlurState()
@@ -136,25 +131,6 @@ fun PlaylistDetailScreen(
         val fallback = playlistDetails?.thumbnail.orEmpty()
         filteredTracks.map { it.toQueueTrack(fallbackThumbnail = fallback) }
     }
-
-    val resolvedPlaylistId = remember(playlistDetails?.playlistId, playlistDetails?.title, titleHint) {
-        playlistDetails?.playlistId?.takeIf { it.isNotBlank() }
-            ?: "pl_${(playlistDetails?.title ?: titleHint ?: "playlist").lowercase().hashCode()}"
-    }
-    val playlistDownloadStatus = remember(queueTracksAll, offlineIds, downloadTasks) {
-        computePlaylistDownloadStatus(
-            trackIds = queueTracksAll.map { it.videoId },
-            offlineIds = offlineIds,
-            downloadTasks = downloadTasks
-        )
-    }
-    val allDownloaded = playlistDownloadStatus.state == PlaylistDownloadState.COMPLETED
-    val isDownloadingAny = remember(queueTracksAll, downloadProgress, playlistDownloadStatus) {
-        playlistDownloadStatus.state == PlaylistDownloadState.DOWNLOADING ||
-            playlistDownloadStatus.state == PlaylistDownloadState.QUEUED ||
-            queueTracksAll.any { it.videoId in downloadProgress }
-    }
-    var showConfirmCancelPlaylistDl by remember { mutableStateOf(false) }
 
     val iconTint = if (isDark) Color.White else Color(0xFF0F172A)
 
@@ -300,34 +276,8 @@ fun PlaylistDetailScreen(
                                         },
                                         canPlay = queueTracksAll.isNotEmpty(),
                                         canShuffle = queueTracksAll.size > 1,
-                                        allDownloaded = allDownloaded,
-                                        isDownloadingAny = isDownloadingAny,
-                                        playlistDownloadStatus = playlistDownloadStatus,
                                         onPlay = { onPlayTracks(queueTracksAll, 0) },
-                                        onShuffle = { onPlayTracks(queueTracksAll.shuffled(), 0) },
-                                        onDownloadAll = when {
-                                            onDownloadPlaylist != null -> {
-                                                {
-                                                    onDownloadPlaylist(
-                                                        resolvedPlaylistId,
-                                                        playlistDetails.title.ifBlank { titleHint ?: "Playlist" },
-                                                        queueTracksAll,
-                                                        playlistDetails.author,
-                                                        playlistDetails.thumbnail
-                                                    )
-                                                }
-                                            }
-                                            onDownloadAll != null -> {
-                                                { onDownloadAll(queueTracksAll) }
-                                            }
-                                            else -> null
-                                        },
-                                        onPauseDownloadAll = onPausePlaylistDownload?.let { cb ->
-                                            { cb(resolvedPlaylistId) }
-                                        },
-                                        onResumeDownloadAll = onResumePlaylistDownload?.let { cb ->
-                                            { cb(resolvedPlaylistId) }
-                                        }
+                                        onShuffle = { onPlayTracks(queueTracksAll.shuffled(), 0) }
                                     )
                                 }
 
@@ -508,53 +458,6 @@ fun PlaylistDetailScreen(
                                 },
                                 modifier = Modifier.testTag("playlist_detail_save_playlist_item")
                             )
-                            if ((onDownloadPlaylist != null || onDownloadAll != null) && queueTracksAll.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(if (allDownloaded) "All Downloaded" else "Download All") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    enabled = !allDownloaded && !isDownloadingAny,
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (onDownloadPlaylist != null) {
-                                            onDownloadPlaylist(
-                                                resolvedPlaylistId,
-                                                playlistDetails.title.ifBlank { titleHint ?: "Playlist" },
-                                                queueTracksAll,
-                                                playlistDetails.author,
-                                                playlistDetails.thumbnail
-                                            )
-                                        } else {
-                                            onDownloadAll?.invoke(queueTracksAll)
-                                        }
-                                    }
-                                )
-                            }
-                            if (onCancelPlaylistDownload != null &&
-                                (playlistDownloadStatus.state == PlaylistDownloadState.DOWNLOADING ||
-                                    playlistDownloadStatus.state == PlaylistDownloadState.QUEUED ||
-                                    playlistDownloadStatus.state == PlaylistDownloadState.PAUSED)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Cancel Playlist Download") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Cancel,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        showConfirmCancelPlaylistDl = true
-                                    }
-                                )
-                            }
                             if (queueTracksAll.size > 1) {
                                 DropdownMenuItem(
                                     text = { Text("Shuffle Play") },
@@ -576,29 +479,5 @@ fun PlaylistDetailScreen(
             } else null,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-
-        if (showConfirmCancelPlaylistDl) {
-            AlertDialog(
-                onDismissRequest = { showConfirmCancelPlaylistDl = false },
-                title = { Text("Cancel playlist download?") },
-                text = { Text("Pending downloads for \"${playlistDetails?.title ?: titleHint ?: "this playlist"}\" will be stopped and removed from the queue.") },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showConfirmCancelPlaylistDl = false
-                            onCancelPlaylistDownload?.invoke(resolvedPlaylistId)
-                        },
-                        modifier = Modifier.testTag("confirm_cancel_playlist_dl_button")
-                    ) {
-                        Text("Cancel Downloads", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showConfirmCancelPlaylistDl = false }) {
-                        Text("Keep")
-                    }
-                }
-            )
-        }
     }
 }

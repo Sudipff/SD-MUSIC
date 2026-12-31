@@ -25,7 +25,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import android.os.Build
 import android.view.WindowManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +44,12 @@ import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.model.AnalyticsCalendarDay
 import com.sdmusic.app.data.model.AnalyticsMusicRatio
 import com.sdmusic.app.data.model.ListeningAnalyticsSnapshot
+import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
+import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
+import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
+import com.sdmusic.app.ui.theme.GlassContrastIcon
+import com.sdmusic.app.ui.theme.GlossyGlassSurface
+import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -631,29 +639,65 @@ fun ListeningReceiptDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow, view) {
             dialogWindow?.let { win ->
                 win.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT
                 )
                 win.setBackgroundDrawableResource(android.R.color.transparent)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                @Suppress("DEPRECATION")
+                win.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isStatusBarContrastEnforced = false
+                    win.isNavigationBarContrastEnforced = false
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                WindowCompat.getInsetsController(win, view).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
             }
+            onDispose { }
         }
+        val headerTextShadow = rememberGlassTextShadow(isDark = true)
+        val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val safeBottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+        val systemBottomInset = maxOf(navBottomInset, safeBottomInset)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(backdropBrush)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                    )
+                )
                 .testTag("analytics_receipt_dialog")
         ) {
             val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 540.dp
+            val stackPortraitButtons = maxWidth < 330.dp || LocalDensity.current.fontScale >= 1.25f
+            val pinnedBottomPad = if (isLandscapeCompact) {
+                maxOf(systemBottomInset + 10.dp, 18.dp)
+            } else {
+                maxOf(systemBottomInset + 22.dp, 56.dp)
+            }
             val receiptMaxWidth = if (maxWidth >= 600.dp) 460.dp else 420.dp
             val receiptHPad = if (maxWidth < 360.dp) 10.dp else 18.dp
-            val paperContentHPad = if (maxWidth < 360.dp) 16.dp else 22.dp
-            val paperContentVPad = if (isLandscapeCompact) 18.dp else 26.dp
+            val paperContentHPad = if (maxWidth < 360.dp) 14.dp else 20.dp
+            val paperContentVPad = if (isLandscapeCompact) 14.dp else 18.dp
 
             val paperContent: @Composable BoxScope.() -> Unit = {
                 coil.compose.AsyncImage(
@@ -673,13 +717,13 @@ fun ListeningReceiptDialog(
                     item(key = "header") {
                         Text(
                             text = "SD MUSIC",
-                            fontSize = 32.sp,
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = (-0.5).sp,
                             color = ink,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = periodUpper,
                             fontFamily = FontFamily.Monospace,
@@ -687,7 +731,7 @@ fun ListeningReceiptDialog(
                             letterSpacing = 0.8.sp,
                             color = inkSoft
                         )
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(14.dp))
                         Text(
                             text = orderLabel,
                             fontFamily = FontFamily.Monospace,
@@ -747,7 +791,7 @@ fun ListeningReceiptDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 5.dp),
+                                    .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Text(
@@ -808,7 +852,7 @@ fun ListeningReceiptDialog(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(14.dp))
                         Text(
                             text = "THANK YOU FOR LISTENING!",
                             fontFamily = FontFamily.Monospace,
@@ -821,7 +865,7 @@ fun ListeningReceiptDialog(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth(0.76f)
-                                .height(48.dp)
+                                .height(44.dp)
                         ) {
                             if (barcodeTotalUnits <= 0f) return@Canvas
                             val unitPx = size.width / barcodeTotalUnits
@@ -838,7 +882,7 @@ fun ListeningReceiptDialog(
                                 x += w + unitPx * 1.15f
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = "sdmusic.app",
                             fontFamily = FontFamily.Monospace,
@@ -851,65 +895,149 @@ fun ListeningReceiptDialog(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top bar: down chevron + centered title (always visible and safe from cutouts)
+                // Pinned top header: Home-style liquid glass Close chip + title
+                if (isLandscapeCompact) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        GlossyGlassSurface(
+                            shape = CircleShape,
+                            shadowElevation = 10.dp,
+                            frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                            specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
+                            forceDarkGlass = true,
+                            blurRadius = GLASS_BLUR_RADIUS,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("analytics_receipt_close_button")
+                            ) {
+                                GlassContrastIcon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Close receipt",
+                                    tint = Color.White,
+                                    isDark = true,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Share your receipt",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.sp,
+                                shadow = headerTextShadow
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 58.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp)
+                            .heightIn(min = 52.dp)
+                    ) {
+                        GlossyGlassSurface(
+                            shape = CircleShape,
+                            shadowElevation = 10.dp,
+                            frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                            specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
+                            forceDarkGlass = true,
+                            blurRadius = GLASS_BLUR_RADIUS,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("analytics_receipt_close_button")
+                            ) {
+                                GlassContrastIcon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Close receipt",
+                                    tint = Color.White,
+                                    isDark = true,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Share your receipt",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                shadow = headerTextShadow
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 58.dp)
+                        )
+                    }
+                }
+
+                // Scrollable receipt paper fills remaining vertical space between top header & pinned bottom buttons
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (isLandscapeCompact) 16.dp else receiptHPad,
+                            end = if (isLandscapeCompact) 16.dp else receiptHPad,
+                            top = 4.dp,
+                            bottom = if (isLandscapeCompact) 4.dp else 8.dp
+                        ),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = receiptMaxWidth)
+                            .fillMaxWidth()
+                            .testTag("analytics_receipt_paper"),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFEDEDEF),
+                        shadowElevation = if (isLandscapeCompact) 14.dp else 18.dp
+                    ) {
+                        Box(content = paperContent)
+                    }
+                }
+
+                // Pinned bottom action bar: Save image (Download) and Share raised clearly above nav bar / bottom edge
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (isLandscapeCompact) 48.dp else 56.dp)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .padding(
+                            start = if (isLandscapeCompact) 16.dp else 14.dp,
+                            end = if (isLandscapeCompact) 16.dp else 14.dp,
+                            top = if (isLandscapeCompact) 4.dp else 6.dp,
+                            bottom = pinnedBottomPad
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(48.dp)
-                            .testTag("analytics_receipt_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Close receipt",
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Text(
-                        text = "Share your receipt",
-                        fontSize = if (isLandscapeCompact) 16.sp else 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 56.dp)
-                    )
-                }
-
-                if (isLandscapeCompact) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .widthIn(max = receiptMaxWidth),
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFEDEDEF),
-                            shadowElevation = 14.dp
-                        ) {
-                            Box(content = paperContent)
-                        }
+                    if (!isLandscapeCompact && stackPortraitButtons) {
                         Column(
                             modifier = Modifier
-                                .widthIn(min = 164.dp, max = 220.dp)
-                                .padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                                .widthIn(max = receiptMaxWidth)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             ReceiptActionButtons(
@@ -920,38 +1048,12 @@ fun ListeningReceiptDialog(
                                 stackVertically = true
                             )
                         }
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = receiptHPad, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .widthIn(max = receiptMaxWidth)
-                                .fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFEDEDEF),
-                            shadowElevation = 18.dp
-                        ) {
-                            Box(content = paperContent)
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    } else {
                         Row(
                             modifier = Modifier
                                 .widthIn(max = receiptMaxWidth)
                                 .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ReceiptActionButtons(
@@ -978,11 +1080,13 @@ private fun ReceiptActionButtons(
     stackVertically: Boolean
 ) {
     val busy = isSaving || isSharing
+    val buttonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
     val saveButton: @Composable (Modifier) -> Unit = { mod ->
         OutlinedButton(
             onClick = onSaveImage,
             enabled = !busy,
             shape = CircleShape,
+            contentPadding = buttonContentPadding,
             border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.38f)),
             colors = ButtonDefaults.outlinedButtonColors(
                 containerColor = Color.Transparent,
@@ -1006,8 +1110,15 @@ private fun ReceiptActionButtons(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(7.dp))
-            Text("Save image", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Save image",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
     val shareButton: @Composable (Modifier) -> Unit = { mod ->
@@ -1015,6 +1126,7 @@ private fun ReceiptActionButtons(
             onClick = onShareReceipt,
             enabled = !busy,
             shape = CircleShape,
+            contentPadding = buttonContentPadding,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color.White,
                 contentColor = Color(0xFF111827),
@@ -1038,8 +1150,15 @@ private fun ReceiptActionButtons(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(7.dp))
-            Text("Share", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Share",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 

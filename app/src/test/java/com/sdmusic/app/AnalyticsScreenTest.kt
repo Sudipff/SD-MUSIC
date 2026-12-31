@@ -1,11 +1,27 @@
 package com.sdmusic.app
 
+import android.app.Application
+import android.content.Intent
+import android.os.Build
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.model.AnalyticsTimeRange
 import com.sdmusic.app.data.model.HistoryEntry
@@ -15,15 +31,24 @@ import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
+import com.sdmusic.app.ui.components.ListeningReceiptDialog
+import com.sdmusic.app.ui.components.ReceiptImageExporter
 import com.sdmusic.app.ui.screens.AnalyticsScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import android.os.Looper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.ZoneId
@@ -257,11 +282,206 @@ class AnalyticsScreenTest {
         composeRule.onNodeWithTag("analytics_period_prev").performClick()
         assertEquals(1, steppedDelta)
 
-        // Open listening receipt dialog
+        // Open listening receipt dialog & verify action buttons stay comfortably within root bounds
         composeRule.onNodeWithTag("analytics_header_receipt_button").performClick()
         composeRule.onNodeWithTag("analytics_receipt_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_receipt_save_button").assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_receipt_share_confirm_button").assertIsDisplayed()
+        val dialogBounds = composeRule.onNodeWithTag("analytics_receipt_dialog").getUnclippedBoundsInRoot()
+        val closeBounds = composeRule.onNodeWithTag("analytics_receipt_close_button").getUnclippedBoundsInRoot()
+        val paperBounds = composeRule.onNodeWithTag("analytics_receipt_paper").getUnclippedBoundsInRoot()
+        val saveBounds = composeRule.onNodeWithTag("analytics_receipt_save_button").getUnclippedBoundsInRoot()
+        val shareBounds = composeRule.onNodeWithTag("analytics_receipt_share_confirm_button").getUnclippedBoundsInRoot()
+        assertTrue(closeBounds.left >= dialogBounds.left && closeBounds.right <= dialogBounds.right)
+        assertTrue(saveBounds.left >= dialogBounds.left && saveBounds.right <= dialogBounds.right)
+        assertTrue(saveBounds.bottom <= dialogBounds.bottom)
+        assertTrue("Save button should be pinned at bottom below paper", saveBounds.top >= paperBounds.bottom && saveBounds.top > closeBounds.bottom)
+        assertTrue("Save button should stay anchored in lower half with safe bottom margin", saveBounds.bottom >= dialogBounds.bottom - 140.dp && saveBounds.bottom <= dialogBounds.bottom - 48.dp)
+        assertTrue(shareBounds.left >= dialogBounds.left && shareBounds.right <= dialogBounds.right)
+        assertTrue(shareBounds.bottom <= dialogBounds.bottom)
+        assertTrue("Share button should be pinned at bottom below paper", shareBounds.top >= paperBounds.bottom && shareBounds.top > closeBounds.bottom)
+        assertTrue("Share button should stay anchored in lower half with safe bottom margin", shareBounds.bottom >= dialogBounds.bottom - 140.dp && shareBounds.bottom <= dialogBounds.bottom - 48.dp)
+
         composeRule.onNodeWithTag("analytics_receipt_close_button").performClick()
+    }
+
+    @Test
+    fun analyticsTracks_ignoreQuickTapAndPlayOnlyAfterLongHold() {
+        val snap = ListeningAnalyticsEngine.compute(
+            events = sampleEvents(),
+            historyFallback = emptyList(),
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = ts(0, 18, 0),
+            zoneId = zone
+        )
+        var playedTrackId: String? = null
+        var menuTrackId: String? = null
+
+        composeRule.setContent {
+            SdMusicTheme {
+                AnalyticsScreen(
+                    snapshot = snap,
+                    offlineIds = emptySet(),
+                    onBack = {},
+                    onSelectRange = {},
+                    onStepPeriod = {},
+                    onPlayTrack = { playedTrackId = it.videoId },
+                    onOpenTrackMenu = { menuTrackId = it.videoId },
+                    onArtistClick = {},
+                    onAlbumClick = {}
+                )
+            }
+        }
+
+        // 1. Hero poster: quick tap & short 800ms hold must NOT play
+        composeRule.onNodeWithTag("analytics_hero_poster").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertNull(playedTrackId)
+
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNodeWithTag("analytics_hero_poster").performTouchInput { down(center) }
+            composeRule.mainClock.advanceTimeBy(800L)
+            composeRule.onNodeWithTag("analytics_hero_poster").performTouchInput { up() }
+            composeRule.mainClock.advanceTimeByFrame()
+            assertNull(playedTrackId)
+
+            // Hero poster: 2.3s hold DOES play automatically while held
+            composeRule.onNodeWithTag("analytics_hero_poster").performTouchInput { down(center) }
+            composeRule.mainClock.advanceTimeBy(2300L)
+            composeRule.onNodeWithTag("analytics_hero_poster").performTouchInput { up() }
+            composeRule.mainClock.advanceTimeByFrame()
+            assertEquals("v1", playedTrackId)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        // 2. Recently played row: quick tap does nothing, 2.3s hold plays
+        playedTrackId = null
+        composeRule.onNode(hasScrollToKeyAction()).performScrollToKey("recently_played")
+        composeRule.waitForIdle()
+        val recentRow = composeRule.onAllNodesWithTag("analytics_recent_row_v2")[0]
+        recentRow.performScrollTo()
+        recentRow.performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertNull(playedTrackId)
+
+        try {
+            composeRule.mainClock.autoAdvance = false
+            recentRow.performTouchInput { down(center) }
+            composeRule.mainClock.advanceTimeBy(2300L)
+            recentRow.performTouchInput { up() }
+            composeRule.mainClock.advanceTimeByFrame()
+            assertEquals("v2", playedTrackId)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        // 3. Top tracks row: quick tap does nothing, 2.3s hold plays, overflow menu still single-tap
+        playedTrackId = null
+        composeRule.onNode(hasScrollToKeyAction()).performScrollToKey("top_tracks")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("analytics_top_track_row_v3").performScrollTo()
+        composeRule.onNodeWithTag("analytics_top_track_row_v3").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertNull(playedTrackId)
+
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNodeWithTag("analytics_top_track_row_v3").performTouchInput { down(center) }
+            composeRule.mainClock.advanceTimeBy(2300L)
+            composeRule.onNodeWithTag("analytics_top_track_row_v3").performTouchInput { up() }
+            composeRule.mainClock.advanceTimeByFrame()
+            assertEquals("v3", playedTrackId)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        composeRule.onAllNodesWithContentDescription("More options for Apna Bana Le").onLast().performClick()
+        assertEquals("v3", menuTrackId)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xxhdpi")
+    fun listeningReceipt_compactPortraitKeepsAllButtonsInsideScreenBounds() {
+        val snap = ListeningAnalyticsEngine.compute(
+            events = sampleEvents(),
+            historyFallback = emptyList(),
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = ts(0, 18, 0),
+            zoneId = zone
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(320.dp, 640.dp)) {
+                    ListeningReceiptDialog(
+                        snapshot = snap,
+                        userName = "SD Listener",
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+
+        val dialogBounds = composeRule.onNodeWithTag("analytics_receipt_dialog").getUnclippedBoundsInRoot()
+        val paperBounds = composeRule.onNodeWithTag("analytics_receipt_paper").getUnclippedBoundsInRoot()
+        val saveBounds = composeRule.onNodeWithTag("analytics_receipt_save_button").getUnclippedBoundsInRoot()
+        val shareBounds = composeRule.onNodeWithTag("analytics_receipt_share_confirm_button").getUnclippedBoundsInRoot()
+        val closeBounds = composeRule.onNodeWithTag("analytics_receipt_close_button").getUnclippedBoundsInRoot()
+
+        assertTrue(closeBounds.left >= dialogBounds.left && closeBounds.right <= dialogBounds.right)
+        assertTrue(saveBounds.left >= dialogBounds.left && saveBounds.right <= dialogBounds.right)
+        assertTrue(saveBounds.bottom <= dialogBounds.bottom)
+        assertTrue(saveBounds.top >= paperBounds.bottom && saveBounds.top > closeBounds.bottom)
+        assertTrue(shareBounds.left >= dialogBounds.left && shareBounds.right <= dialogBounds.right)
+        assertTrue(shareBounds.bottom <= dialogBounds.bottom - 48.dp)
+        assertTrue(shareBounds.top >= paperBounds.bottom && shareBounds.top > closeBounds.bottom)
+        assertTrue(shareBounds.bottom >= dialogBounds.bottom - 140.dp)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun receiptImageExporter_sharesOnlyPngImageWithoutExtraText() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val snap = ListeningAnalyticsEngine.compute(
+            events = sampleEvents(),
+            historyFallback = emptyList(),
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = ts(0, 18, 0),
+            zoneId = zone
+        )
+        val deferred = CompletableDeferred<Result<Unit>>()
+        CoroutineScope(Dispatchers.IO).launch {
+            deferred.complete(
+                ReceiptImageExporter.shareReceiptImage(
+                    context = context,
+                    snapshot = snap,
+                    userName = "SD Listener"
+                )
+            )
+        }
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (!deferred.isCompleted && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("shareReceiptImage did not complete in time", deferred.isCompleted)
+        val result = deferred.getCompleted()
+        assertTrue("Expected shareReceiptImage success, got ${result.exceptionOrNull()}", result.isSuccess)
+
+        val startedChooser = Shadows.shadowOf(context).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, startedChooser?.action)
+        val targetIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            startedChooser?.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            startedChooser?.getParcelableExtra(Intent.EXTRA_INTENT)
+        }
+        assertEquals(Intent.ACTION_SEND, targetIntent?.action)
+        assertEquals("image/png", targetIntent?.type)
+        assertTrue(targetIntent?.hasExtra(Intent.EXTRA_STREAM) == true)
+        assertFalse("Must NOT attach separate EXTRA_TEXT when sharing receipt image", targetIntent?.hasExtra(Intent.EXTRA_TEXT) == true)
     }
 }

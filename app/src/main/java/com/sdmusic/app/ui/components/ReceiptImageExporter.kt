@@ -1,5 +1,6 @@
 package com.sdmusic.app.ui.components
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -304,10 +305,9 @@ object ReceiptImageExporter {
     suspend fun shareReceiptImage(
         context: Context,
         snapshot: ListeningAnalyticsSnapshot,
-        userName: String,
-        fallbackText: String
-    ) = withContext(Dispatchers.IO) {
-        val shareIntent = runCatching {
+        userName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
             val bmp = renderReceiptBitmap(context, snapshot, userName)
             val cacheDir = File(context.cacheDir, "shared_receipts").apply { mkdirs() }
             val file = File(cacheDir, "sd_music_receipt.png")
@@ -323,22 +323,19 @@ object ReceiptImageExporter {
                 "${context.packageName}.fileprovider",
                 file
             )
-            Intent(Intent.ACTION_SEND).apply {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_TEXT, fallbackText)
+                clipData = ClipData.newRawUri("Listening Receipt", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-        }.getOrElse {
-            Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "SD Music Listening Receipt")
-                putExtra(Intent.EXTRA_TEXT, fallbackText)
-            }
-        }
-        withContext(Dispatchers.Main) {
-            runCatching {
-                context.startActivity(Intent.createChooser(shareIntent, "Share your receipt"))
+            withContext(Dispatchers.Main) {
+                val chooser = Intent.createChooser(shareIntent, "Share your receipt").apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(chooser)
             }
         }
     }
