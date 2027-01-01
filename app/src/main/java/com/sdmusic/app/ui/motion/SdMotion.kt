@@ -4,11 +4,14 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import android.view.Window
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -24,23 +27,59 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 
 /**
  * Centralized physics-based motion tokens and adaptive transition builders.
@@ -231,6 +270,32 @@ object SdMotion {
         animationSpec = tween(150, easing = EmphasizedAccelerate)
     )
 
+    fun overlaySearchEnterTransition(reducedMotion: Boolean = false): EnterTransition {
+        if (reducedMotion) return fadeIn(tween(120))
+        return slideInVertically(
+            animationSpec = tween(durationMillis = 270, easing = EmphasizedDecelerate),
+            initialOffsetY = { fullHeight -> (fullHeight * 0.06f).toInt() }
+        ) + fadeIn(
+            animationSpec = tween(durationMillis = 210, easing = StandardEasing)
+        ) + scaleIn(
+            animationSpec = tween(durationMillis = 270, easing = EmphasizedDecelerate),
+            initialScale = 0.98f
+        )
+    }
+
+    fun overlaySearchExitTransition(reducedMotion: Boolean = false): ExitTransition {
+        if (reducedMotion) return fadeOut(tween(100))
+        return slideOutVertically(
+            animationSpec = tween(durationMillis = 210, easing = EmphasizedAccelerate),
+            targetOffsetY = { fullHeight -> (fullHeight * 0.06f).toInt() }
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = 160, easing = EmphasizedAccelerate)
+        ) + scaleOut(
+            animationSpec = tween(durationMillis = 210, easing = EmphasizedAccelerate),
+            targetScale = 0.98f
+        )
+    }
+
     fun isReducedMotionEnabled(context: Context): Boolean = runCatching {
         val scale = Settings.Global.getFloat(
             context.contentResolver,
@@ -356,4 +421,217 @@ fun Modifier.springTouchScale(
                 }
             }
         }
+}
+
+val LocalSdDialogRequestDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * Material 3 dialog with smooth spring/emphasized scale + fade enter and exit transitions.
+ * Child confirm/dismiss buttons can invoke [LocalSdDialogRequestDismiss] to play the exit
+ * animation cleanly before [onDismissRequest] unmounts the dialog.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SdAnimatedAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: @Composable (() -> Unit)? = null,
+    icon: @Composable (() -> Unit)? = null,
+    title: @Composable (() -> Unit)? = null,
+    text: @Composable (() -> Unit)? = null,
+    shape: Shape = AlertDialogDefaults.shape,
+    containerColor: Color = AlertDialogDefaults.containerColor,
+    iconContentColor: Color = AlertDialogDefaults.iconContentColor,
+    titleContentColor: Color = AlertDialogDefaults.titleContentColor,
+    textContentColor: Color = AlertDialogDefaults.textContentColor,
+    tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
+    properties: DialogProperties = DialogProperties()
+) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val visibilityState = remember { MutableTransitionState(false) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        visibilityState.targetState = true
+    }
+
+    val requestDismiss: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            visibilityState.targetState = false
+        }
+    }
+
+    LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
+        if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
+            onDismissRequest()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = requestDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = properties.dismissOnBackPress,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            securePolicy = properties.securePolicy
+        )
+    ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow, view) {
+            dialogWindow?.let { win ->
+                win.setWindowAnimations(0)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                win.setBackgroundDrawableResource(android.R.color.transparent)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+            onDispose { }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                .imePadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = fadeIn(
+                    animationSpec = tween(
+                        durationMillis = if (reducedMotion) 100 else 200,
+                        easing = SdMotion.StandardEasing
+                    )
+                ),
+                exit = fadeOut(
+                    animationSpec = tween(
+                        durationMillis = if (reducedMotion) 90 else 160,
+                        easing = SdMotion.EmphasizedAccelerate
+                    )
+                ),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = properties.dismissOnClickOutside,
+                            onClick = requestDismiss
+                        )
+                )
+            }
+
+            val cardEnter = if (reducedMotion) {
+                fadeIn(tween(110))
+            } else {
+                scaleIn(
+                    animationSpec = tween(durationMillis = 250, easing = SdMotion.EmphasizedDecelerate),
+                    initialScale = 0.88f
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 190, easing = SdMotion.StandardEasing)
+                )
+            }
+            val cardExit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else {
+                scaleOut(
+                    animationSpec = tween(durationMillis = 180, easing = SdMotion.EmphasizedAccelerate),
+                    targetScale = 0.90f
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 140, easing = SdMotion.EmphasizedAccelerate)
+                )
+            }
+
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = cardEnter,
+                exit = cardExit
+            ) {
+                CompositionLocalProvider(LocalSdDialogRequestDismiss provides requestDismiss) {
+                    Surface(
+                        shape = shape,
+                        color = containerColor,
+                        tonalElevation = tonalElevation,
+                        shadowElevation = 12.dp,
+                        modifier = modifier
+                            .padding(horizontal = 24.dp, vertical = 16.dp)
+                            .widthIn(min = 280.dp, max = 560.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            if (icon != null) {
+                                CompositionLocalProvider(LocalContentColor provides iconContentColor) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        icon()
+                                    }
+                                }
+                            }
+                            if (title != null) {
+                                CompositionLocalProvider(LocalContentColor provides titleContentColor) {
+                                    ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = if (text != null) 16.dp else 24.dp),
+                                            contentAlignment = if (icon != null) Alignment.Center else Alignment.CenterStart
+                                        ) {
+                                            title()
+                                        }
+                                    }
+                                }
+                            }
+                            if (text != null) {
+                                CompositionLocalProvider(LocalContentColor provides textContentColor) {
+                                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .padding(bottom = 24.dp)
+                                        ) {
+                                            text()
+                                        }
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.align(Alignment.End)) {
+                                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
+                                    ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            dismissButton?.invoke()
+                                            confirmButton()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

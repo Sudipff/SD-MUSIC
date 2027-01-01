@@ -392,7 +392,7 @@ data class UserPreferencesDoc(
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
     val strictPlaylistMatch: Boolean = true,
-    val keepPlaybackWhenAppClosed: Boolean = false,
+    val keepPlaybackWhenAppClosed: Boolean = true,
     val mainLyricsProvider: String = LyricsProviderPreference.AUTO.value,
     val skipSilenceEnabled: Boolean = false,
     val displayName: String? = null,

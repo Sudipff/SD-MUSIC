@@ -74,6 +74,8 @@ import com.sdmusic.app.data.update.AppNotificationUiState
 import com.sdmusic.app.ui.components.RouteSkeletonLoader
 import com.sdmusic.app.ui.components.RouteSkeletonSpec
 import com.sdmusic.app.ui.components.SkeletonRouteKey
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.isSdDarkTheme
@@ -325,7 +327,7 @@ fun NotificationScreen(
     }
 
     selectedDetailItem?.let { item ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { selectedDetailItem = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = {
@@ -395,7 +397,8 @@ fun NotificationScreen(
                 null
             },
             confirmButton = {
-                TextButton(onClick = { selectedDetailItem = null }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { selectedDetailItem = null } }) {
                     Text(stringResource(R.string.notification_close))
                 }
             }

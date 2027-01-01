@@ -772,14 +772,7 @@ private fun GaanaTrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val durText = formatDurationSec(track.durationSeconds)
-                val sizeLabel = remember(track.trackId, track.durationSeconds, preferredBitrateKbps) {
-                    com.sdmusic.app.data.model.resolveDisplayAudioSizeText(
-                        videoId = "gn_${track.trackId}",
-                        durationSeconds = track.durationSeconds,
-                        preferredBitrateKbps = preferredBitrateKbps
-                    )
-                }
-                val subtitle = listOf(track.artists, track.album, durText, sizeLabel)
+                val subtitle = listOf(track.artists, track.album, durText)
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
                 if (subtitle.isNotBlank()) {

@@ -658,6 +658,7 @@ fun PlaylistSearchFullScreenOverlay(
     emptyPlaylistMessage: String = "This playlist has no tracks yet.",
     hasAnyPlaylistTracks: Boolean = true,
     maxContentWidth: Dp = Dp.Unspecified,
+    backHandlerEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
@@ -677,7 +678,7 @@ fun PlaylistSearchFullScreenOverlay(
         }
     }
 
-    BackHandler(enabled = true) {
+    BackHandler(enabled = backHandlerEnabled) {
         keyboardController?.hide()
         onClose()
     }

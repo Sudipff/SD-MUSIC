@@ -1,6 +1,7 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +90,8 @@ fun PlaylistDetailScreen(
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
     val headerScrollFraction = rememberHeaderScrollFraction(listState)
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
     val density = LocalDensity.current
     val isDark = isSdDarkTheme()
     val baseBgColor = MaterialTheme.colorScheme.background
@@ -353,22 +357,6 @@ fun PlaylistDetailScreen(
                                             )
                                         }
 
-                                        val sizeLabel = remember(
-                                            track.videoId,
-                                            track.durationSeconds,
-                                            offlineSizesById,
-                                            knownStreamSizesById,
-                                            preferredBitrateKbps
-                                        ) {
-                                            resolveDisplayAudioSizeText(
-                                                videoId = track.videoId,
-                                                durationSeconds = track.durationSeconds,
-                                                offlineSizesById = offlineSizesById,
-                                                knownStreamSizesById = knownStreamSizesById,
-                                                preferredBitrateKbps = preferredBitrateKbps
-                                            )
-                                        }
-
                                         ImmersivePlaylistTrackRow(
                                             title = track.title,
                                             artistSubtitle = asSearchItem.subtitle,
@@ -377,7 +365,6 @@ fun PlaylistDetailScreen(
                                             isDownloaded = track.videoId in offlineIds,
                                             downloadTask = downloadTasks[track.videoId],
                                             onClick = { onPlayTracks(filteredQueueTracks, index) },
-                                            sizeLabel = sizeLabel,
                                             rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                                             menuButton = {
                                                 if (onOpenTrackMenu != null) {
@@ -511,62 +498,61 @@ fun PlaylistDetailScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        if (isSearchOpen && playlistDetails != null) {
-            val fallbackThumb = playlistDetails.thumbnail
-            val searchItems = remember(
-                filteredTracks,
-                activeVideoId,
-                offlineIds,
-                downloadTasks,
-                fallbackThumb,
-                offlineSizesById,
-                knownStreamSizesById,
-                preferredBitrateKbps
-            ) {
-                filteredTracks.mapIndexed { idx, track ->
-                    PlaylistSearchTrackItem(
-                        key = "pls_${track.videoId}_$idx",
-                        videoId = track.videoId,
-                        title = track.title,
-                        artistSubtitle = track.artists.displayNames(),
-                        artworkUrl = track.thumbnail.ifBlank { fallbackThumb },
-                        isCurrent = activeVideoId == track.videoId,
-                        isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId],
-                        sizeLabel = resolveDisplayAudioSizeText(
+        AnimatedVisibility(
+            visible = isSearchOpen && playlistDetails != null,
+            enter = SdMotion.overlaySearchEnterTransition(reducedMotion),
+            exit = SdMotion.overlaySearchExitTransition(reducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val details = playlistDetails
+            if (details != null) {
+                val fallbackThumb = details.thumbnail
+                val searchItems = remember(
+                    filteredTracks,
+                    activeVideoId,
+                    offlineIds,
+                    downloadTasks,
+                    fallbackThumb
+                ) {
+                    filteredTracks.mapIndexed { idx, track ->
+                        PlaylistSearchTrackItem(
+                            key = "pls_${track.videoId}_$idx",
                             videoId = track.videoId,
-                            durationSeconds = track.durationSeconds,
-                            offlineSizesById = offlineSizesById,
-                            knownStreamSizesById = knownStreamSizesById,
-                            preferredBitrateKbps = preferredBitrateKbps
+                            title = track.title,
+                            artistSubtitle = track.artists.displayNames(),
+                            artworkUrl = track.thumbnail.ifBlank { fallbackThumb },
+                            isCurrent = activeVideoId == track.videoId,
+                            isDownloaded = track.videoId in offlineIds,
+                            downloadTask = downloadTasks[track.videoId]
                         )
-                    )
-                }
-            }
-            PlaylistSearchFullScreenOverlay(
-                searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
-                onClose = {
-                    isSearchOpen = false
-                    searchQuery = ""
-                },
-                items = searchItems,
-                hasAnyPlaylistTracks = visibleTracksAll.isNotEmpty(),
-                emptyFilteredMessage = "No matching tracks",
-                emptyPlaylistMessage = "No playable songs in this playlist",
-                maxContentWidth = responsive.detailMaxWidth,
-                onItemClick = { index ->
-                    onPlayTracks(filteredQueueTracks, index)
-                },
-                onItemMenuClick = { index ->
-                    val qt = filteredQueueTracks.getOrNull(index)
-                    if (qt != null && onOpenTrackMenu != null) {
-                        onOpenTrackMenu(qt)
-                    } else if (qt != null) {
-                        onAddToPlaylist(qt)
                     }
                 }
-            )
+                PlaylistSearchFullScreenOverlay(
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onClose = {
+                        isSearchOpen = false
+                        searchQuery = ""
+                    },
+                    items = searchItems,
+                    hasAnyPlaylistTracks = visibleTracksAll.isNotEmpty(),
+                    emptyFilteredMessage = "No matching tracks",
+                    emptyPlaylistMessage = "No playable songs in this playlist",
+                    maxContentWidth = responsive.detailMaxWidth,
+                    backHandlerEnabled = isSearchOpen,
+                    onItemClick = { index ->
+                        onPlayTracks(filteredQueueTracks, index)
+                    },
+                    onItemMenuClick = { index ->
+                        val qt = filteredQueueTracks.getOrNull(index)
+                        if (qt != null && onOpenTrackMenu != null) {
+                            onOpenTrackMenu(qt)
+                        } else if (qt != null) {
+                            onAddToPlaylist(qt)
+                        }
+                    }
+                )
+            }
         }
     }
 }

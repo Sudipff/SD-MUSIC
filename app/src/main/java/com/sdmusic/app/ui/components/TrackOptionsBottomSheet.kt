@@ -34,6 +34,8 @@ import com.sdmusic.app.data.model.DownloadTask
 import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import kotlin.math.roundToInt
 
@@ -138,17 +140,16 @@ fun TrackOptionsBottomSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val headerSubtitle = listOfNotNull(
-                        track.artist.takeIf { it.isNotBlank() },
-                        trackSizeLabel?.takeIf { it.isNotBlank() }
-                    ).joinToString(" · ")
-                    Text(
-                        text = headerSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val headerSubtitle = track.artist.trim()
+                    if (headerSubtitle.isNotBlank()) {
+                        Text(
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -465,7 +466,7 @@ fun TrackOptionsBottomSheet(
     }
 
     if (showConfirmRemoveDownload) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showConfirmRemoveDownload = false },
             modifier = Modifier.testTag("confirm_remove_download_dialog"),
             title = { Text(stringResource(R.string.confirm_remove_download_title), fontWeight = FontWeight.Bold) },
@@ -489,8 +490,9 @@ fun TrackOptionsBottomSheet(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showConfirmRemoveDownload = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showConfirmRemoveDownload = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("cancel_remove_download_button")
@@ -502,7 +504,7 @@ fun TrackOptionsBottomSheet(
     }
 
     if (showConfirmDeleteLyrics) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showConfirmDeleteLyrics = false },
             modifier = Modifier.testTag("confirm_delete_lyrics_dialog"),
             title = { Text(stringResource(R.string.confirm_delete_lyrics_title), fontWeight = FontWeight.Bold) },
@@ -526,8 +528,9 @@ fun TrackOptionsBottomSheet(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showConfirmDeleteLyrics = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showConfirmDeleteLyrics = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("cancel_delete_lyrics_button")
@@ -591,7 +594,7 @@ fun LyricsProviderPickerDialog(
     onSelect: (LyricsProviderPreference) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Main Lyrics Provider", fontWeight = FontWeight.Bold) },
         text = {
@@ -620,7 +623,8 @@ fun LyricsProviderPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) { Text("Close") }
         }
     )
 }
@@ -635,7 +639,7 @@ fun SleepTimerDialog(
     onDismiss: () -> Unit
 ) {
     val presets = listOf(5, 10, 15, 30, 45, 60)
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Sleep Timer", fontWeight = FontWeight.Bold) },
         text = {
@@ -685,7 +689,8 @@ fun SleepTimerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) { Text("Close") }
         }
     )
 }
@@ -700,7 +705,7 @@ fun PlaybackSpeedPitchDialog(
     var speed by remember(initialSpeed) { mutableFloatStateOf(initialSpeed) }
     var pitch by remember(initialPitch) { mutableFloatStateOf(initialPitch) }
 
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Playback Speed & Pitch", fontWeight = FontWeight.Bold) },
         text = {
@@ -745,7 +750,8 @@ fun PlaybackSpeedPitchDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) { Text("Done") }
         },
         dismissButton = {
             TextButton(
@@ -872,7 +878,7 @@ fun CreatePlaylistDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
@@ -892,7 +898,8 @@ fun CreatePlaylistDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) { Text("Cancel") }
         }
     )
 }

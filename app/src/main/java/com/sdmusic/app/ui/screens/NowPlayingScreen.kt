@@ -1301,6 +1301,8 @@ fun NowPlayingScreen(
             AudioOutputBottomSheet(
                 options = audioOutputOptions,
                 activeOptionKey = outputDevice.activeOptionKey,
+                volume = if (playerState.isMuted) 0f else playerState.volume,
+                isMuted = playerState.isMuted,
                 onSelectOption = { option ->
                     SdMusicPlaybackService.setPreferredAudioOutputDevice(option.deviceInfo, option.key)
                     outputDevice = OutputDeviceDisplay(
@@ -1310,6 +1312,9 @@ fun NowPlayingScreen(
                     )
                     showAudioOutputSheet = false
                 },
+                onVolumeChange = onSetVolume,
+                onVolumeChangeFinished = onVolumeChangeFinished,
+                onToggleMute = onToggleMute,
                 onDismiss = { showAudioOutputSheet = false }
             )
         }
@@ -1321,14 +1326,17 @@ fun NowPlayingScreen(
 private fun AudioOutputBottomSheet(
     options: List<AudioOutputOption>,
     activeOptionKey: String,
+    volume: Float,
+    isMuted: Boolean,
     onSelectOption: (AudioOutputOption) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeChangeFinished: () -> Unit,
+    onToggleMute: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isDark = com.sdmusic.app.ui.theme.isSdDarkTheme()
-    val sheetBg = if (isDark) Color(0xFF14171B) else Color(0xFFF8FAFC)
-    val primaryText = if (isDark) Color(0xFFF8FAFC) else Color(0xFF090F1E)
-    val secondaryText = if (isDark) Color(0xFFA1A8B3) else Color(0xFF475569)
-    val hasBluetooth = options.any { it.kind == AudioOutputOptionKind.BLUETOOTH }
+    val sheetBg = Color(0xFF212327)
+    val primaryText = Color.White
+    val secondaryText = Color.White.copy(alpha = 0.62f)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -1340,13 +1348,11 @@ private fun AudioOutputBottomSheet(
         dragHandle = {
             Box(
                 modifier = Modifier
-                    .padding(top = 10.dp, bottom = 8.dp)
-                    .width(40.dp)
+                    .padding(top = 10.dp, bottom = 10.dp)
+                    .width(38.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
-                    )
+                    .background(Color.White.copy(alpha = 0.28f))
             )
         }
     ) {
@@ -1355,46 +1361,28 @@ private fun AudioOutputBottomSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-                .testTag("audio_output_bottom_sheet"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(bottom = 20.dp)
+                .testTag("audio_output_bottom_sheet")
         ) {
             Text(
                 text = stringResource(R.string.audio_output_title),
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                 fontWeight = FontWeight.Bold,
                 color = primaryText,
-                modifier = Modifier.testTag("audio_output_sheet_title")
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 2.dp, bottom = 10.dp)
+                    .testTag("audio_output_sheet_title")
             )
 
             options.forEach { option ->
                 val isSelected = option.key == activeOptionKey
-                val itemBg = when {
-                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
-                    isDark -> Color.White.copy(alpha = 0.06f)
-                    else -> Color.Black.copy(alpha = 0.04f)
-                }
-                val itemBorder = if (isSelected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                } else {
-                    Color.Transparent
-                }
-                val iconTint = if (isSelected) MaterialTheme.colorScheme.primary else secondaryText
-                val iconBg = if (isSelected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.16f)
-                } else if (isDark) {
-                    Color.White.copy(alpha = 0.09f)
-                } else {
-                    Color.Black.copy(alpha = 0.07f)
-                }
-
                 val iconVector = when (option.kind) {
                     AudioOutputOptionKind.BLUETOOTH -> Icons.Rounded.Bluetooth
                     AudioOutputOptionKind.WIRED_HEADSET -> Icons.Rounded.Headphones
                     AudioOutputOptionKind.PHONE_SPEAKER -> Icons.Rounded.Smartphone
                 }
-                val subtitleText = when (option.kind) {
+                val fallbackSubtitle = when (option.kind) {
                     AudioOutputOptionKind.PHONE_SPEAKER -> stringResource(R.string.audio_output_phone_speaker)
                     AudioOutputOptionKind.WIRED_HEADSET -> stringResource(R.string.audio_output_wired)
                     AudioOutputOptionKind.BLUETOOTH -> if (option.subtitle.contains("LE")) {
@@ -1403,60 +1391,57 @@ private fun AudioOutputBottomSheet(
                         stringResource(R.string.audio_output_bluetooth)
                     }
                 }
+                val subtitleText = if (isSelected) {
+                    stringResource(R.string.audio_output_playing_here)
+                } else {
+                    fallbackSubtitle
+                }
+                val contentAlpha = if (isSelected) 1f else 0.78f
 
                 Surface(
                     onClick = { onSelectOption(option) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = itemBg,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, itemBorder),
+                    color = Color.Transparent,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
+                        .defaultMinSize(minHeight = 58.dp)
                         .testTag("audio_output_option_${option.key}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(iconBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = iconVector,
-                                contentDescription = subtitleText,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = iconVector,
+                            contentDescription = fallbackSubtitle,
+                            tint = primaryText.copy(alpha = contentAlpha),
+                            modifier = Modifier.size(24.dp)
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = option.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = primaryText,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryText.copy(alpha = contentAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = subtitleText,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                 color = secondaryText,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("audio_output_subtitle_${option.key}")
                             )
                         }
                         if (isSelected) {
                             Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
+                                imageVector = Icons.Rounded.Check,
                                 contentDescription = "Selected audio output",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = primaryText,
                                 modifier = Modifier
                                     .size(22.dp)
                                     .testTag("audio_output_selected_${option.key}")
@@ -1466,12 +1451,24 @@ private fun AudioOutputBottomSheet(
                 }
             }
 
-            if (!hasBluetooth) {
-                Text(
-                    text = stringResource(R.string.audio_output_no_bluetooth_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = secondaryText,
-                    modifier = Modifier.padding(top = 4.dp)
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                thickness = 1.dp,
+                color = Color.White.copy(alpha = 0.12f)
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 6.dp)
+                    .testTag("audio_output_volume_row")
+            ) {
+                AppleVolumeSliderRow(
+                    volume = volume,
+                    isMuted = isMuted,
+                    onVolumeChange = onVolumeChange,
+                    onVolumeChangeFinished = onVolumeChangeFinished,
+                    onToggleMute = onToggleMute
                 )
             }
         }

@@ -59,6 +59,8 @@ import androidx.compose.ui.window.PopupProperties
 import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUser
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 
 @Composable
 fun ProfilePopupMenu(
@@ -337,7 +339,7 @@ fun SignOutConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("profile_sign_out_confirm_dialog"),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -386,7 +388,7 @@ fun HelpFeedbackDialog(
     val appVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0.0" }
     val unavailableMessage = stringResource(R.string.contact_unavailable_now)
 
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
@@ -584,7 +586,8 @@ fun HelpFeedbackDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) {
                 Text(stringResource(R.string.notification_close))
             }
         }

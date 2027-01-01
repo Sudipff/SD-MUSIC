@@ -84,6 +84,8 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.ListenTogetherQrImage
 import com.sdmusic.app.ui.components.QrCodeGenerator
 import com.sdmusic.app.ui.components.QrCodeScannerDialog
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import kotlinx.coroutines.Dispatchers
@@ -422,7 +424,7 @@ fun ListenTogetherScreen(
     }
 
     participantPendingRemove?.let { target ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { participantPendingRemove = null },
             containerColor = LT_CARD_BG,
             titleContentColor = LT_TEXT_PRIMARY,
@@ -465,8 +467,9 @@ fun ListenTogetherScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { participantPendingRemove = null },
+                    onClick = { requestDismiss?.invoke() ?: run { participantPendingRemove = null } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("listen_together_cancel_remove_participant_button")
@@ -482,7 +485,7 @@ fun ListenTogetherScreen(
     }
 
     if (showLeaveRoomConfirmDialog && uiState.isInRoom && !uiState.isHost) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showLeaveRoomConfirmDialog = false },
             containerColor = LT_CARD_BG,
             titleContentColor = LT_TEXT_PRIMARY,
@@ -522,8 +525,9 @@ fun ListenTogetherScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showLeaveRoomConfirmDialog = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showLeaveRoomConfirmDialog = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("listen_together_cancel_leave_room_button")
@@ -539,7 +543,7 @@ fun ListenTogetherScreen(
     }
 
     if (showEndRoomConfirmDialog && uiState.isInRoom && uiState.isHost) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showEndRoomConfirmDialog = false },
             containerColor = LT_CARD_BG,
             titleContentColor = LT_TEXT_PRIMARY,
@@ -579,8 +583,9 @@ fun ListenTogetherScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showEndRoomConfirmDialog = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showEndRoomConfirmDialog = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("listen_together_cancel_end_room_button")
@@ -1778,7 +1783,7 @@ private fun ListenersPopupDialog(
     onPromoteToHost: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = LT_CARD_BG,
         titleContentColor = LT_TEXT_PRIMARY,
@@ -1833,8 +1838,9 @@ private fun ListenersPopupDialog(
             }
         },
         confirmButton = {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
             TextButton(
-                onClick = onDismiss,
+                onClick = { requestDismiss?.invoke() ?: onDismiss() },
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.util.Size
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +19,15 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +57,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,8 +68,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.sdmusic.app.ui.motion.SdMotion
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -135,6 +149,34 @@ fun QrCodeScannerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val visibilityState = remember { MutableTransitionState(false) }
+    var isClosing by remember { mutableStateOf(false) }
+    var pendingScannedCode by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        visibilityState.targetState = true
+    }
+
+    val requestClose: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            visibilityState.targetState = false
+        }
+    }
+
+    LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
+        if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
+            val code = pendingScannedCode
+            if (code != null) {
+                pendingScannedCode = null
+                onCodeScanned(code)
+            } else {
+                onDismiss()
+            }
+        }
+    }
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -175,7 +217,8 @@ fun QrCodeScannerDialog(
                     .addOnSuccessListener { barcodes ->
                         val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
                         if (raw != null) {
-                            onCodeScanned(raw)
+                            pendingScannedCode = raw
+                            requestClose()
                         } else {
                             galleryError = "No QR code found in the selected image."
                         }
@@ -196,53 +239,123 @@ fun QrCodeScannerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+        onDismissRequest = requestClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF070A0D)
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (hasCameraPermission) {
-                    CameraQrPreviewContent(
-                        barcodeScanner = barcodeScanner,
-                        onCodeDetected = onCodeScanned,
-                        onPickFromGallery = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow, view) {
+            dialogWindow?.let { win ->
+                win.setWindowAnimations(0)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                win.setBackgroundDrawableResource(android.R.color.transparent)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+            onDispose { }
+        }
+
+        val scannerEnter = if (reducedMotion) {
+            fadeIn(tween(140))
+        } else {
+            slideInVertically(
+                animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
+                initialOffsetY = { (it * 0.16f).toInt() }
+            ) + scaleIn(
+                animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
+                initialScale = 0.94f
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = 220, easing = SdMotion.StandardEasing)
+            )
+        }
+        val scannerExit = if (reducedMotion) {
+            fadeOut(tween(110))
+        } else {
+            slideOutVertically(
+                animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
+                targetOffsetY = { (it * 0.16f).toInt() }
+            ) + scaleOut(
+                animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
+                targetScale = 0.94f
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = 190, easing = SdMotion.EmphasizedAccelerate)
+            )
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = fadeIn(tween(if (reducedMotion) 110 else 220, easing = SdMotion.StandardEasing)),
+                exit = fadeOut(tween(if (reducedMotion) 100 else 190, easing = SdMotion.EmphasizedAccelerate)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF070A0D))
+                )
+            }
+
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = scannerEnter,
+                exit = scannerExit,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF070A0D)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (hasCameraPermission) {
+                            CameraQrPreviewContent(
+                                barcodeScanner = barcodeScanner,
+                                onCodeDetected = { raw ->
+                                    pendingScannedCode = raw
+                                    requestClose()
+                                },
+                                onPickFromGallery = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onClose = requestClose,
+                                galleryError = galleryError
                             )
-                        },
-                        onClose = onDismiss,
-                        galleryError = galleryError
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(horizontal = 24.dp, vertical = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start
-                        ) {
-                            IconButton(
-                                onClick = onDismiss,
+                        } else {
+                            Column(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1F272E))
-                                    .testTag("qr_scanner_close_button")
+                                    .fillMaxSize()
+                                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close scanner",
-                                    tint = Color.White
-                                )
-                            }
-                        }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Start
+                                ) {
+                                    IconButton(
+                                        onClick = requestClose,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1F272E))
+                                            .testTag("qr_scanner_close_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Close scanner",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -329,7 +442,9 @@ fun QrCodeScannerDialog(
                             }
                         }
 
-                        Spacer(Modifier.height(16.dp))
+                                Spacer(Modifier.height(16.dp))
+                            }
+                        }
                     }
                 }
             }

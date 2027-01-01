@@ -1,5 +1,14 @@
 package com.sdmusic.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +38,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -46,6 +56,7 @@ import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.model.AnalyticsCalendarDay
 import com.sdmusic.app.data.model.AnalyticsMusicRatio
 import com.sdmusic.app.data.model.ListeningAnalyticsSnapshot
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
 import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
@@ -639,8 +650,30 @@ fun ListeningReceiptDialog(
     val hostNavBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val hostSafeBottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val visibilityState = remember { MutableTransitionState(false) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        visibilityState.targetState = true
+    }
+
+    val requestDismiss: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            visibilityState.targetState = false
+        }
+    }
+
+    LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
+        if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
+            onDismiss()
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -650,6 +683,7 @@ fun ListeningReceiptDialog(
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         DisposableEffect(dialogWindow, view) {
             dialogWindow?.let { win ->
+                win.setWindowAnimations(0)
                 win.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT
@@ -706,9 +740,30 @@ fun ListeningReceiptDialog(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(backdropBrush)
                 .testTag("analytics_receipt_dialog")
         ) {
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = fadeIn(
+                    animationSpec = tween(
+                        durationMillis = if (reducedMotion) 120 else 240,
+                        easing = SdMotion.StandardEasing
+                    )
+                ),
+                exit = fadeOut(
+                    animationSpec = tween(
+                        durationMillis = if (reducedMotion) 100 else 220,
+                        easing = SdMotion.EmphasizedAccelerate
+                    )
+                ),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(backdropBrush)
+                )
+            }
             val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 540.dp
             val stackPortraitButtons = maxWidth < 330.dp || LocalDensity.current.fontScale >= 1.25f
             val pinnedBottomPad = if (isLandscapeCompact) {
@@ -936,7 +991,40 @@ fun ListeningReceiptDialog(
                 }
             }
 
-            Column(modifier = Modifier.fillMaxSize()) {
+            val contentEnter = if (reducedMotion) {
+                fadeIn(tween(120))
+            } else {
+                slideInVertically(
+                    animationSpec = tween(durationMillis = 360, easing = SdMotion.EmphasizedDecelerate),
+                    initialOffsetY = { fullHeight -> (fullHeight * 0.28f).toInt() }
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 240, easing = SdMotion.StandardEasing)
+                ) + scaleIn(
+                    animationSpec = tween(durationMillis = 360, easing = SdMotion.EmphasizedDecelerate),
+                    initialScale = 0.94f
+                )
+            }
+            val contentExit = if (reducedMotion) {
+                fadeOut(tween(100))
+            } else {
+                slideOutVertically(
+                    animationSpec = tween(durationMillis = 280, easing = SdMotion.EmphasizedAccelerate),
+                    targetOffsetY = { fullHeight -> (fullHeight * 0.30f).toInt() }
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 200, easing = SdMotion.EmphasizedAccelerate)
+                ) + scaleOut(
+                    animationSpec = tween(durationMillis = 280, easing = SdMotion.EmphasizedAccelerate),
+                    targetScale = 0.94f
+                )
+            }
+
+            AnimatedVisibility(
+                visibleState = visibilityState,
+                enter = contentEnter,
+                exit = contentExit,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                 // Pinned top header: blurred page-tinted backdrop covering status bar + header completely
                 Surface(
                     color = headerBgColor,
@@ -997,7 +1085,7 @@ fun ListeningReceiptDialog(
                                         .size(48.dp)
                                 ) {
                                     IconButton(
-                                        onClick = onDismiss,
+                                        onClick = requestDismiss,
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("analytics_receipt_close_button")
@@ -1108,6 +1196,7 @@ fun ListeningReceiptDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

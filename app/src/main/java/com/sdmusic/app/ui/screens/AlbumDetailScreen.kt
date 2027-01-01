@@ -571,27 +571,7 @@ private fun AlbumTrackRow(
                 )
             }
 
-            val sizeLabel = remember(
-                track.videoId,
-                track.durationSeconds,
-                offlineSizesById,
-                knownStreamSizesById,
-                preferredBitrateKbps
-            ) {
-                resolveDisplayAudioSizeText(
-                    videoId = track.videoId,
-                    durationSeconds = track.durationSeconds,
-                    offlineSizesById = offlineSizesById,
-                    knownStreamSizesById = knownStreamSizesById,
-                    preferredBitrateKbps = preferredBitrateKbps
-                )
-            }
-            val metaTrailing = remember(track.duration, sizeLabel) {
-                listOfNotNull(
-                    track.duration?.takeIf { it.isNotBlank() },
-                    sizeLabel.takeIf { it.isNotBlank() }
-                ).joinToString(" · ")
-            }
+            val metaTrailing = track.duration?.takeIf { it.isNotBlank() }.orEmpty()
             if (metaTrailing.isNotBlank()) {
                 Text(
                     text = metaTrailing,

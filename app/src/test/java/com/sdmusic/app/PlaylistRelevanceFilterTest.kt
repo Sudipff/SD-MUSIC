@@ -128,15 +128,17 @@ class PlaylistRelevanceFilterTest {
     }
 
     @Test
-    fun preferences_defaultStrictPlaylistMatchToTrueAndKeepPlaybackClosedToFalse() {
+    fun preferences_defaultStrictPlaylistMatchKeepPlaybackClosedAndVibrationToTrue() {
         val prefs = MusicUserPreferences()
         val doc = UserPreferencesDoc()
 
         assertTrue(prefs.strictPlaylistMatch)
-        assertFalse(prefs.keepPlaybackWhenAppClosed)
+        assertTrue(prefs.keepPlaybackWhenAppClosed)
+        assertTrue(prefs.vibrationEnabled)
         assertTrue(doc.strictPlaylistMatch)
-        assertFalse(doc.keepPlaybackWhenAppClosed)
+        assertTrue(doc.keepPlaybackWhenAppClosed)
         assertTrue(doc.toMusicUserPreferences().strictPlaylistMatch)
-        assertFalse(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
+        assertTrue(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
+        assertTrue(doc.toMusicUserPreferences().vibrationEnabled)
     }
 }

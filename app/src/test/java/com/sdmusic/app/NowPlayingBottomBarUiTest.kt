@@ -266,9 +266,14 @@ class NowPlayingBottomBarUiTest {
         composeTestRule.onNodeWithTag("audio_output_sheet_title").assertTextEquals("Audio output")
         val btOptionKey = "bt_${AudioDeviceInfo.TYPE_BLUETOOTH_A2DP}_${btHeadset.id}"
         composeTestRule.onNodeWithTag("audio_output_option_$btOptionKey").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audio_output_subtitle_$btOptionKey", useUnmergedTree = true)
+            .assertTextEquals("Playing here")
         composeTestRule.onNodeWithTag("audio_output_selected_$btOptionKey", useUnmergedTree = true)
             .assertIsDisplayed()
         composeTestRule.onNodeWithTag("audio_output_option_phone_speaker").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audio_output_subtitle_phone_speaker", useUnmergedTree = true)
+            .assertTextEquals("Phone speaker")
+        composeTestRule.onNodeWithTag("audio_output_volume_row").assertIsDisplayed()
 
         // Select Phone speaker -> switches routing & label to phone model name
         composeTestRule.onNodeWithTag("audio_output_option_phone_speaker")
@@ -281,11 +286,13 @@ class NowPlayingBottomBarUiTest {
             .assertDoesNotExist()
         assertEquals("phone_speaker", SdMusicPlaybackService.preferredAudioOutputKeyFlow.value)
 
-        // Tap again -> switch back to Bluetooth device
+        // Tap again -> Phone speaker shows "Playing here", switch back to Bluetooth device
         composeTestRule.onNodeWithTag("np_output_device_label", useUnmergedTree = true).performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("audio_output_selected_phone_speaker", useUnmergedTree = true)
             .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audio_output_subtitle_phone_speaker", useUnmergedTree = true)
+            .assertTextEquals("Playing here")
         composeTestRule.onNodeWithTag("audio_output_option_$btOptionKey")
             .performSemanticsAction(SemanticsActions.OnClick)
         composeTestRule.waitForIdle()

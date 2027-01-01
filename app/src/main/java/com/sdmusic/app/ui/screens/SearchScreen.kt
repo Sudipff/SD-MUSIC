@@ -8,8 +8,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +61,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.ui.components.ArtworkImage
@@ -166,6 +172,16 @@ fun SearchScreen(
     val showResultsFilterBar = !isAutocompleteOnly && !showAutoCompleteSuggestions
     val minHeaderPad = if (showResultsFilterBar) statusTopPad + 104.dp else statusTopPad + 64.dp
     val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, minHeaderPad)
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val itemFadeInSpec: FiniteAnimationSpec<Float> = remember(reducedMotion) {
+        if (reducedMotion) tween(100) else tween(220, easing = SdMotion.EmphasizedDecelerate)
+    }
+    val itemFadeOutSpec: FiniteAnimationSpec<Float> = remember(reducedMotion) {
+        if (reducedMotion) tween(90) else tween(160, easing = SdMotion.EmphasizedAccelerate)
+    }
+    val itemPlacementSpec: FiniteAnimationSpec<IntOffset> = remember(reducedMotion) {
+        if (reducedMotion) tween(100) else SdMotion.intOffsetSpring()
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -207,6 +223,11 @@ fun SearchScreen(
                 item(key = "search_history_header") {
                     Row(
                         modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = itemFadeInSpec,
+                                placementSpec = itemPlacementSpec,
+                                fadeOutSpec = itemFadeOutSpec
+                            )
                             .fillMaxWidth()
                             .padding(start = hPad, end = (hPad - 4.dp).coerceAtLeast(0.dp), top = 4.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -241,6 +262,11 @@ fun SearchScreen(
                 ) { idx, pastQuery ->
                     Row(
                         modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = itemFadeInSpec,
+                                placementSpec = itemPlacementSpec,
+                                fadeOutSpec = itemFadeOutSpec
+                            )
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clickable {
@@ -289,6 +315,11 @@ fun SearchScreen(
                 item(key = "search_autocomplete_dropdown") {
                     Column(
                         modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = itemFadeInSpec,
+                                placementSpec = itemPlacementSpec,
+                                fadeOutSpec = itemFadeOutSpec
+                            )
                             .fillMaxWidth()
                             .padding(top = 4.dp)
                             .testTag("search_autocomplete_dropdown")
@@ -351,7 +382,15 @@ fun SearchScreen(
             if (!isAutocompleteOnly && !showAutoCompleteSuggestions) {
                 if (uiState.searchError != null) {
                     item(key = "search_err") {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .animateItem(
+                                    fadeInSpec = itemFadeInSpec,
+                                    placementSpec = itemPlacementSpec,
+                                    fadeOutSpec = itemFadeOutSpec
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
                             ErrorBannerCard(
                                 error = uiState.searchError,
                                 onRetry = { onSubmitSearch(uiState.submittedQuery) }
@@ -371,7 +410,13 @@ fun SearchScreen(
                                 columnCount = responsive.trackColumns,
                                 itemCount = if (responsive.trackColumns >= 2) 8 else 7
                             ),
-                            modifier = Modifier.padding(top = 6.dp)
+                            modifier = Modifier
+                                .animateItem(
+                                    fadeInSpec = itemFadeInSpec,
+                                    placementSpec = itemPlacementSpec,
+                                    fadeOutSpec = itemFadeOutSpec
+                                )
+                                .padding(top = 6.dp)
                         )
                     }
                 } else if (visibleSearchResults.isNotEmpty()) {
@@ -384,6 +429,11 @@ fun SearchScreen(
                         ) { _, rowItems ->
                             Row(
                                 modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = itemPlacementSpec,
+                                        fadeOutSpec = itemFadeOutSpec
+                                    )
                                     .fillMaxWidth()
                                     .padding(horizontal = hPad, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -403,16 +453,7 @@ fun SearchScreen(
                                                 keyboard?.hide()
                                                 onItemClick(item, visibleSearchResults)
                                             },
-                                            onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
-                                            sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
-                                                resolveDisplayAudioSizeText(
-                                                    videoId = item.videoId,
-                                                    durationSeconds = item.durationSeconds,
-                                                    offlineSizesById = offlineSizesById,
-                                                    knownStreamSizesById = knownStreamSizesById,
-                                                    preferredBitrateKbps = prefs.preferredAudioQuality
-                                                )
-                                            } else ""
+                                            onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                         )
                                     }
                                 }
@@ -428,33 +469,40 @@ fun SearchScreen(
                         ) { _, item ->
                             val isParentActive = activeParentId != null &&
                                 ActiveSourceKeys.forSearchItem(item) == activeParentId
-                            SearchResultRow(
-                                item = item,
-                                isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                                isParentActive = isParentActive,
-                                isPlaying = isPlaying,
-                                horizontalPadding = 16.dp,
-                                onClick = {
-                                    keyboard?.hide()
-                                    onItemClick(item, visibleSearchResults)
-                                },
-                                onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
-                                sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
-                                    resolveDisplayAudioSizeText(
-                                        videoId = item.videoId,
-                                        durationSeconds = item.durationSeconds,
-                                        offlineSizesById = offlineSizesById,
-                                        knownStreamSizesById = knownStreamSizesById,
-                                        preferredBitrateKbps = prefs.preferredAudioQuality
-                                    )
-                                } else ""
-                            )
+                            Box(
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = itemFadeInSpec,
+                                    placementSpec = itemPlacementSpec,
+                                    fadeOutSpec = itemFadeOutSpec
+                                )
+                            ) {
+                                SearchResultRow(
+                                    item = item,
+                                    isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                    isParentActive = isParentActive,
+                                    isPlaying = isPlaying,
+                                    horizontalPadding = 16.dp,
+                                    onClick = {
+                                        keyboard?.hide()
+                                        onItemClick(item, visibleSearchResults)
+                                    },
+                                    onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                                )
+                            }
                         }
                     }
 
                     if (uiState.searchLoadMoreError != null) {
                         item(key = "search_load_more_err") {
-                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = itemPlacementSpec,
+                                        fadeOutSpec = itemFadeOutSpec
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
                                 ErrorBannerCard(
                                     error = uiState.searchLoadMoreError,
                                     onRetry = onLoadMore
@@ -503,6 +551,11 @@ fun SearchScreen(
                     item(key = "search_no_results") {
                         Column(
                             modifier = Modifier
+                                .animateItem(
+                                    fadeInSpec = itemFadeInSpec,
+                                    placementSpec = itemPlacementSpec,
+                                    fadeOutSpec = itemFadeOutSpec
+                                )
                                 .fillMaxWidth()
                                 .padding(horizontal = 24.dp, vertical = 48.dp)
                                 .testTag("search_empty_results"),
@@ -643,37 +696,17 @@ fun SearchScreen(
                                 label = "search_trailing_action"
                             ) { hasText ->
                                 if (hasText) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = { onQueryChange("") },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("search_clear_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Clear search",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                keyboard?.hide()
-                                                focusManager.clearFocus(force = true)
-                                                onSubmitSearch(uiState.searchQuery)
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("search_submit_button")
-                                        ) {
-                                            GlassContrastIcon(
-                                                imageVector = Icons.Rounded.Search,
-                                                contentDescription = "Search",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                isDark = isDark,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = { onQueryChange("") },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("search_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 } else {
                                     IconButton(
@@ -715,7 +748,11 @@ fun SearchScreen(
                     }
                 }
 
-                if (showResultsFilterBar) {
+                AnimatedVisibility(
+                    visible = showResultsFilterBar,
+                    enter = if (reducedMotion) fadeIn(tween(110)) else SdMotion.expandVerticalSpring(),
+                    exit = if (reducedMotion) fadeOut(tween(90)) else SdMotion.shrinkVerticalSpring()
+                ) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = hPad),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -799,7 +836,7 @@ fun SearchScreen(
         }
 
         if (showClearHistoryDialog) {
-            AlertDialog(
+            SdAnimatedAlertDialog(
                 onDismissRequest = { showClearHistoryDialog = false },
                 title = { Text("Clear search history?") },
                 text = { Text("This will remove all of your recent search queries.") },
@@ -817,8 +854,9 @@ fun SearchScreen(
                     }
                 },
                 dismissButton = {
+                    val requestDismiss = LocalSdDialogRequestDismiss.current
                     TextButton(
-                        onClick = { showClearHistoryDialog = false },
+                        onClick = { requestDismiss?.invoke() ?: run { showClearHistoryDialog = false } },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Cancel")
@@ -829,7 +867,7 @@ fun SearchScreen(
         }
 
         pendingRemoveQuery?.let { queryToRemove ->
-            AlertDialog(
+            SdAnimatedAlertDialog(
                 onDismissRequest = { pendingRemoveQuery = null },
                 title = { Text("Remove search?") },
                 text = { Text("Remove \"$queryToRemove\" from your recent searches?") },
@@ -847,8 +885,9 @@ fun SearchScreen(
                     }
                 },
                 dismissButton = {
+                    val requestDismiss = LocalSdDialogRequestDismiss.current
                     TextButton(
-                        onClick = { pendingRemoveQuery = null },
+                        onClick = { requestDismiss?.invoke() ?: run { pendingRemoveQuery = null } },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Cancel")

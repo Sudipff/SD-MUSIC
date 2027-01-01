@@ -596,27 +596,7 @@ private fun ArtistTopSongRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            val sizeLabel = remember(
-                song.videoId,
-                song.durationSeconds,
-                offlineSizesById,
-                knownStreamSizesById,
-                preferredBitrateKbps
-            ) {
-                resolveDisplayAudioSizeText(
-                    videoId = song.videoId,
-                    durationSeconds = song.durationSeconds,
-                    offlineSizesById = offlineSizesById,
-                    knownStreamSizesById = knownStreamSizesById,
-                    preferredBitrateKbps = preferredBitrateKbps
-                )
-            }
-            val metaTrailing = remember(song.duration, sizeLabel) {
-                listOfNotNull(
-                    song.duration?.takeIf { it.isNotBlank() },
-                    sizeLabel.takeIf { it.isNotBlank() }
-                ).joinToString(" · ")
-            }
+            val metaTrailing = song.duration?.takeIf { it.isNotBlank() }.orEmpty()
             if (metaTrailing.isNotBlank()) {
                 Text(
                     text = metaTrailing,

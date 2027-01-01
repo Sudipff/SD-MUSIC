@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import com.sdmusic.app.data.deeplink.ExternalMusicLink
 import com.sdmusic.app.data.deeplink.ExternalMusicLinkParser
 import com.sdmusic.app.data.model.MusicItemType
@@ -134,11 +135,11 @@ class SearchEnhancementsTest {
         composeRule.onNodeWithTag("search_submit_button").assertDoesNotExist()
         composeRule.onNodeWithText("Find your favorite music").assertDoesNotExist()
 
-        // Non-empty query -> clear and search submit buttons visible, voice icon absent
+        // Non-empty query -> clear button visible, voice and right-side search icons absent
         composeRule.runOnIdle { queryState = "Kesariya" }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("search_clear_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("search_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("search_submit_button").assertDoesNotExist()
         composeRule.onNodeWithTag("search_voice_button").assertDoesNotExist()
 
         // Tapping clear resets back to voice search mic icon
@@ -194,7 +195,7 @@ class SearchEnhancementsTest {
     }
 
     @Test
-    fun searchScreen_resultsPage_hidesResultsWhileTypingSuggestionsAndSubmitsOnlyOnSearchButtonClick() {
+    fun searchScreen_resultsPage_hidesResultsWhileTypingSuggestionsAndSubmitsOnImeSearch() {
         var submitted: String? = null
         val sampleResult = MusicSearchItem(
             type = MusicItemType.SONG,
@@ -232,9 +233,10 @@ class SearchEnhancementsTest {
         composeRule.onNodeWithTag("search_autocomplete_dropdown").assertIsDisplayed()
         composeRule.onNodeWithText("Old Result Track").assertDoesNotExist()
         composeRule.onNodeWithTag("search_filters_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("search_submit_button").assertDoesNotExist()
         assertNull(submitted)
 
-        composeRule.onNodeWithTag("search_submit_button").performClick()
+        composeRule.onNodeWithTag("search_screen_input").performImeAction()
         composeRule.waitForIdle()
         assertEquals("Kesari", submitted)
     }

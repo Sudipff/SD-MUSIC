@@ -460,7 +460,8 @@ class DownloadReliabilityAndFileSizeTest {
         composeRule.onNodeWithText("Artist Two · Offline · 4.0 MB").assertIsDisplayed()
 
         composeRule.onNodeWithTag("library_filter_liked").performClick()
-        composeRule.onNodeWithText("Artist Three · 2.5 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("Artist Three").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Artist Three · 2.5 MB").assertCountEquals(0)
     }
 
     @Test
@@ -498,8 +499,8 @@ class DownloadReliabilityAndFileSizeTest {
             }
         }
 
-        // 32 sec * 128 kbps / 8 = 512,000 bytes = ~500 KB
-        composeRule.onNodeWithText("Song · Indie Band · ~500 KB").assertIsDisplayed()
+        composeRule.onNodeWithText("Song · Indie Band").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Song · Indie Band · ~500 KB").assertCountEquals(0)
     }
 
     @Test
@@ -572,7 +573,8 @@ class DownloadReliabilityAndFileSizeTest {
             }
         }
 
-        composeRule.onAllNodesWithText("Singer · 3.0 MB").assertCountEquals(2)
+        composeRule.onAllNodesWithText("Singer").assertCountEquals(3)
+        composeRule.onAllNodesWithText("Singer · 3.0 MB").assertCountEquals(0)
         composeRule.onNodeWithText("Download (3.0 MB)").assertIsDisplayed()
     }
 

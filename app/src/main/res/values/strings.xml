@@ -134,6 +134,7 @@
     <string name="notification_release_github_star_note">If you enjoy SD MUSIC, please give a star on my GitHub repo.</string>
     <string name="contact_unavailable_now">Unavailable now</string>
     <string name="audio_output_title">Audio output</string>
+    <string name="audio_output_playing_here">Playing here</string>
     <string name="audio_output_phone_speaker">Phone speaker</string>
     <string name="audio_output_bluetooth">Bluetooth audio</string>
     <string name="audio_output_ble">Bluetooth LE audio</string>

@@ -87,15 +87,36 @@ class BackgroundPlaybackBehaviorTest {
     }
 
     @Test
-    fun preferenceDefaultsFalseAndPersistsTogglesAndCloudSync() = runBlocking {
-        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
-        val initial = prefsRepository.preferencesFlow.first()
-        assertFalse(initial.keepPlaybackWhenAppClosed)
+    fun preferenceDefaultsTrueOnFreshInstallAndPreservesUserSelectionAcrossRestartAndCloudSync() = runBlocking {
+        // Fresh install: no saved DataStore or service flags yet -> both default to true
+        context.getSharedPreferences("sd_music_service_flags", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        val freshRepo = MusicPreferencesRepository(context)
+        val initial = freshRepo.preferencesFlow.first()
+        assertTrue(initial.keepPlaybackWhenAppClosed)
+        assertTrue(initial.vibrationEnabled)
+        assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+
+        // User turns both OFF -> persisted across new repository instance (app exit / update)
+        freshRepo.setKeepPlaybackWhenAppClosed(false)
+        freshRepo.setVibrationEnabled(false)
+        val afterDisable = freshRepo.preferencesFlow.first()
+        assertFalse(afterDisable.keepPlaybackWhenAppClosed)
+        assertFalse(afterDisable.vibrationEnabled)
         assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
 
-        prefsRepository.setKeepPlaybackWhenAppClosed(true)
-        val afterEnable = prefsRepository.preferencesFlow.first()
+        val afterRestartRepo = MusicPreferencesRepository(context)
+        val afterRestart = afterRestartRepo.preferencesFlow.first()
+        assertFalse(afterRestart.keepPlaybackWhenAppClosed)
+        assertFalse(afterRestart.vibrationEnabled)
+        assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
+
+        // User turns both back ON -> persisted across restart and cloud roundtrip
+        afterRestartRepo.setKeepPlaybackWhenAppClosed(true)
+        afterRestartRepo.setVibrationEnabled(true)
+        val afterEnable = afterRestartRepo.preferencesFlow.first()
         assertTrue(afterEnable.keepPlaybackWhenAppClosed)
+        assertTrue(afterEnable.vibrationEnabled)
         assertTrue(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
 
         // Cloud roundtrip preserves keepPlaybackWhenAppClosed = true
@@ -114,8 +135,8 @@ class BackgroundPlaybackBehaviorTest {
         assertTrue(doc.toMusicUserPreferences().keepPlaybackWhenAppClosed)
 
         // Apply cloud preferences back to false and verify sync mirror
-        prefsRepository.applyCloudPreferences(MusicUserPreferences(keepPlaybackWhenAppClosed = false))
-        assertFalse(prefsRepository.preferencesFlow.first().keepPlaybackWhenAppClosed)
+        afterRestartRepo.applyCloudPreferences(MusicUserPreferences(keepPlaybackWhenAppClosed = false))
+        assertFalse(afterRestartRepo.preferencesFlow.first().keepPlaybackWhenAppClosed)
         assertFalse(MusicPreferencesRepository.isKeepPlaybackWhenAppClosedSync(context))
     }
 

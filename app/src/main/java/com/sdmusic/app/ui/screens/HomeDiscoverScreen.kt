@@ -716,13 +716,6 @@ fun HomeDiscoverScreen(
                                                     isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
-                                                    sizeLabel = resolveDisplayAudioSizeText(
-                                                        videoId = item.videoId,
-                                                        durationSeconds = item.durationSeconds,
-                                                        offlineSizesById = offlineSizesById,
-                                                        knownStreamSizesById = knownStreamSizesById,
-                                                        preferredBitrateKbps = prefs.preferredAudioQuality
-                                                    ),
                                                     onClick = { onItemClick(item, filteredSongMixes) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                                 )
@@ -741,13 +734,6 @@ fun HomeDiscoverScreen(
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
-                                        sizeLabel = resolveDisplayAudioSizeText(
-                                            videoId = item.videoId,
-                                            durationSeconds = item.durationSeconds,
-                                            offlineSizesById = offlineSizesById,
-                                            knownStreamSizesById = knownStreamSizesById,
-                                            preferredBitrateKbps = prefs.preferredAudioQuality
-                                        ),
                                         onClick = { onItemClick(item, filteredSongMixes) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -873,15 +859,6 @@ fun HomeDiscoverScreen(
                                         isParentActive = isParentActive,
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
-                                        sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
-                                            resolveDisplayAudioSizeText(
-                                                videoId = item.videoId,
-                                                durationSeconds = item.durationSeconds,
-                                                offlineSizesById = offlineSizesById,
-                                                knownStreamSizesById = knownStreamSizesById,
-                                                preferredBitrateKbps = prefs.preferredAudioQuality
-                                            )
-                                        } else "",
                                         onClick = { onItemClick(item, shelf.items) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -958,15 +935,6 @@ fun HomeDiscoverScreen(
                                         isParentActive = isParentActive,
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
-                                        sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
-                                            resolveDisplayAudioSizeText(
-                                                videoId = item.videoId,
-                                                durationSeconds = item.durationSeconds,
-                                                offlineSizesById = offlineSizesById,
-                                                knownStreamSizesById = knownStreamSizesById,
-                                                preferredBitrateKbps = prefs.preferredAudioQuality
-                                            )
-                                        } else "",
                                         onClick = { onItemClick(item, batchItems) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -1050,13 +1018,6 @@ fun HomeDiscoverScreen(
                                                     isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
-                                                    sizeLabel = resolveDisplayAudioSizeText(
-                                                        videoId = item.videoId,
-                                                        durationSeconds = item.durationSeconds,
-                                                        offlineSizesById = offlineSizesById,
-                                                        knownStreamSizesById = knownStreamSizesById,
-                                                        preferredBitrateKbps = prefs.preferredAudioQuality
-                                                    ),
                                                     onClick = { onItemClick(item, spotlightTrackList) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                                 )
@@ -1075,13 +1036,6 @@ fun HomeDiscoverScreen(
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
-                                        sizeLabel = resolveDisplayAudioSizeText(
-                                            videoId = item.videoId,
-                                            durationSeconds = item.durationSeconds,
-                                            offlineSizesById = offlineSizesById,
-                                            knownStreamSizesById = knownStreamSizesById,
-                                            preferredBitrateKbps = prefs.preferredAudioQuality
-                                        ),
                                         onClick = { onItemClick(item, spotlightTrackList) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -1724,13 +1678,6 @@ private fun HomeTrackRowsGrid(
                                 isPlaying = isPlaying,
                                 isOffline = isOffline,
                                 hPad = 4.dp,
-                                sizeLabel = resolveDisplayAudioSizeText(
-                                    videoId = item.videoId,
-                                    durationSeconds = item.durationSeconds,
-                                    offlineSizesById = offlineSizesById,
-                                    knownStreamSizesById = knownStreamSizesById,
-                                    preferredBitrateKbps = preferredBitrateKbps
-                                ),
                                 onClick = { onTrackClick(item) },
                                 onMoreClick = { onMoreClick(item) }
                             )
@@ -1749,13 +1696,6 @@ private fun HomeTrackRowsGrid(
                     isPlaying = isPlaying,
                     isOffline = isOffline,
                     hPad = hPad,
-                    sizeLabel = resolveDisplayAudioSizeText(
-                        videoId = item.videoId,
-                        durationSeconds = item.durationSeconds,
-                        offlineSizesById = offlineSizesById,
-                        knownStreamSizesById = knownStreamSizesById,
-                        preferredBitrateKbps = preferredBitrateKbps
-                    ),
                     onClick = { onTrackClick(item) },
                     onMoreClick = { onMoreClick(item) }
                 )

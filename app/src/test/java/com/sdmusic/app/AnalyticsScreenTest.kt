@@ -648,4 +648,49 @@ class AnalyticsScreenTest {
         assertTrue(targetIntent?.hasExtra(Intent.EXTRA_STREAM) == true)
         assertFalse("Must NOT attach separate EXTRA_TEXT when sharing receipt image", targetIntent?.hasExtra(Intent.EXTRA_TEXT) == true)
     }
+
+    @Test
+    fun listeningReceiptDialog_animatesOpenAndCloseBeforeDismissing() {
+        val snap = ListeningAnalyticsEngine.compute(
+            events = sampleEvents(),
+            historyFallback = emptyList(),
+            range = AnalyticsTimeRange.LAST_7_DAYS,
+            nowMs = ts(0, 18, 0),
+            zoneId = zone
+        )
+        var dismissed = false
+
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                SdMusicTheme {
+                    ListeningReceiptDialog(
+                        snapshot = snap,
+                        userName = "SD Listener",
+                        onDismiss = { dismissed = true }
+                    )
+                }
+            }
+
+            // Advance part-way through open transition: dialog is composing/animating in, not dismissed
+            composeRule.mainClock.advanceTimeBy(80L)
+            assertFalse(dismissed)
+
+            // Finish open animation
+            composeRule.mainClock.advanceTimeBy(500L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("analytics_receipt_close_button").assertIsDisplayed()
+
+            // Trigger close and verify exit transition delays onDismiss until animation finishes
+            composeRule.onNodeWithTag("analytics_receipt_close_button").performClick()
+            composeRule.mainClock.advanceTimeBy(80L)
+            assertFalse("Close transition should still be animating at 80ms", dismissed)
+
+            composeRule.mainClock.advanceTimeBy(500L)
+            composeRule.waitForIdle()
+            assertTrue("onDismiss should fire after close transition finishes", dismissed)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
 }

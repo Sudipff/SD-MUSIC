@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -83,6 +84,9 @@ import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.AppHapticFeedback
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
@@ -338,9 +342,13 @@ fun SettingsScreen(
         }
     }
 
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
     val headerBlurState = rememberBackdropBlurState()
     val settingsListState = rememberLazyListState()
-    val headerScrollFraction = rememberHeaderScrollFraction(settingsListState)
+    val librarySyncListState = rememberLazyListState()
+    val headerScrollFraction = rememberHeaderScrollFraction(
+        if (showLibrarySyncPage) librarySyncListState else settingsListState
+    )
     val density = LocalDensity.current
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -385,85 +393,112 @@ fun SettingsScreen(
                 },
             contentAlignment = Alignment.TopCenter
         ) {
-            LazyColumn(
-                state = settingsListState,
+            AnimatedContent(
+                targetState = showLibrarySyncPage,
+                transitionSpec = {
+                    if (targetState) {
+                        SdMotion.screenPushTransition(reducedMotion)
+                    } else {
+                        SdMotion.screenPopTransition(reducedMotion)
+                    }
+                },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = maxContentW)
-                    .fillMaxSize()
-                    .testTag("settings_lazy_list"),
-                contentPadding = PaddingValues(
-                    start = outerHPad,
-                    end = outerHPad,
-                    top = effectiveHeaderTopPad + 6.dp,
-                    bottom = bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(sectionGap)
-            ) {
-                if (showLibrarySyncPage) {
-                    item(key = "library_sync_card") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(colors.cardBg)
-                                .border(1.dp, colors.cardBorder, RoundedCornerShape(18.dp))
-                                .clickable(onClick = onSyncLibraryNow)
-                                .padding(horizontal = if (responsive.isNarrow) 12.dp else 16.dp, vertical = 14.dp)
-                                .testTag("library_sync_card"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (authState.isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
-                                contentDescription = null,
-                                tint = Color(0xFF8FD3FE),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = libraryState.syncStatusText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                    .fillMaxSize(),
+                label = "settings_subpage_transition"
+            ) { isLibrarySync ->
+                if (isLibrarySync) {
+                    LazyColumn(
+                        state = librarySyncListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("settings_library_sync_list"),
+                        contentPadding = PaddingValues(
+                            start = outerHPad,
+                            end = outerHPad,
+                            top = effectiveHeaderTopPad + 6.dp,
+                            bottom = bottomClearance
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(sectionGap)
+                    ) {
+                        item(key = "library_sync_card") {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(colors.cardBg)
+                                    .border(1.dp, colors.cardBorder, RoundedCornerShape(18.dp))
+                                    .clickable(onClick = onSyncLibraryNow)
+                                    .padding(horizontal = if (responsive.isNarrow) 12.dp else 16.dp, vertical = 14.dp)
+                                    .testTag("library_sync_card"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = StorageCacheManager.formatSize(cloudUsageBytes),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    modifier = Modifier.testTag("library_cloud_usage_value")
+                                Icon(
+                                    imageVector = if (authState.isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                                    contentDescription = null,
+                                    tint = Color(0xFF8FD3FE),
+                                    modifier = Modifier.size(22.dp)
                                 )
-                                if (libraryState.isSyncing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (authState.isSignedIn) "Sync" else "Sign in",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        text = if (authState.isSignedIn) "Cloud Library Sync" else "Local Library · Sign in to Sync",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF8FD3FE),
-                                        modifier = Modifier.testTag("library_sync_action_text")
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    Text(
+                                        text = libraryState.syncStatusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = StorageCacheManager.formatSize(cloudUsageBytes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        modifier = Modifier.testTag("library_cloud_usage_value")
+                                    )
+                                    if (libraryState.isSyncing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(
+                                            text = if (authState.isSignedIn) "Sync" else "Sign in",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF8FD3FE),
+                                            modifier = Modifier.testTag("library_sync_action_text")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
+                    LazyColumn(
+                        state = settingsListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("settings_lazy_list"),
+                        contentPadding = PaddingValues(
+                            start = outerHPad,
+                            end = outerHPad,
+                            top = effectiveHeaderTopPad + 6.dp,
+                            bottom = bottomClearance
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(sectionGap)
+                    ) {
                 // Rounded glass Search settings bar
                 item(key = "settings_search") {
                     GlossyGlassSurface(
@@ -1195,7 +1230,8 @@ fun SettingsScreen(
                         }
                     }
                 }
-                } // end main settings list
+                    }
+                }
             }
         }
 
@@ -1237,12 +1273,18 @@ fun SettingsScreen(
                         modifier = Modifier.size(28.dp)
                     )
                 }
-                Text(
-                    text = if (showLibrarySyncPage) stringResource(R.string.settings_library_sync_title) else "Settings",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
+                AnimatedContent(
+                    targetState = showLibrarySyncPage,
+                    transitionSpec = { SdMotion.contentCrossfade(reducedMotion) },
+                    label = "settings_header_title"
+                ) { isLibrarySync ->
+                    Text(
+                        text = if (isLibrarySync) stringResource(R.string.settings_library_sync_title) else "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
             }
         }
     }
@@ -1250,7 +1292,7 @@ fun SettingsScreen(
     // --- Dialogs ---
     if (showAccountDialog && currentUser != null) {
         var editedName by remember(currentUser.displayName) { mutableStateOf(currentUser.displayName) }
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showAccountDialog = false },
             title = { Text("SD Music Account", fontWeight = FontWeight.Bold) },
             text = {
@@ -1294,7 +1336,7 @@ fun SettingsScreen(
     }
 
     if (showSignOutConfirmDialog) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showSignOutConfirmDialog = false },
             modifier = Modifier.testTag("settings_sign_out_confirm_dialog"),
             title = { Text("Sign Out?", fontWeight = FontWeight.Bold) },
@@ -1317,8 +1359,9 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showSignOutConfirmDialog = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showSignOutConfirmDialog = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("settings_cancel_sign_out_button")
@@ -1418,7 +1461,7 @@ fun SettingsScreen(
     }
 
     if (showLanguagesDialog) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showLanguagesDialog = false },
             title = { Text("Music languages", fontWeight = FontWeight.Bold) },
             text = {
@@ -1452,7 +1495,8 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showLanguagesDialog = false }) { Text("Done") }
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showLanguagesDialog = false } }) { Text("Done") }
             },
             dismissButton = {
                 if (prefs.selectedLanguages.isNotEmpty()) {
@@ -1484,7 +1528,7 @@ fun SettingsScreen(
     }
 
     if (showClearAllCacheConfirm) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showClearAllCacheConfirm = false },
             containerColor = colors.cardBg,
             shape = RoundedCornerShape(22.dp),
@@ -1514,7 +1558,8 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearAllCacheConfirm = false }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showClearAllCacheConfirm = false } }) {
                     Text("Cancel", color = colors.textSecondary)
                 }
             }
@@ -1522,7 +1567,7 @@ fun SettingsScreen(
     }
 
     pendingCacheClear?.let { (label, bytes, action) ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { pendingCacheClear = null },
             containerColor = colors.cardBg,
             shape = RoundedCornerShape(22.dp),
@@ -1563,8 +1608,9 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { pendingCacheClear = null },
+                    onClick = { requestDismiss?.invoke() ?: run { pendingCacheClear = null } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("cache_cancel_clear_single_btn")
@@ -1576,8 +1622,8 @@ fun SettingsScreen(
     }
 
     if (showDeveloperDialog) {
-        val context = LocalContext.current
-        AlertDialog(
+        val devContext = LocalContext.current
+        SdAnimatedAlertDialog(
             onDismissRequest = { showDeveloperDialog = false },
             containerColor = colors.cardBg,
             shape = RoundedCornerShape(24.dp),
@@ -1647,7 +1693,7 @@ fun SettingsScreen(
                                 .clickable {
                                     runCatching {
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sudipdebnath416?avpt=MWUzbTA1ZW43a2w4Ng=="))
-                                        context.startActivity(intent)
+                                        devContext.startActivity(intent)
                                     }
                                 }
                         ) {
@@ -1710,7 +1756,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    Toast.makeText(context, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(devContext, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                 }
                         ) {
                             Row(
@@ -1767,7 +1813,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    Toast.makeText(context, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(devContext, dialogContactUnavailableMsg, Toast.LENGTH_SHORT).show()
                                 }
                         ) {
                             Row(
@@ -1820,8 +1866,9 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showDeveloperDialog = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showDeveloperDialog = false } },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -2722,7 +2769,7 @@ private fun SettingsOemBackgroundGuideRow(
     )
 
     if (showGuideDialog) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showGuideDialog = false },
             title = {
                 Text(
@@ -2755,7 +2802,8 @@ private fun SettingsOemBackgroundGuideRow(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showGuideDialog = false }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showGuideDialog = false } }) {
                     Text("Close")
                 }
             }
@@ -3066,7 +3114,7 @@ private fun AppIconPickerDialog(
     onSelect: (AppIconStyle) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.cardBg,
         shape = RoundedCornerShape(24.dp),
@@ -3143,7 +3191,8 @@ private fun AppIconPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) {
                 Text("Close", color = colors.skyAccent)
             }
         }
@@ -3158,7 +3207,7 @@ private fun <T> SingleChoiceSettingsDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
@@ -3188,7 +3237,8 @@ private fun <T> SingleChoiceSettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            val requestDismiss = LocalSdDialogRequestDismiss.current
+            TextButton(onClick = { requestDismiss?.invoke() ?: onDismiss() }) { Text("Close") }
         }
     )
 }
@@ -3210,7 +3260,7 @@ private fun StorageCacheDialog(
     val total = snapshot.totalCacheBytes.coerceAtLeast(1L).toFloat()
 
     val dialogContainerColor = if (colors.isDark) Color(0xFF0E1216) else Color.White
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = dialogContainerColor,
         tonalElevation = 0.dp,
@@ -3369,8 +3419,9 @@ private fun StorageCacheDialog(
             }
         },
         confirmButton = {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
             TextButton(
-                onClick = onDismiss,
+                onClick = { requestDismiss?.invoke() ?: onDismiss() },
                 modifier = Modifier.testTag("cache_done_btn")
             ) {
                 Text("Done", color = colors.skyAccent, fontWeight = FontWeight.SemiBold)

@@ -1,6 +1,8 @@
 package com.sdmusic.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -29,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -48,7 +51,6 @@ import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.model.formatAudioFileSize
-import com.sdmusic.app.data.model.resolveDisplayAudioSizeText
 import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
 import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
@@ -66,6 +68,9 @@ import com.sdmusic.app.ui.components.activeTrackHighlight
 import com.sdmusic.app.ui.components.rememberPlaylistDominantColor
 import com.sdmusic.app.ui.components.resolvePlaylistCollageUrls
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -91,6 +96,12 @@ enum class LibraryFilter(val label: String) {
     LIKED("Liked"),
     DOWNLOADS("Downloads"),
     HISTORY("History")
+}
+
+private sealed interface LibrarySubDestination {
+    data object Root : LibrarySubDestination
+    data class UserPlaylistView(val playlistId: String) : LibrarySubDestination
+    data class YouTubePlaylistView(val playlistId: String) : LibrarySubDestination
 }
 
 @Immutable
@@ -269,71 +280,125 @@ fun LibraryScreen(
             86.dp
         }
 
-        if (youTubeState.selectedPlaylist != null) {
-            YouTubePlaylistDetailView(
-                playlist = youTubeState.selectedPlaylist,
-                tracks = youTubeState.selectedPlaylistTracks.filter { it.videoId !in hiddenIds },
-                isLoading = youTubeState.isLoadingTracks,
-                errorMessage = youTubeState.errorMessage,
-                activeVideoId = activeVideoId,
-                activeParentId = activeParentId,
-                isPlaying = isPlaying,
-                offlineIds = libraryState.offlineIds,
-                downloadProgress = downloadProgress,
-                downloadTasks = downloadTasks,
-                bottomClearance = bottomClearance,
-                scrollToTrackToken = if (libraryFocusTarget.keepYouTubePlaylistOpen) libraryFocusTarget.token else 0,
-                onBack = onCloseYouTubePlaylist,
-                onPlayTracks = { tr, idx ->
-                    onPlayCollectionTracks(
-                        tr,
-                        idx,
-                        ActiveSourceKeys.youtubePlaylist(youTubeState.selectedPlaylist.id),
-                        youTubeState.selectedPlaylist.title
-                    )
-                },
-                onOpenTrackMenu = onOpenTrackMenu,
-                onSearchModeChanged = onSearchModeChanged,
-                offlineSizesById = offlineSizesById,
-                knownStreamSizesById = knownStreamSizesById,
-                preferredBitrateKbps = preferredBitrateKbps
-            )
-        } else if (openedPlaylist != null) {
-            UserPlaylistDetailView(
-                playlist = openedPlaylist,
-                activeVideoId = activeVideoId,
-                activeParentId = activeParentId,
-                isPlaying = isPlaying,
-                offlineIds = libraryState.offlineIds,
-                downloadTasks = downloadTasks,
-                bottomClearance = bottomClearance,
-                scrollToTrackToken = if (libraryFocusTarget.userPlaylistId == openedPlaylist.id) libraryFocusTarget.token else 0,
-                onBack = { openPlaylistId = null },
-                onPlayTracks = { tr, idx ->
-                    onPlayCollectionTracks(
-                        tr,
-                        idx,
-                        ActiveSourceKeys.userPlaylist(openedPlaylist.id),
-                        openedPlaylist.name
-                    )
-                },
-                onRename = { renamingPlaylist = openedPlaylist },
-                onDelete = {
-                    playlistPendingDelete = openedPlaylist
-                },
-                onRemoveTrack = { vid ->
-                    val targetTrack = openedPlaylist.tracks.firstOrNull { it.videoId == vid }
-                    if (targetTrack != null) {
-                        trackPendingRemoveFromPlaylist = Triple(openedPlaylist.id, openedPlaylist.name, targetTrack)
+        val context = LocalContext.current
+        val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+
+        var lastSelectedYouTubePlaylist by remember { mutableStateOf(youTubeState.selectedPlaylist) }
+        LaunchedEffect(youTubeState.selectedPlaylist) {
+            if (youTubeState.selectedPlaylist != null) {
+                lastSelectedYouTubePlaylist = youTubeState.selectedPlaylist
+            }
+        }
+        var lastOpenedPlaylist by remember { mutableStateOf(openedPlaylist) }
+        LaunchedEffect(openedPlaylist) {
+            if (openedPlaylist != null) {
+                lastOpenedPlaylist = openedPlaylist
+            }
+        }
+
+        val targetSubDest = when {
+            youTubeState.selectedPlaylist != null ->
+                LibrarySubDestination.YouTubePlaylistView(youTubeState.selectedPlaylist.id)
+            openedPlaylist != null ->
+                LibrarySubDestination.UserPlaylistView(openedPlaylist.id)
+            else -> LibrarySubDestination.Root
+        }
+
+        AnimatedContent(
+            targetState = targetSubDest,
+            transitionSpec = {
+                if (targetState !is LibrarySubDestination.Root) {
+                    SdMotion.screenPushTransition(reducedMotion)
+                } else {
+                    SdMotion.screenPopTransition(reducedMotion)
+                }
+            },
+            contentKey = { dest ->
+                when (dest) {
+                    LibrarySubDestination.Root -> "library_root"
+                    is LibrarySubDestination.UserPlaylistView -> "library_upl_${dest.playlistId}"
+                    is LibrarySubDestination.YouTubePlaylistView -> "library_ytpl_${dest.playlistId}"
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "library_subdestination_transition"
+        ) { dest ->
+            when (dest) {
+                is LibrarySubDestination.YouTubePlaylistView -> {
+                    val displayPlaylist = youTubeState.selectedPlaylist?.takeIf { it.id == dest.playlistId }
+                        ?: lastSelectedYouTubePlaylist
+                    if (displayPlaylist != null) {
+                        YouTubePlaylistDetailView(
+                            playlist = displayPlaylist,
+                            tracks = youTubeState.selectedPlaylistTracks.filter { it.videoId !in hiddenIds },
+                            isLoading = youTubeState.isLoadingTracks,
+                            errorMessage = youTubeState.errorMessage,
+                            activeVideoId = activeVideoId,
+                            activeParentId = activeParentId,
+                            isPlaying = isPlaying,
+                            offlineIds = libraryState.offlineIds,
+                            downloadProgress = downloadProgress,
+                            downloadTasks = downloadTasks,
+                            bottomClearance = bottomClearance,
+                            scrollToTrackToken = if (libraryFocusTarget.keepYouTubePlaylistOpen) libraryFocusTarget.token else 0,
+                            onBack = onCloseYouTubePlaylist,
+                            onPlayTracks = { tr, idx ->
+                                onPlayCollectionTracks(
+                                    tr,
+                                    idx,
+                                    ActiveSourceKeys.youtubePlaylist(displayPlaylist.id),
+                                    displayPlaylist.title
+                                )
+                            },
+                            onOpenTrackMenu = onOpenTrackMenu,
+                            onSearchModeChanged = onSearchModeChanged,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
                     }
-                },
-                onOpenTrackMenu = onOpenTrackMenu,
-                onSearchModeChanged = onSearchModeChanged,
-                offlineSizesById = offlineSizesById,
-                knownStreamSizesById = knownStreamSizesById,
-                preferredBitrateKbps = preferredBitrateKbps
-            )
-        } else {
+                }
+                is LibrarySubDestination.UserPlaylistView -> {
+                    val displayPlaylist = visiblePlaylists.firstOrNull { it.id == dest.playlistId }
+                        ?: lastOpenedPlaylist
+                    if (displayPlaylist != null) {
+                        UserPlaylistDetailView(
+                            playlist = displayPlaylist,
+                            activeVideoId = activeVideoId,
+                            activeParentId = activeParentId,
+                            isPlaying = isPlaying,
+                            offlineIds = libraryState.offlineIds,
+                            downloadTasks = downloadTasks,
+                            bottomClearance = bottomClearance,
+                            scrollToTrackToken = if (libraryFocusTarget.userPlaylistId == displayPlaylist.id) libraryFocusTarget.token else 0,
+                            onBack = { openPlaylistId = null },
+                            onPlayTracks = { tr, idx ->
+                                onPlayCollectionTracks(
+                                    tr,
+                                    idx,
+                                    ActiveSourceKeys.userPlaylist(displayPlaylist.id),
+                                    displayPlaylist.name
+                                )
+                            },
+                            onRename = { renamingPlaylist = displayPlaylist },
+                            onDelete = {
+                                playlistPendingDelete = displayPlaylist
+                            },
+                            onRemoveTrack = { vid ->
+                                val targetTrack = displayPlaylist.tracks.firstOrNull { it.videoId == vid }
+                                if (targetTrack != null) {
+                                    trackPendingRemoveFromPlaylist = Triple(displayPlaylist.id, displayPlaylist.name, targetTrack)
+                                }
+                            },
+                            onOpenTrackMenu = onOpenTrackMenu,
+                            onSearchModeChanged = onSearchModeChanged,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
+                    }
+                }
+                LibrarySubDestination.Root -> {
             val density = LocalDensity.current
             val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -415,6 +480,7 @@ fun LibraryScreen(
                 }
             }
 
+            Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -580,13 +646,7 @@ fun LibraryScreen(
                                                 track = track,
                                                 isActive = track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
-                                                badge = resolveDisplayAudioSizeText(
-                                                    videoId = track.videoId,
-                                                    durationSeconds = track.durationSeconds,
-                                                    offlineSizesById = offlineSizesById,
-                                                    knownStreamSizesById = knownStreamSizesById,
-                                                    preferredBitrateKbps = preferredBitrateKbps
-                                                ).takeIf { it.isNotBlank() },
+                                                badge = null,
                                                 isDownloaded = track.videoId in libraryState.offlineIds,
                                                 downloadTask = downloadTasks[track.videoId],
                                                 hPad = 4.dp,
@@ -605,13 +665,7 @@ fun LibraryScreen(
                                     track = track,
                                     isActive = track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
-                                    badge = resolveDisplayAudioSizeText(
-                                        videoId = track.videoId,
-                                        durationSeconds = track.durationSeconds,
-                                        offlineSizesById = offlineSizesById,
-                                        knownStreamSizesById = knownStreamSizesById,
-                                        preferredBitrateKbps = preferredBitrateKbps
-                                    ).takeIf { it.isNotBlank() },
+                                    badge = null,
                                     isDownloaded = track.videoId in libraryState.offlineIds,
                                     downloadTask = downloadTasks[track.videoId],
                                     hPad = hPad,
@@ -927,17 +981,7 @@ fun LibraryScreen(
                                 ) {
                                     pair.forEach { entry ->
                                         val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
-                                        val sizeBadge = resolveDisplayAudioSizeText(
-                                            videoId = entry.track.videoId,
-                                            durationSeconds = entry.track.durationSeconds,
-                                            offlineSizesById = offlineSizesById,
-                                            knownStreamSizesById = knownStreamSizesById,
-                                            preferredBitrateKbps = preferredBitrateKbps
-                                        )
-                                        val histBadge = listOfNotNull(
-                                            sizeBadge.takeIf { it.isNotBlank() },
-                                            if (entry.playCount > 1) "${entry.playCount} plays" else null
-                                        ).joinToString(" · ").takeIf { it.isNotBlank() }
+                                        val histBadge = if (entry.playCount > 1) "${entry.playCount} plays" else null
                                         Box(modifier = Modifier.weight(1f)) {
                                             LibraryTrackRow(
                                                 track = entry.track,
@@ -958,17 +1002,7 @@ fun LibraryScreen(
                         } else {
                             itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
                                 val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
-                                val sizeBadge = resolveDisplayAudioSizeText(
-                                    videoId = entry.track.videoId,
-                                    durationSeconds = entry.track.durationSeconds,
-                                    offlineSizesById = offlineSizesById,
-                                    knownStreamSizesById = knownStreamSizesById,
-                                    preferredBitrateKbps = preferredBitrateKbps
-                                )
-                                val histBadge = listOfNotNull(
-                                    sizeBadge.takeIf { it.isNotBlank() },
-                                    if (entry.playCount > 1) "${entry.playCount} plays" else null
-                                ).joinToString(" · ").takeIf { it.isNotBlank() }
+                                val histBadge = if (entry.playCount > 1) "${entry.playCount} plays" else null
                                 LibraryTrackRow(
                                     track = entry.track,
                                     isActive = entry.track.videoId == activeVideoId,
@@ -1201,6 +1235,9 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
+        }
+            }
         }
     }
 
@@ -1228,7 +1265,7 @@ fun LibraryScreen(
     }
 
     playlistPendingDelete?.let { target ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { playlistPendingDelete = null },
             modifier = Modifier.testTag("confirm_delete_playlist_dialog"),
             title = { Text(stringResource(R.string.confirm_delete_playlist_title), fontWeight = FontWeight.Bold) },
@@ -1252,7 +1289,8 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { playlistPendingDelete = null }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { playlistPendingDelete = null } }) {
                     Text(stringResource(R.string.confirm_cancel_action))
                 }
             }
@@ -1260,7 +1298,7 @@ fun LibraryScreen(
     }
 
     downloadPendingDelete?.let { target ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { downloadPendingDelete = null },
             modifier = Modifier.testTag("confirm_delete_download_dialog"),
             title = { Text(stringResource(R.string.confirm_delete_download_title), fontWeight = FontWeight.Bold) },
@@ -1281,7 +1319,8 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { downloadPendingDelete = null }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { downloadPendingDelete = null } }) {
                     Text(stringResource(R.string.confirm_cancel_action))
                 }
             }
@@ -1292,7 +1331,7 @@ fun LibraryScreen(
         val selectedTracks = libraryState.offlineTracks
             .filter { it.track.videoId in selectedDownloadIdSet }
             .map { it.track }
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showBatchDeleteDownloadsConfirm = false },
             modifier = Modifier.testTag("confirm_delete_downloads_batch_dialog"),
             title = {
@@ -1319,7 +1358,8 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBatchDeleteDownloadsConfirm = false }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showBatchDeleteDownloadsConfirm = false } }) {
                     Text(stringResource(R.string.confirm_cancel_action))
                 }
             }
@@ -1327,7 +1367,7 @@ fun LibraryScreen(
     }
 
     if (showClearHistoryConfirm) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showClearHistoryConfirm = false },
             modifier = Modifier.testTag("confirm_clear_history_dialog"),
             title = { Text(stringResource(R.string.confirm_clear_history_title), fontWeight = FontWeight.Bold) },
@@ -1348,7 +1388,8 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showClearHistoryConfirm = false } }) {
                     Text(stringResource(R.string.confirm_cancel_action))
                 }
             }
@@ -1356,7 +1397,7 @@ fun LibraryScreen(
     }
 
     trackPendingRemoveFromPlaylist?.let { (playlistId, playlistName, targetTrack) ->
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { trackPendingRemoveFromPlaylist = null },
             modifier = Modifier.testTag("confirm_remove_from_playlist_dialog"),
             title = { Text(stringResource(R.string.confirm_remove_from_playlist_title), fontWeight = FontWeight.Bold) },
@@ -1379,8 +1420,9 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { trackPendingRemoveFromPlaylist = null },
+                    onClick = { requestDismiss?.invoke() ?: run { trackPendingRemoveFromPlaylist = null } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("cancel_remove_from_playlist_button")
@@ -1392,7 +1434,7 @@ fun LibraryScreen(
     }
 
     if (showConfirmCancelAllDownloads) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showConfirmCancelAllDownloads = false },
             modifier = Modifier.testTag("confirm_cancel_all_dl_dialog"),
             title = { Text("Cancel all downloads?", fontWeight = FontWeight.Bold) },
@@ -1411,7 +1453,8 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmCancelAllDownloads = false }) {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(onClick = { requestDismiss?.invoke() ?: run { showConfirmCancelAllDownloads = false } }) {
                     Text("Keep")
                 }
             }
@@ -1552,21 +1595,6 @@ private fun UserPlaylistDetailView(
             } else {
                 itemsIndexed(filteredTracks, key = { idx, tr -> "plt_${tr.videoId}_$idx" }) { idx, track ->
                     val isCurrent = track.videoId == activeVideoId
-                    val sizeLabel = remember(
-                        track.videoId,
-                        track.durationSeconds,
-                        offlineSizesById,
-                        knownStreamSizesById,
-                        preferredBitrateKbps
-                    ) {
-                        resolveDisplayAudioSizeText(
-                            videoId = track.videoId,
-                            durationSeconds = track.durationSeconds,
-                            offlineSizesById = offlineSizesById,
-                            knownStreamSizesById = knownStreamSizesById,
-                            preferredBitrateKbps = preferredBitrateKbps
-                        )
-                    }
                     ImmersivePlaylistTrackRow(
                         title = track.title,
                         artistSubtitle = track.artist,
@@ -1575,7 +1603,6 @@ private fun UserPlaylistDetailView(
                         isDownloaded = track.videoId in offlineIds,
                         downloadTask = downloadTasks[track.videoId],
                         onClick = { onPlayTracks(filteredTracks, idx) },
-                        sizeLabel = sizeLabel,
                         rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                         trailingExtra = {
                             IconButton(
@@ -1673,15 +1700,19 @@ private fun UserPlaylistDetailView(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        if (isSearchOpen) {
+        val searchContext = LocalContext.current
+        val searchReducedMotion = remember(searchContext) { SdMotion.isReducedMotionEnabled(searchContext) }
+        AnimatedVisibility(
+            visible = isSearchOpen,
+            enter = SdMotion.overlaySearchEnterTransition(searchReducedMotion),
+            exit = SdMotion.overlaySearchExitTransition(searchReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val searchItems = remember(
                 filteredTracks,
                 activeVideoId,
                 offlineIds,
-                downloadTasks,
-                offlineSizesById,
-                knownStreamSizesById,
-                preferredBitrateKbps
+                downloadTasks
             ) {
                 filteredTracks.mapIndexed { idx, track ->
                     PlaylistSearchTrackItem(
@@ -1692,14 +1723,7 @@ private fun UserPlaylistDetailView(
                         artworkUrl = track.thumbnail,
                         isCurrent = track.videoId == activeVideoId,
                         isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId],
-                        sizeLabel = resolveDisplayAudioSizeText(
-                            videoId = track.videoId,
-                            durationSeconds = track.durationSeconds,
-                            offlineSizesById = offlineSizesById,
-                            knownStreamSizesById = knownStreamSizesById,
-                            preferredBitrateKbps = preferredBitrateKbps
-                        )
+                        downloadTask = downloadTasks[track.videoId]
                     )
                 }
             }
@@ -1715,6 +1739,7 @@ private fun UserPlaylistDetailView(
                 emptyFilteredMessage = "No matching tracks in this playlist.",
                 emptyPlaylistMessage = "This playlist is empty.",
                 maxContentWidth = responsive.detailMaxWidth,
+                backHandlerEnabled = isSearchOpen,
                 onItemClick = { idx ->
                     onPlayTracks(filteredTracks, idx)
                 },
@@ -2051,21 +2076,6 @@ private fun YouTubePlaylistDetailView(
             } else {
                 itemsIndexed(filteredTracks, key = { idx, tr -> "yt_pl_tr_${tr.videoId}_$idx" }) { idx, track ->
                     val isCurrent = track.videoId == activeVideoId
-                    val sizeLabel = remember(
-                        track.videoId,
-                        track.durationSeconds,
-                        offlineSizesById,
-                        knownStreamSizesById,
-                        preferredBitrateKbps
-                    ) {
-                        resolveDisplayAudioSizeText(
-                            videoId = track.videoId,
-                            durationSeconds = track.durationSeconds,
-                            offlineSizesById = offlineSizesById,
-                            knownStreamSizesById = knownStreamSizesById,
-                            preferredBitrateKbps = preferredBitrateKbps
-                        )
-                    }
                     ImmersivePlaylistTrackRow(
                         title = track.title,
                         artistSubtitle = track.artist,
@@ -2074,7 +2084,6 @@ private fun YouTubePlaylistDetailView(
                         isDownloaded = track.videoId in offlineIds,
                         downloadTask = downloadTasks[track.videoId],
                         onClick = { onPlayTracks(filteredTracks, idx) },
-                        sizeLabel = sizeLabel,
                         rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                         menuButton = {
                             IconButton(
@@ -2137,15 +2146,19 @@ private fun YouTubePlaylistDetailView(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        if (isSearchOpen) {
+        val searchContext = LocalContext.current
+        val searchReducedMotion = remember(searchContext) { SdMotion.isReducedMotionEnabled(searchContext) }
+        AnimatedVisibility(
+            visible = isSearchOpen,
+            enter = SdMotion.overlaySearchEnterTransition(searchReducedMotion),
+            exit = SdMotion.overlaySearchExitTransition(searchReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val searchItems = remember(
                 filteredTracks,
                 activeVideoId,
                 offlineIds,
-                downloadTasks,
-                offlineSizesById,
-                knownStreamSizesById,
-                preferredBitrateKbps
+                downloadTasks
             ) {
                 filteredTracks.mapIndexed { idx, track ->
                     PlaylistSearchTrackItem(
@@ -2156,14 +2169,7 @@ private fun YouTubePlaylistDetailView(
                         artworkUrl = track.thumbnail,
                         isCurrent = track.videoId == activeVideoId,
                         isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId],
-                        sizeLabel = resolveDisplayAudioSizeText(
-                            videoId = track.videoId,
-                            durationSeconds = track.durationSeconds,
-                            offlineSizesById = offlineSizesById,
-                            knownStreamSizesById = knownStreamSizesById,
-                            preferredBitrateKbps = preferredBitrateKbps
-                        )
+                        downloadTask = downloadTasks[track.videoId]
                     )
                 }
             }
@@ -2179,6 +2185,7 @@ private fun YouTubePlaylistDetailView(
                 emptyFilteredMessage = "No matching tracks in this playlist.",
                 emptyPlaylistMessage = "This playlist has no playable songs.",
                 maxContentWidth = responsive.detailMaxWidth,
+                backHandlerEnabled = isSearchOpen,
                 onItemClick = { idx ->
                     onPlayTracks(filteredTracks, idx)
                 },

@@ -62,7 +62,7 @@ data class MusicUserPreferences(
     val pulseToTheBeat: Boolean = false,
     val endlessQueue: Boolean = true,
     val strictPlaylistMatch: Boolean = true,
-    val keepPlaybackWhenAppClosed: Boolean = false,
+    val keepPlaybackWhenAppClosed: Boolean = true,
     val mainLyricsProvider: LyricsProviderPreference = LyricsProviderPreference.AUTO,
     val liquidGlassIntensity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_INTENSITY,
     val liquidGlassOpacity: Float = MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY,
@@ -167,7 +167,7 @@ class MusicPreferencesRepository(private val context: Context) {
             )
             val favorites = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
             val keepPlayback = prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED]
-                ?: if (backup.contains(BK_KEEP_PLAYBACK)) backup.getBoolean(BK_KEEP_PLAYBACK, false) else false
+                ?: if (backup.contains(BK_KEEP_PLAYBACK)) backup.getBoolean(BK_KEEP_PLAYBACK, true) else true
 
             MusicUserPreferences(
                 searchSource = source,
@@ -605,8 +605,8 @@ class MusicPreferencesRepository(private val context: Context) {
     suspend fun resetToDefaults() {
         synchronized(keepPlaybackSyncLock) {
             pendingExplicitKeepPlaybackFlag = null
-            lastSyncedKeepPlaybackFlag = false
-            setKeepPlaybackWhenAppClosedSync(context, false, commit = true)
+            lastSyncedKeepPlaybackFlag = true
+            setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
         }
         cachedLocalPreferencesUpdatedAtMs = 0L
         backupSeededFromDataStore = false
@@ -775,7 +775,7 @@ class MusicPreferencesRepository(private val context: Context) {
             if (backup.contains(BK_PULSE_TO_BEAT)) restored[Keys.PULSE_TO_BEAT] = backup.getBoolean(BK_PULSE_TO_BEAT, false)
             if (backup.contains(BK_ENDLESS_QUEUE)) restored[Keys.ENDLESS_QUEUE] = backup.getBoolean(BK_ENDLESS_QUEUE, true)
             if (backup.contains(BK_STRICT_PLAYLIST_MATCH)) restored[Keys.STRICT_PLAYLIST_MATCH] = backup.getBoolean(BK_STRICT_PLAYLIST_MATCH, true)
-            if (backup.contains(BK_KEEP_PLAYBACK)) restored[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = backup.getBoolean(BK_KEEP_PLAYBACK, false)
+            if (backup.contains(BK_KEEP_PLAYBACK)) restored[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = backup.getBoolean(BK_KEEP_PLAYBACK, true)
             backup.getString(BK_MAIN_LYRICS_PROVIDER, null)?.let { restored[Keys.MAIN_LYRICS_PROVIDER] = it }
             if (backup.contains(BK_LIQUID_GLASS_INTENSITY)) {
                 restored[Keys.LIQUID_GLASS_INTENSITY] = normalizeLiquidGlassIntensity(
@@ -825,7 +825,7 @@ class MusicPreferencesRepository(private val context: Context) {
                         appCtx.musicPrefsDataStore.data.first()[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED]
                     }
                 }
-            }.getOrNull() ?: false
+            }.getOrNull() ?: true
             if (fallback || prefs.contains(KEY_KEEP_PLAYBACK_WHEN_APP_CLOSED)) {
                 setKeepPlaybackWhenAppClosedSync(appCtx, fallback, commit = true)
             }
