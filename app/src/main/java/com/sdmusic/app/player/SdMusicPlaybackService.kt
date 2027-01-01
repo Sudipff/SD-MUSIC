@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
@@ -46,6 +48,8 @@ import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.sdmusic.app.MainActivity
 import com.sdmusic.app.R
@@ -87,6 +91,9 @@ interface PlaybackActionDelegate {
     fun stopPlaybackOnTaskRemoved()
     fun persistPlaybackSession(commitImmediately: Boolean = false) {}
     fun onKeepAliveTick() {}
+    fun wasPlayingBeforeProcessDeath(): Boolean = false
+    fun resumeRestoredPlaybackFromProcessRestart() {}
+    fun resumeRestoredPlaybackFromResumption() {}
 }
 
 /**
@@ -118,6 +125,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     private var lastLoadingArtist = ""
     @Volatile
     private var keepAliveScheduled = false
+    private var powerStateReceiverRegistered = false
     @Volatile
     private var lastPostedMediaNotification: Notification? = null
     @Volatile
@@ -163,6 +171,17 @@ open class SdMusicPlaybackService : MediaSessionService() {
     internal var seekNotificationSettleMs: Long = SEEK_NOTIFICATION_SETTLE_MS
     @Volatile
     internal var seekNotificationDeferredCount: Int = 0
+    private val powerStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_OFF ||
+                action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && action == PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            ) {
+                handlePowerStateTransition()
+            }
+        }
+    }
     private val keepAliveRunnable: Runnable = object : Runnable {
         override fun run() {
             keepAliveScheduled = false
@@ -209,6 +228,33 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 clearPendingRecoveryIfNotificationActive(applicationContext)
             }
             scheduleKeepAliveTick()
+        }
+    }
+
+    internal fun handlePowerStateTransition() {
+        if (stoppedForTaskRemoval) return
+        val session = mediaSession ?: return
+        val player = session.player
+        val rawPlayer = unwrapPlayer(player) ?: player
+        val delegate = playbackDelegate()
+        val isActivelyPlayingOrRecovering = delegate?.isTransitioningTrack() == true ||
+            delegate?.isSeekRecovering() == true ||
+            delegate?.isMidSongBufferingRecovering() == true ||
+            delegate?.isRecoveryPending() == true ||
+            delegate?.isErrorRecoveryPending() == true ||
+            delegate?.isAwaitingPlaybackStart() == true ||
+            delegate?.isExpectingBackgroundKeepAlive() == true ||
+            (rawPlayer.playWhenReady && rawPlayer.mediaItemCount > 0 && rawPlayer.playbackState != Player.STATE_ENDED)
+        if (!isActivelyPlayingOrRecovering) return
+        acquireBackgroundLocksSafe()
+        cancelKeepAliveTick()
+        scheduleKeepAliveTick()
+        if (pendingForegroundRecovery || !hasActivePlaybackNotification(applicationContext)) {
+            dispatchNotificationRefreshNow(forceForeground = true)
+            if (!hasActivePlaybackNotification(applicationContext)) {
+                repostPinnedNotificationIfMissing(session = session)
+            }
+            clearPendingRecoveryIfNotificationActive(applicationContext)
         }
     }
 
@@ -748,15 +794,82 @@ open class SdMusicPlaybackService : MediaSessionService() {
                         .setAvailablePlayerCommands(playerCommands)
                         .build()
                 }
+
+                @OptIn(UnstableApi::class)
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    return handlePlaybackResumption(mediaSession.player)
+                }
             })
             .build()
 
         activeService = this
         _activePlayerFlow.value = forwardingPlayer
+        registerPowerStateReceiverSafe()
+    }
+
+    private fun registerPowerStateReceiverSafe() {
+        if (powerStateReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                powerStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            powerStateReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterPowerStateReceiverSafe() {
+        if (!powerStateReceiverRegistered) return
+        powerStateReceiverRegistered = false
+        runCatching { unregisterReceiver(powerStateReceiver) }
     }
 
     protected open fun playbackDelegate(): PlaybackActionDelegate? {
         return (applicationContext as? SdMusicApplication)?.playerController
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun handlePlaybackResumption(player: Player): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val currentItem = player.currentMediaItem
+        if (currentItem != null && player.mediaItemCount > 0) {
+            stoppedForTaskRemoval = false
+            acquireBackgroundLocksSafe()
+            scheduleKeepAliveTick()
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(
+                    listOf(currentItem),
+                    0,
+                    player.currentPosition.coerceAtLeast(0L)
+                )
+            )
+        }
+        val delegate = playbackDelegate()
+        if (delegate?.hasActiveTrack() == true) {
+            stoppedForTaskRemoval = false
+            awaitingSystemStartForeground = true
+            acquireBackgroundLocksSafe()
+            scheduleKeepAliveTick()
+            ensureForegroundNotificationNow()
+            delegate.resumeRestoredPlaybackFromResumption()
+            return Futures.immediateFailedFuture(
+                IllegalStateException("Resuming saved track asynchronously")
+            )
+        }
+        return Futures.immediateFailedFuture(
+            UnsupportedOperationException("No saved track available for resumption")
+        )
     }
 
     private fun hasActiveOrPendingPlayback(): Boolean {
@@ -810,6 +923,11 @@ open class SdMusicPlaybackService : MediaSessionService() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val delegate = playbackDelegate()
+        val shouldRestoreFromKill = intent == null &&
+            shouldStick &&
+            !hasPlayback &&
+            delegate?.wasPlayingBeforeProcessDeath() == true
         stoppedForTaskRemoval = false
         isServiceExplicitlyStarted = true
         if (intent?.action == ACTION_START_FOREGROUND_PLAYBACK) {
@@ -829,14 +947,17 @@ open class SdMusicPlaybackService : MediaSessionService() {
                     ensureForegroundNotificationNow()
                 }
             }
-        } else if (intent == null && shouldStick && hasPlayback) {
+        } else if (intent == null && shouldStick && (hasPlayback || shouldRestoreFromKill)) {
             awaitingSystemStartForeground = true
             acquireBackgroundLocksSafe()
             scheduleKeepAliveTick()
             ensureForegroundNotificationNow()
+            if (shouldRestoreFromKill) {
+                delegate?.resumeRestoredPlaybackFromProcessRestart()
+            }
         }
         super.onStartCommand(intent, flags, startId)
-        return if (!stoppedForTaskRemoval && shouldStick && hasPlayback) {
+        return if (!stoppedForTaskRemoval && shouldStick && (hasPlayback || shouldRestoreFromKill)) {
             START_STICKY
         } else {
             START_NOT_STICKY
@@ -1194,6 +1315,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        unregisterPowerStateReceiverSafe()
         clearPendingNotificationWork()
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
         if (activeService === this) {

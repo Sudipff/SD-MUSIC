@@ -296,6 +296,8 @@ class MusicPlayerController(
     @Volatile
     private var pendingRestoredPositionMs: Long = 0L
     @Volatile
+    private var restoredSessionWasPlaying: Boolean = false
+    @Volatile
     private var isResolvingEndlessQueue: Boolean = false
     @Volatile
     private var isAdvancingTrackOnEnd: Boolean = false
@@ -1257,6 +1259,9 @@ class MusicPlayerController(
                 lastKeepAliveObservedPositionMs = posMs
                 consecutiveKeepAliveStallTicks = 0
             }
+            if (SystemClock.elapsedRealtime() - lastSessionPersistElapsedMs >= SESSION_PERSIST_INTERVAL_MS) {
+                persistPlaybackSession(commitImmediately = false)
+            }
             return
         }
         consecutiveKeepAliveStallTicks = 0
@@ -1451,6 +1456,7 @@ class MusicPlayerController(
             saved.positionMs.coerceAtLeast(0L)
         }
         pendingRestoredPositionMs = clampedPosMs
+        restoredSessionWasPlaying = saved.wasPlaying
         _progressState.value = PlaybackProgressState(
             currentTimeSec = clampedPosMs / 1000.0,
             durationSec = durMs / 1000.0,
@@ -1516,7 +1522,10 @@ class MusicPlayerController(
                 repeatMode = st.repeatMode,
                 savedAtMs = System.currentTimeMillis(),
                 activeParentId = st.activeParentId,
-                activeParentTitle = st.activeParentTitle
+                activeParentTitle = st.activeParentTitle,
+                wasPlaying = !userPausedPlayback &&
+                    !isListenTogetherGuest &&
+                    (player?.playWhenReady == true || st.isPlaying || expectingAutoPlay)
             ),
             commitImmediately = commitImmediately
         )
@@ -1956,6 +1965,32 @@ class MusicPlayerController(
     }
 
     override fun resumeOrRetryFromSession() {
+        scope.launch { retryCurrentTrack() }
+    }
+
+    override fun wasPlayingBeforeProcessDeath(): Boolean {
+        return restoredSessionWasPlaying &&
+            !userPausedPlayback &&
+            !isListenTogetherGuest &&
+            _state.value.activeTrack != null
+    }
+
+    override fun resumeRestoredPlaybackFromProcessRestart() {
+        if (!wasPlayingBeforeProcessDeath()) return
+        restoredSessionWasPlaying = false
+        expectingAutoPlay = true
+        pausedForNetworkDrop = false
+        connectToMediaService()
+        scope.launch { retryCurrentTrack() }
+    }
+
+    override fun resumeRestoredPlaybackFromResumption() {
+        if (_state.value.activeTrack == null || isListenTogetherGuest) return
+        userPausedPlayback = false
+        restoredSessionWasPlaying = false
+        expectingAutoPlay = true
+        pausedForNetworkDrop = false
+        connectToMediaService()
         scope.launch { retryCurrentTrack() }
     }
 
@@ -5921,6 +5956,7 @@ class MusicPlayerController(
         controllerReconnectJob?.cancel()
         pendingPlaybackAction = null
         pendingRestoredPositionMs = 0L
+        restoredSessionWasPlaying = false
         hasCurrentTrackReachedPlayable = false
         isPreparingResolvedStream = false
         isErrorRecoveryInFlight = false

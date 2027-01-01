@@ -2,8 +2,10 @@ package com.sdmusic.app
 
 import android.app.Application
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,11 +18,22 @@ import android.provider.Settings
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
+import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.RepeatMode
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
+import com.sdmusic.app.player.PersistedPlaybackSession
 import com.sdmusic.app.player.PlaybackActionDelegate
 import com.sdmusic.app.player.PlaybackAudioFocusManager
+import com.sdmusic.app.player.PlaybackSessionStore
 import com.sdmusic.app.player.SdMusicPlaybackService
+import com.sdmusic.app.ui.screens.buildAppNotificationSettingsIntent
+import com.sdmusic.app.ui.screens.buildBackgroundDataSettingsIntent
 import com.sdmusic.app.ui.screens.buildBatteryOptimizationExemptionIntent
+import com.sdmusic.app.ui.screens.buildOemBackgroundSettingsCandidates
+import com.sdmusic.app.ui.screens.buildPlaybackChannelSettingsIntent
+import com.sdmusic.app.ui.screens.isAppBackgroundRestricted
+import com.sdmusic.app.ui.screens.isPlaybackNotificationChannelEnabled
+import com.sdmusic.app.ui.screens.resolveOemBackgroundGuide
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -205,6 +218,161 @@ class BackgroundAudioPlaybackSystemTest {
         assertTrue(Shadows.shadowOf(service).isStoppedBySelf)
     }
 
+    @Test
+    fun backgroundDataSettingsIntent_targetsAppPackage() {
+        val intent = buildBackgroundDataSettingsIntent(context)
+        assertEquals(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, intent.action)
+        assertEquals(Uri.fromParts("package", context.packageName, null), intent.data)
+    }
+
+    @Test
+    fun powerStateTransition_whenPlaying_renewsWakeLockAndKeepsLocksHeld() {
+        val delegate = SimpleDelegate()
+        val service = createService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song.mp3"))
+        player.prepare()
+        player.play()
+
+        val initialAcquires = service.wakeLockAcquireCount
+        service.handlePowerStateTransition()
+        assertTrue(service.wakeLockAcquireCount > initialAcquires)
+        assertTrue(service.isCpuWakeLockHeldForTest())
+        assertTrue(service.isWifiLockHeldForTest())
+    }
+
+    @Test
+    fun playbackSessionStore_persistsAndRestoresWasPlayingFlag() {
+        val store = PlaybackSessionStore(context)
+        val track = QueueTrack(
+            videoId = "dQw4w9WgXcQ",
+            title = "Recovery Song",
+            artist = "Artist",
+            thumbnail = "https://example.com/thumb.jpg"
+        )
+        store.save(
+            PersistedPlaybackSession(
+                queue = listOf(track),
+                currentTrackIndex = 0,
+                activeTrack = track,
+                positionMs = 45_000L,
+                durationMs = 200_000L,
+                shuffleEnabled = false,
+                repeatMode = RepeatMode.OFF,
+                wasPlaying = true
+            ),
+            commitImmediately = true
+        )
+        val reloaded = PlaybackSessionStore(context).load()
+        assertEquals(true, reloaded?.wasPlaying)
+        assertEquals(45_000L, reloaded?.positionMs)
+    }
+
+    @Test
+    fun onStartCommand_withNullIntentAndWasPlayingBeforeProcessDeath_resumesAndReturnsSticky() {
+        val delegate = SimpleDelegate(wasPlayingBeforeDeath = true)
+        val service = createService(delegate)
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+
+        val result = service.onStartCommand(null, 0, 11)
+        assertEquals(Service.START_STICKY, result)
+        assertEquals(1, delegate.processRestartResumeCalls)
+        assertTrue(service.isCpuWakeLockHeldForTest())
+    }
+
+    @Test
+    fun onStartCommand_withNullIntentAndPausedBeforeProcessDeath_doesNotAutoResume() {
+        val delegate = SimpleDelegate(wasPlayingBeforeDeath = false)
+        val service = createService(delegate)
+        MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(context, true, commit = true)
+
+        val result = service.onStartCommand(null, 0, 12)
+        assertEquals(Service.START_NOT_STICKY, result)
+        assertEquals(0, delegate.processRestartResumeCalls)
+    }
+
+    @Test
+    fun resolveOemBackgroundGuide_andCandidateIntents_coverMajorBrandsWithFallback() {
+        val xiaomiGuide = resolveOemBackgroundGuide("Xiaomi")
+        assertTrue(xiaomiGuide.brandLabel.contains("Xiaomi"))
+        val xiaomiCandidates = buildOemBackgroundSettingsCandidates(context, "Xiaomi")
+        assertTrue(xiaomiCandidates.size >= 2)
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, xiaomiCandidates.last().action)
+
+        val samsungGuide = resolveOemBackgroundGuide("samsung")
+        assertTrue(samsungGuide.brandLabel.contains("Samsung"))
+        assertEquals(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            buildOemBackgroundSettingsCandidates(context, "samsung").last().action
+        )
+
+        val genericGuide = resolveOemBackgroundGuide("Google")
+        assertTrue(genericGuide.steps.isNotEmpty())
+    }
+
+    @Test
+    fun appNotificationSettingsIntent_targetsAppPackage() {
+        val intent = buildAppNotificationSettingsIntent(context)
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
+        assertEquals(context.packageName, intent.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+    }
+
+    @Test
+    fun playbackChannelSettingsIntent_andChannelEnabledCheck_reflectChannelImportance() {
+        val intent = buildPlaybackChannelSettingsIntent(context)
+        assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, intent.action)
+        assertEquals(context.packageName, intent.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+        assertEquals(
+            SdMusicPlaybackService.PLAYBACK_CHANNEL_ID,
+            intent.getStringExtra(Settings.EXTRA_CHANNEL_ID)
+        )
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.createNotificationChannel(
+            NotificationChannel(
+                SdMusicPlaybackService.PLAYBACK_CHANNEL_ID,
+                "Playback",
+                NotificationManager.IMPORTANCE_LOW
+            )
+        )
+        assertTrue(isPlaybackNotificationChannelEnabled(context))
+
+        val channel = nm.getNotificationChannel(SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)!!
+        channel.importance = NotificationManager.IMPORTANCE_NONE
+        nm.createNotificationChannel(channel)
+        assertFalse(isPlaybackNotificationChannelEnabled(context))
+    }
+
+    @Test
+    fun handlePlaybackResumption_returnsLoadedItemOrTriggersAsyncResumeWhenEmpty() {
+        val delegate = SimpleDelegate()
+        val service = createService(delegate)
+        val player = SdMusicPlaybackService.activePlayerFlow.value!!
+
+        // Empty player with active saved track -> triggers async resumption
+        val emptyFuture = service.handlePlaybackResumption(player)
+        assertTrue(emptyFuture.isDone)
+        assertEquals(1, delegate.resumptionCalls)
+        assertTrue(service.isCpuWakeLockHeldForTest())
+
+        // Loaded item -> resolves immediately with item and position
+        player.setMediaItem(MediaItem.fromUri("https://example.com/song.mp3"))
+        player.prepare()
+        val loadedFuture = service.handlePlaybackResumption(player)
+        assertTrue(loadedFuture.isDone)
+        val result = loadedFuture.get()
+        assertEquals(1, result.mediaItems.size)
+        assertEquals(0, result.startIndex)
+    }
+
+    @Test
+    fun isAppBackgroundRestricted_andMemoryPressureHandler_workSafely() {
+        assertFalse(isAppBackgroundRestricted(context))
+        val app = context as? SdMusicApplication
+        app?.handleMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        app?.handleMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+    }
+
     private fun createService(delegate: PlaybackActionDelegate): TestPlaybackService {
         TestPlaybackService.delegateOverride = delegate
         val controller = Robolectric.buildService(TestPlaybackService::class.java).create()
@@ -212,7 +380,11 @@ class BackgroundAudioPlaybackSystemTest {
         return controller.get()
     }
 
-    private class SimpleDelegate : PlaybackActionDelegate {
+    private class SimpleDelegate(
+        private val wasPlayingBeforeDeath: Boolean = false
+    ) : PlaybackActionDelegate {
+        var processRestartResumeCalls: Int = 0
+        var resumptionCalls: Int = 0
         override fun hasActiveTrack(): Boolean = true
         override fun hasActiveQueue(): Boolean = true
         override fun isTransitioningTrack(): Boolean = false
@@ -221,6 +393,13 @@ class BackgroundAudioPlaybackSystemTest {
         override fun skipToPreviousFromSession() {}
         override fun resumeOrRetryFromSession() {}
         override fun stopPlaybackOnTaskRemoved() {}
+        override fun wasPlayingBeforeProcessDeath(): Boolean = wasPlayingBeforeDeath
+        override fun resumeRestoredPlaybackFromProcessRestart() {
+            processRestartResumeCalls += 1
+        }
+        override fun resumeRestoredPlaybackFromResumption() {
+            resumptionCalls += 1
+        }
     }
 
     class TestPlaybackService : SdMusicPlaybackService() {

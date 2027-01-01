@@ -21,7 +21,8 @@ data class PersistedPlaybackSession(
     val repeatMode: RepeatMode,
     val savedAtMs: Long = System.currentTimeMillis(),
     val activeParentId: String? = null,
-    val activeParentTitle: String? = null
+    val activeParentTitle: String? = null,
+    val wasPlaying: Boolean = false
 )
 
 /**
@@ -137,6 +138,7 @@ class PlaybackSessionStore(private val context: Context) {
                     put("durationMs", session.durationMs)
                     put("shuffleEnabled", session.shuffleEnabled)
                     put("repeatMode", session.repeatMode.name)
+                    put("wasPlaying", session.wasPlaying)
                     session.activeParentId?.takeIf(String::isNotBlank)?.let { put("activeParentId", it) }
                     session.activeParentTitle?.takeIf(String::isNotBlank)?.let { put("activeParentTitle", it) }
                     put("activeTrack", encodeTrack(session.activeTrack))
@@ -197,7 +199,8 @@ class PlaybackSessionStore(private val context: Context) {
                 repeatMode = repeatMode,
                 savedAtMs = root.optLong("savedAtMs", System.currentTimeMillis()),
                 activeParentId = root.optString("activeParentId", "").takeIf(String::isNotBlank),
-                activeParentTitle = root.optString("activeParentTitle", "").takeIf(String::isNotBlank)
+                activeParentTitle = root.optString("activeParentTitle", "").takeIf(String::isNotBlank),
+                wasPlaying = root.optBoolean("wasPlaying", false)
             )
         }.onFailure { err ->
             Log.w(TAG, "Failed to restore playback session", err)

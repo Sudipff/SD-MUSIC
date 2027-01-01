@@ -5846,12 +5846,17 @@ class MusicViewModel(
 
     fun setKeepPlaybackWhenAppClosed(enabled: Boolean) {
         val editMs = beginLocalPreferencesEdit()
+        com.sdmusic.app.data.prefs.MusicPreferencesRepository.setKeepPlaybackWhenAppClosedSync(
+            offlineDownloadManager.appContext,
+            enabled,
+            commit = true
+        )
+        com.sdmusic.app.player.SdMusicPlaybackService.onBackgroundPlaybackSettingChanged(
+            offlineDownloadManager.appContext,
+            enabled
+        )
         viewModelScope.launch(vmErrorHandler) {
             preferencesRepository.setKeepPlaybackWhenAppClosed(enabled, editedAtMs = editMs)
-            com.sdmusic.app.player.SdMusicPlaybackService.onBackgroundPlaybackSettingChanged(
-                offlineDownloadManager.appContext,
-                enabled
-            )
             showNotice(
                 if (enabled) "Background play on"
                 else "Background play off"

@@ -1,9 +1,14 @@
 package com.sdmusic.app.ui.screens
 
+import android.app.ActivityManager
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -73,6 +79,7 @@ import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
+import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
@@ -273,13 +280,15 @@ fun SettingsScreen(
     val showSkipSilenceRow = matches("skip silence", "silent", "silence", "dead air", "gap", "audio", "playback")
     val showStrictPlaylistRow = matches("strict playlist", "playlist match", "playlist filter", "mood", "language", "sad", "devotional")
     val showBackgroundPlayRow = matches("background playback", "close", "minimize", "recent", "app close", "continue playing", "stop")
-    val showBatteryRow = matches("battery", "unrestricted", "optimization", "background data", "doze", "kill", "power", "restriction")
+    val showBatteryRow = matches("battery", "unrestricted", "optimization", "background data", "data saver", "doze", "screen off", "kill", "power", "restriction")
+    val showOemBatteryRow = matches("autostart", "oem", "xiaomi", "redmi", "poco", "hyperos", "miui", "samsung", "oneui", "oppo", "realme", "oneplus", "vivo", "iqoo", "huawei", "honor", "asus", "never sleep", "battery", "background", "kill")
+    val showNotificationReminderRow = matches("notification", "lock screen", "controls", "permission", "background", "kill")
     val showSongsAutoSaveRow = matches("songs auto save", "auto save", "download", "cache", "2 gb", "offline", "30s", "fully cached")
     val showRefreshRow = matches("refresh discovery", "cache", "reload", "feed")
     val showCacheRow = matches("storage", "cache", "clear", "size", "audio cache", "image cache", "network cache", "offline")
     val showContentGroup = showLanguagesRow || showSourceRow || showQualityRow ||
         showEqualizerRow || showLyricsProviderRow || showEndlessRow || showSkipSilenceRow || showStrictPlaylistRow || showBackgroundPlayRow ||
-        showBatteryRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
+        showBatteryRow || showOemBatteryRow || showNotificationReminderRow || showSongsAutoSaveRow || showRefreshRow || showCacheRow
 
     val showUpdatesRow = matches("app updates", "version", "update", "changelog")
     val showDevRow = matches("developer", "sudip debnath", "about", "credits")
@@ -793,6 +802,17 @@ fun SettingsScreen(
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                                 SettingsBatteryOptimizationRow(colors = colors)
                                 added = true
+                            }
+                            if (showOemBatteryRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsOemBackgroundGuideRow(colors = colors)
+                                added = true
+                            }
+                            if (showNotificationReminderRow) {
+                                SettingsNotificationPermissionReminderRow(
+                                    colors = colors,
+                                    showTopDivider = added
+                                )
                             }
                             if (showSongsAutoSaveRow) {
                                 if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
@@ -2127,11 +2147,19 @@ private fun SettingsBatteryOptimizationRow(
     var isUnrestricted by remember(context) {
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
+    var isDataRestricted by remember(context) {
+        mutableStateOf(isBackgroundDataRestricted(context))
+    }
+    var isBgRestricted by remember(context) {
+        mutableStateOf(isAppBackgroundRestricted(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isUnrestricted = isIgnoringBatteryOptimizations(context)
+                isDataRestricted = isBackgroundDataRestricted(context)
+                isBgRestricted = isAppBackgroundRestricted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -2140,16 +2168,29 @@ private fun SettingsBatteryOptimizationRow(
 
     SettingsActionRow(
         title = "Battery & background data",
-        subtitle = if (isUnrestricted) {
-            "Unrestricted · Tap to review background data settings"
-        } else {
-            "Tap to exempt from battery optimization so music keeps playing"
+        subtitle = when {
+            isBgRestricted ->
+                "Background restricted · Tap to set Battery to Unrestricted"
+            isUnrestricted && !isDataRestricted ->
+                "Unrestricted · Doze bypassed & background data allowed"
+            isUnrestricted && isDataRestricted ->
+                "Doze bypassed · Tap to allow unrestricted background data"
+            else ->
+                "Tap to bypass Doze & battery optimization so music never stops"
         },
         colors = colors,
         onClick = { openBatteryAndAppSettings(context) },
         testTag = "settings_battery_optimization_row",
         horizontalPadding = horizontalPadding
     )
+}
+
+internal fun isAppBackgroundRestricted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+    return runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.isBackgroundRestricted ?: false
+    }.getOrDefault(false)
 }
 
 internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
@@ -2159,9 +2200,25 @@ internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     }.getOrDefault(false)
 }
 
+internal fun isBackgroundDataRestricted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    }.getOrDefault(false)
+}
+
 internal fun buildBatteryOptimizationExemptionIntent(context: Context): Intent =
     Intent(
         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+internal fun buildBackgroundDataSettingsIntent(context: Context): Intent =
+    Intent(
+        Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS,
         Uri.fromParts("package", context.packageName, null)
     ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2192,14 +2249,324 @@ private fun openBatteryAndAppSettings(context: Context) {
     ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    if (isIgnoringBatteryOptimizations(context)) {
-        val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+    when {
+        isAppBackgroundRestricted(context) -> {
+            runCatching { context.startActivity(appDetailsIntent) }
+                .onFailure { requestBatteryOptimizationExemption(context) }
+        }
+        !isIgnoringBatteryOptimizations(context) -> {
+            requestBatteryOptimizationExemption(context)
+        }
+        isBackgroundDataRestricted(context) -> {
+            val dataIntent = buildBackgroundDataSettingsIntent(context)
+            runCatching { context.startActivity(dataIntent) }
+                .onFailure { runCatching { context.startActivity(appDetailsIntent) } }
+        }
+        else -> {
+            val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(appDetailsIntent) }
+                .onFailure { runCatching { context.startActivity(batteryListIntent) } }
+        }
+    }
+}
+
+internal data class OemBackgroundGuide(
+    val brandLabel: String,
+    val subtitle: String,
+    val steps: List<String>
+)
+
+internal fun resolveOemBackgroundGuide(manufacturer: String = Build.MANUFACTURER): OemBackgroundGuide {
+    val norm = manufacturer.trim().lowercase()
+    return when {
+        norm.contains("xiaomi") || norm.contains("redmi") || norm.contains("poco") -> OemBackgroundGuide(
+            brandLabel = "Xiaomi / HyperOS",
+            subtitle = "Enable Autostart & set Battery saver to No restrictions",
+            steps = listOf(
+                "Open Autostart / Background autostart and turn ON for SD Music.",
+                "Go to Battery saver and select \"No restrictions\".",
+                "In Recents, lock the SD Music card so Clear All keeps it alive."
+            )
+        )
+        norm.contains("oppo") || norm.contains("realme") || norm.contains("oneplus") -> OemBackgroundGuide(
+            brandLabel = "Oppo / Realme / OnePlus",
+            subtitle = "Allow background activity & auto-launch in Battery settings",
+            steps = listOf(
+                "Open App info → Battery usage and enable \"Allow background activity\".",
+                "Turn ON \"Allow auto-launch\" if shown.",
+                "Lock SD Music in Recents to prevent aggressive task clearing."
+            )
+        )
+        norm.contains("vivo") || norm.contains("iqoo") -> OemBackgroundGuide(
+            brandLabel = "Vivo / iQOO",
+            subtitle = "Allow high background power usage & Autostart",
+            steps = listOf(
+                "Open Battery → Background power consumption management → allow SD Music.",
+                "Enable Autostart in iManager / Permissions if available.",
+                "Lock SD Music in Recents so playback stays active when screen is off."
+            )
+        )
+        norm.contains("samsung") -> OemBackgroundGuide(
+            brandLabel = "Samsung One UI",
+            subtitle = "Set Battery to Unrestricted & add to Never sleeping apps",
+            steps = listOf(
+                "Open App info → Battery and choose \"Unrestricted\".",
+                "Go to Device care → Battery → Background usage limits → Never sleeping apps → add SD Music."
+            )
+        )
+        norm.contains("huawei") || norm.contains("honor") -> OemBackgroundGuide(
+            brandLabel = "Huawei / Honor",
+            subtitle = "Set App launch to Manage manually & keep Run in background ON",
+            steps = listOf(
+                "Open Battery → App launch → find SD Music and switch to \"Manage manually\".",
+                "Keep Auto-launch, Secondary launch, and Run in background enabled."
+            )
+        )
+        norm.contains("asus") -> OemBackgroundGuide(
+            brandLabel = "Asus ZenUI",
+            subtitle = "Allow SD Music in Auto-start Manager",
+            steps = listOf(
+                "Open Mobile Manager → PowerMaster → Auto-start Manager and allow SD Music.",
+                "Set Battery optimization to \"Unrestricted\"."
+            )
+        )
+        else -> OemBackgroundGuide(
+            brandLabel = "Device battery guide",
+            subtitle = "Keep background playback unrestricted in system settings",
+            steps = listOf(
+                "Open App info → Battery and choose \"Unrestricted\".",
+                "Disable any system App freezer, Sleep, or Auto-clean rule for SD Music.",
+                "Note: Manually pressing \"Force stop\" always stops audio on Android."
+            )
+        )
+    }
+}
+
+internal fun buildOemBackgroundSettingsCandidates(
+    context: Context,
+    manufacturer: String = Build.MANUFACTURER
+): List<Intent> {
+    val norm = manufacturer.trim().lowercase()
+    val pkg = context.packageName
+    val candidates = mutableListOf<Intent>()
+    fun addComponent(targetPkg: String, targetCls: String) {
+        candidates.add(
+            Intent().apply {
+                component = ComponentName(targetPkg, targetCls)
+                putExtra("package_name", pkg)
+                putExtra("pkg", pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+    when {
+        norm.contains("xiaomi") || norm.contains("redmi") || norm.contains("poco") -> {
+            addComponent("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+            addComponent("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
+        }
+        norm.contains("oppo") || norm.contains("realme") || norm.contains("oneplus") -> {
+            addComponent("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")
+            addComponent("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")
+            addComponent("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")
+            addComponent("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")
+        }
+        norm.contains("vivo") || norm.contains("iqoo") -> {
+            addComponent("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")
+            addComponent("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
+            addComponent("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")
+        }
+        norm.contains("samsung") -> {
+            addComponent("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")
+            addComponent("com.samsung.android.sm", "com.samsung.android.sm.battery.ui.BatteryActivity")
+        }
+        norm.contains("huawei") || norm.contains("honor") -> {
+            addComponent("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+            addComponent("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity")
+        }
+        norm.contains("asus") -> {
+            addComponent("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity")
+        }
+    }
+    candidates.add(
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", pkg, null)
+        ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(appDetailsIntent) }
-            .onFailure { runCatching { context.startActivity(batteryListIntent) } }
-    } else {
-        requestBatteryOptimizationExemption(context)
+    )
+    return candidates
+}
+
+internal fun openOemBackgroundSettings(context: Context, manufacturer: String = Build.MANUFACTURER) {
+    val pm = context.packageManager
+    val candidates = buildOemBackgroundSettingsCandidates(context, manufacturer)
+    for (intent in candidates) {
+        val resolvable = runCatching { pm.resolveActivity(intent, 0) != null }.getOrDefault(false)
+        if (resolvable && runCatching { context.startActivity(intent) }.isSuccess) {
+            return
+        }
+    }
+    val fallback = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(fallback) }
+}
+
+internal fun buildAppNotificationSettingsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+internal fun buildPlaybackChannelSettingsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        putExtra(Settings.EXTRA_CHANNEL_ID, SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+internal fun isPlaybackNotificationChannelEnabled(context: Context): Boolean {
+    return runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return@runCatching true
+        val channel = nm.getNotificationChannel(SdMusicPlaybackService.PLAYBACK_CHANNEL_ID)
+            ?: return@runCatching true
+        channel.importance != NotificationManager.IMPORTANCE_NONE
+    }.getOrDefault(true)
+}
+
+internal fun areAppNotificationsEnabled(context: Context): Boolean =
+    runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(true)
+
+@Composable
+private fun SettingsOemBackgroundGuideRow(
+    colors: DarkGlassSettingsColors,
+    horizontalPadding: Dp = 12.dp
+) {
+    val context = LocalContext.current
+    val guide = remember { resolveOemBackgroundGuide() }
+    var showGuideDialog by remember { mutableStateOf(false) }
+
+    SettingsActionRow(
+        title = "Phone autostart & sleep guide",
+        subtitle = "${guide.brandLabel} · ${guide.subtitle}",
+        colors = colors,
+        onClick = { showGuideDialog = true },
+        testTag = "settings_oem_background_guide_row",
+        horizontalPadding = horizontalPadding
+    )
+
+    if (showGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showGuideDialog = false },
+            title = {
+                Text(
+                    text = guide.brandLabel,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Follow these steps so your phone does not stop music when the screen is off:",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    guide.steps.forEachIndexed { index, step ->
+                        Text(
+                            text = "${index + 1}. $step",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showGuideDialog = false
+                        openOemBackgroundSettings(context)
+                    }
+                ) {
+                    Text("Open settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGuideDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsNotificationPermissionReminderRow(
+    colors: DarkGlassSettingsColors,
+    showTopDivider: Boolean,
+    horizontalPadding: Dp = 12.dp
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var notificationsEnabled by remember(context) {
+        mutableStateOf(areAppNotificationsEnabled(context))
+    }
+    var channelEnabled by remember(context) {
+        mutableStateOf(isPlaybackNotificationChannelEnabled(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsEnabled = areAppNotificationsEnabled(context)
+                channelEnabled = isPlaybackNotificationChannelEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (!notificationsEnabled || !channelEnabled) {
+        if (showTopDivider) {
+            HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+        }
+        val onlyChannelOff = notificationsEnabled && !channelEnabled
+        SettingsActionRow(
+            title = if (onlyChannelOff) {
+                "Enable playback notification channel"
+            } else {
+                "Allow playback notifications"
+            },
+            subtitle = if (onlyChannelOff) {
+                "Playback channel is muted/off · Tap to restore lock-screen controls"
+            } else {
+                "Notifications are off · Tap to enable lock-screen controls & prevent kills"
+            },
+            colors = colors,
+            onClick = {
+                val primaryIntent = if (onlyChannelOff) {
+                    buildPlaybackChannelSettingsIntent(context)
+                } else {
+                    buildAppNotificationSettingsIntent(context)
+                }
+                val appNotifIntent = buildAppNotificationSettingsIntent(context)
+                val fallback = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                runCatching { context.startActivity(primaryIntent) }
+                    .onFailure {
+                        runCatching { context.startActivity(appNotifIntent) }
+                            .onFailure { runCatching { context.startActivity(fallback) } }
+                    }
+            },
+            testTag = "settings_notification_permission_row",
+            horizontalPadding = horizontalPadding
+        )
     }
 }
 

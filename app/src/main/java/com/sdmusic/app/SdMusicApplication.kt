@@ -1,6 +1,8 @@
 package com.sdmusic.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -178,6 +180,32 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
             runCatching { sharedHttpClient.connectionPool.evictAll() }
         }
         com.sdmusic.app.data.update.ReleaseUpdateCheckWorker.schedule(this)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        handleMemoryPressure(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        handleMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun handleMemoryPressure(level: Int) {
+        runCatching {
+            val cache = Coil.imageLoader(this).memoryCache ?: return
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            ) {
+                cache.clear()
+            } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                cache.trimMemory(level)
+            }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
