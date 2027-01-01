@@ -2,6 +2,8 @@ package com.sdmusic.app.data.repository
 
 import com.sdmusic.app.data.cache.CachedHomeFeedSnapshot
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
+import com.sdmusic.app.data.deeplink.ExternalMusicLink
+import com.sdmusic.app.data.deeplink.ResolvedExternalMusicMetadata
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.personalization.UserTasteProfile
@@ -153,6 +155,11 @@ class MusicRepository(
     suspend fun getSongDetails(videoId: String): MusicSongDetails = withContext(Dispatchers.IO) {
         api.getSongDetails(videoId)
     }
+
+    suspend fun resolveExternalMusicLink(link: ExternalMusicLink): ResolvedExternalMusicMetadata? =
+        withContext(Dispatchers.IO) {
+            api.resolveExternalMusicLink(link)
+        }
 
     suspend fun getAlbumDetails(browseId: String, bypassCache: Boolean = false): MusicAlbumDetails = withContext(Dispatchers.IO) {
         api.getAlbumDetails(browseId, bypassCache)

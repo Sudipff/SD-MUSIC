@@ -64,7 +64,10 @@ fun AlbumDetailScreen(
     onAddToQueue: (MusicSearchItem) -> Unit,
     onOpenArtist: (String, String?) -> Unit,
     onAddToPlaylist: (QueueTrack) -> Unit = {},
-    scrollToActiveTrackToken: Int = 0
+    scrollToActiveTrackToken: Int = 0,
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
@@ -374,7 +377,10 @@ fun AlbumDetailScreen(
                                             onPlayNext = onPlayNext,
                                             onAddToQueue = onAddToQueue,
                                             onAddToPlaylist = onAddToPlaylist,
-                                            onOpenArtist = onOpenArtist
+                                            onOpenArtist = onOpenArtist,
+                                            offlineSizesById = offlineSizesById,
+                                            knownStreamSizesById = knownStreamSizesById,
+                                            preferredBitrateKbps = preferredBitrateKbps
                                         )
                                     }
                                 }
@@ -401,7 +407,10 @@ fun AlbumDetailScreen(
                                 onPlayNext = onPlayNext,
                                 onAddToQueue = onAddToQueue,
                                 onAddToPlaylist = onAddToPlaylist,
-                                onOpenArtist = onOpenArtist
+                                onOpenArtist = onOpenArtist,
+                                offlineSizesById = offlineSizesById,
+                                knownStreamSizesById = knownStreamSizesById,
+                                preferredBitrateKbps = preferredBitrateKbps
                             )
                         }
                     }
@@ -463,7 +472,10 @@ private fun AlbumTrackRow(
     onPlayNext: (MusicSearchItem) -> Unit,
     onAddToQueue: (MusicSearchItem) -> Unit,
     onAddToPlaylist: (QueueTrack) -> Unit = {},
-    onOpenArtist: (String, String?) -> Unit
+    onOpenArtist: (String, String?) -> Unit,
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val isCurrent = activeVideoId == track.videoId
     val resolvedArtists = remember(track.artists, albumDetails.artists) {
@@ -559,11 +571,34 @@ private fun AlbumTrackRow(
                 )
             }
 
-            if (!track.duration.isNullOrBlank()) {
+            val sizeLabel = remember(
+                track.videoId,
+                track.durationSeconds,
+                offlineSizesById,
+                knownStreamSizesById,
+                preferredBitrateKbps
+            ) {
+                resolveDisplayAudioSizeText(
+                    videoId = track.videoId,
+                    durationSeconds = track.durationSeconds,
+                    offlineSizesById = offlineSizesById,
+                    knownStreamSizesById = knownStreamSizesById,
+                    preferredBitrateKbps = preferredBitrateKbps
+                )
+            }
+            val metaTrailing = remember(track.duration, sizeLabel) {
+                listOfNotNull(
+                    track.duration?.takeIf { it.isNotBlank() },
+                    sizeLabel.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+            }
+            if (metaTrailing.isNotBlank()) {
                 Text(
-                    text = track.duration,
+                    text = metaTrailing,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 

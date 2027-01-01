@@ -45,8 +45,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -175,6 +177,7 @@ fun LiquidBottomNavBar(
     val accent = if (isDark) LIQUID_SKY_ACCENT else LIQUID_SKY_ACCENT_LIGHT
     val inactiveColor = if (isDark) Color.White.copy(alpha = 0.96f) else Color(0xFF0F172A)
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val pillHideDistancePx = with(density) { 96.dp.toPx() }
 
     var lastMainTabIndex by remember { mutableIntStateOf(0) }
@@ -392,7 +395,10 @@ fun LiquidBottomNavBar(
                         inactiveColor = inactiveColor,
                         compact = isNarrow,
                         enabled = expandedInteractive,
-                        onClick = onSelectHome,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectHome()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("bottom_nav_home")
@@ -405,7 +411,10 @@ fun LiquidBottomNavBar(
                         inactiveColor = inactiveColor,
                         compact = isNarrow,
                         enabled = expandedInteractive,
-                        onClick = onSelectMix,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMix()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("bottom_nav_mix")
@@ -418,7 +427,10 @@ fun LiquidBottomNavBar(
                         inactiveColor = inactiveColor,
                         compact = isNarrow,
                         enabled = expandedInteractive,
-                        onClick = onSelectAnalytics,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectAnalytics()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("bottom_nav_analytics")
@@ -431,7 +443,10 @@ fun LiquidBottomNavBar(
                         inactiveColor = inactiveColor,
                         compact = isNarrow,
                         enabled = expandedInteractive,
-                        onClick = onSelectLibrary,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectLibrary()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("bottom_nav_library")
@@ -495,7 +510,10 @@ fun LiquidBottomNavBar(
                             interactionSource = searchInteraction,
                             indication = null,
                             role = Role.Button,
-                            onClick = onSelectSearch
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectSearch()
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -564,7 +582,10 @@ fun LiquidBottomNavBar(
                             interactionSource = dockedHomeInteraction,
                             indication = null,
                             role = Role.Button,
-                            onClick = onSelectHome
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectHome()
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -704,6 +725,7 @@ fun LiquidNavigationRail(
     val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFCBD5E1).copy(alpha = 0.7f)
 
     val railBg = if (isDark) Color(0xFF0A0F14) else Color(0xFFF1F5F9)
+    val haptic = LocalHapticFeedback.current
 
     BoxWithConstraints(
         modifier = modifier
@@ -740,7 +762,10 @@ fun LiquidNavigationRail(
                             color = if (isDark) Color.White.copy(alpha = 0.20f) else Color(0xFFCBD5E1),
                             shape = CircleShape
                         )
-                        .clickable(onClick = onSelectHome)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectHome()
+                        }
                         .testTag("nav_rail_logo"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -772,7 +797,10 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
-                        onClick = onSelectHome,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectHome()
+                        },
                         modifier = Modifier.testTag("nav_rail_home")
                     )
                     LiquidNavRailItem(
@@ -783,7 +811,10 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
-                        onClick = onSelectMix,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMix()
+                        },
                         modifier = Modifier.testTag("nav_rail_mix")
                     )
                     LiquidNavRailItem(
@@ -794,7 +825,10 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
-                        onClick = onSelectAnalytics,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectAnalytics()
+                        },
                         modifier = Modifier.testTag("nav_rail_analytics")
                     )
                     LiquidNavRailItem(
@@ -805,7 +839,10 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
-                        onClick = onSelectLibrary,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectLibrary()
+                        },
                         modifier = Modifier.testTag("nav_rail_library")
                     )
                     LiquidNavRailItem(
@@ -816,7 +853,10 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
-                        onClick = onSelectSearch,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectSearch()
+                        },
                         modifier = Modifier.testTag("nav_rail_search")
                     )
                 }

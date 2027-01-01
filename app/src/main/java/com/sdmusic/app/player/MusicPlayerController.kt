@@ -2914,7 +2914,10 @@ class MusicPlayerController(
                     SdMusicPlaybackService.refreshNotification()
                 } else {
                     val chosenIdx = if (!isOfflineSource) {
-                        pickFastStartStreamIndex(streams, preferLowerBitrate = isConstrainedBandwidthNow())
+                        pickFastStartStreamIndex(
+                            streams = streams,
+                            preferLowerBitrate = isConstrainedBandwidthNow()
+                        )
                     } else {
                         0
                     }

@@ -363,12 +363,6 @@ private fun QueueTrackRow(
 }
 
 fun formatBytesCompact(bytes: Long): String {
-    if (bytes <= 0L) return "0 MB"
-    val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1.0) {
-        String.format(Locale.US, "%.1f MB", mb)
-    } else {
-        val kb = (bytes / 1024.0).coerceAtLeast(1.0)
-        String.format(Locale.US, "%.0f KB", kb)
-    }
+    if (bytes <= 0L) return "0 KB"
+    return com.sdmusic.app.data.model.formatAudioFileSize(bytes, isEstimate = false)
 }

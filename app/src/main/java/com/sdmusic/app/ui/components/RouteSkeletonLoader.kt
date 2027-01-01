@@ -73,7 +73,7 @@ fun MusicScreen.toSkeletonRouteKey(): SkeletonRouteKey = when (this) {
     is MusicScreen.Mix -> SkeletonRouteKey.MIX
     is MusicScreen.Analytics -> SkeletonRouteKey.ANALYTICS
     is MusicScreen.Library -> SkeletonRouteKey.LIBRARY
-    is MusicScreen.Search -> SkeletonRouteKey.SEARCH
+    is MusicScreen.Search, is MusicScreen.SearchResults -> SkeletonRouteKey.SEARCH
     is MusicScreen.NowPlaying -> SkeletonRouteKey.NOW_PLAYING
     is MusicScreen.Album -> SkeletonRouteKey.ALBUM
     is MusicScreen.Artist -> SkeletonRouteKey.ARTIST

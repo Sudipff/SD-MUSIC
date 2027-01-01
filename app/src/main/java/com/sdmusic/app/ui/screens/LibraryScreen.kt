@@ -47,6 +47,8 @@ import com.sdmusic.app.data.model.DownloadTask
 import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.data.model.formatAudioFileSize
+import com.sdmusic.app.data.model.resolveDisplayAudioSizeText
 import com.sdmusic.app.data.youtube.YouTubeLibraryUiState
 import com.sdmusic.app.data.youtube.YouTubePlaylistSummary
 import com.sdmusic.app.ui.components.ArtworkImage
@@ -140,13 +142,18 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     openDownloadsToken: Int = 0,
     libraryFocusTarget: LibraryFocusTarget = LibraryFocusTarget(),
-    onSearchModeChanged: (Boolean) -> Unit = {}
+    onSearchModeChanged: (Boolean) -> Unit = {},
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val isDark = isSdDarkTheme()
     val hapticFeedback = LocalHapticFeedback.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val headerBlurState = rememberBackdropBlurState()
     val bgColor = MaterialTheme.colorScheme.background
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
 
     var selectedFilterName by rememberSaveable { mutableStateOf(libraryFocusTarget.filter.name) }
     val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
@@ -286,7 +293,10 @@ fun LibraryScreen(
                     )
                 },
                 onOpenTrackMenu = onOpenTrackMenu,
-                onSearchModeChanged = onSearchModeChanged
+                onSearchModeChanged = onSearchModeChanged,
+                offlineSizesById = offlineSizesById,
+                knownStreamSizesById = knownStreamSizesById,
+                preferredBitrateKbps = preferredBitrateKbps
             )
         } else if (openedPlaylist != null) {
             UserPlaylistDetailView(
@@ -318,7 +328,10 @@ fun LibraryScreen(
                     }
                 },
                 onOpenTrackMenu = onOpenTrackMenu,
-                onSearchModeChanged = onSearchModeChanged
+                onSearchModeChanged = onSearchModeChanged,
+                offlineSizesById = offlineSizesById,
+                knownStreamSizesById = knownStreamSizesById,
+                preferredBitrateKbps = preferredBitrateKbps
             )
         } else {
             val density = LocalDensity.current
@@ -567,7 +580,13 @@ fun LibraryScreen(
                                                 track = track,
                                                 isActive = track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
-                                                badge = null,
+                                                badge = resolveDisplayAudioSizeText(
+                                                    videoId = track.videoId,
+                                                    durationSeconds = track.durationSeconds,
+                                                    offlineSizesById = offlineSizesById,
+                                                    knownStreamSizesById = knownStreamSizesById,
+                                                    preferredBitrateKbps = preferredBitrateKbps
+                                                ).takeIf { it.isNotBlank() },
                                                 isDownloaded = track.videoId in libraryState.offlineIds,
                                                 downloadTask = downloadTasks[track.videoId],
                                                 hPad = 4.dp,
@@ -586,7 +605,13 @@ fun LibraryScreen(
                                     track = track,
                                     isActive = track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
-                                    badge = null,
+                                    badge = resolveDisplayAudioSizeText(
+                                        videoId = track.videoId,
+                                        durationSeconds = track.durationSeconds,
+                                        offlineSizesById = offlineSizesById,
+                                        knownStreamSizesById = knownStreamSizesById,
+                                        preferredBitrateKbps = preferredBitrateKbps
+                                    ).takeIf { it.isNotBlank() },
                                     isDownloaded = track.videoId in libraryState.offlineIds,
                                     downloadTask = downloadTasks[track.videoId],
                                     hPad = hPad,
@@ -765,14 +790,14 @@ fun LibraryScreen(
                                 ) {
                                     pair.forEach { item ->
                                         val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
-                                        val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                        val sizeLabel = formatAudioFileSize(item.sizeBytes).ifBlank { "0 KB" }
                                         val isSelected = item.track.videoId in selectedDownloadIdSet
                                         Box(modifier = Modifier.weight(1f)) {
                                             LibraryTrackRow(
                                                 track = item.track,
                                                 isActive = item.track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
-                                                badge = "Offline · $mb",
+                                                badge = "Offline · $sizeLabel",
                                                 hPad = 4.dp,
                                                 selectionMode = isDownloadSelectionMode,
                                                 isSelected = isSelected,
@@ -812,13 +837,13 @@ fun LibraryScreen(
                         } else {
                             items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
                                 val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
-                                val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                                val sizeLabel = formatAudioFileSize(item.sizeBytes).ifBlank { "0 KB" }
                                 val isSelected = item.track.videoId in selectedDownloadIdSet
                                 LibraryTrackRow(
                                     track = item.track,
                                     isActive = item.track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
-                                    badge = "Offline · $mb",
+                                    badge = "Offline · $sizeLabel",
                                     hPad = hPad,
                                     selectionMode = isDownloadSelectionMode,
                                     isSelected = isSelected,
@@ -902,12 +927,23 @@ fun LibraryScreen(
                                 ) {
                                     pair.forEach { entry ->
                                         val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
+                                        val sizeBadge = resolveDisplayAudioSizeText(
+                                            videoId = entry.track.videoId,
+                                            durationSeconds = entry.track.durationSeconds,
+                                            offlineSizesById = offlineSizesById,
+                                            knownStreamSizesById = knownStreamSizesById,
+                                            preferredBitrateKbps = preferredBitrateKbps
+                                        )
+                                        val histBadge = listOfNotNull(
+                                            sizeBadge.takeIf { it.isNotBlank() },
+                                            if (entry.playCount > 1) "${entry.playCount} plays" else null
+                                        ).joinToString(" · ").takeIf { it.isNotBlank() }
                                         Box(modifier = Modifier.weight(1f)) {
                                             LibraryTrackRow(
                                                 track = entry.track,
                                                 isActive = entry.track.videoId == activeVideoId,
                                                 isPlaying = isPlaying,
-                                                badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                                badge = histBadge,
                                                 isDownloaded = entry.track.videoId in libraryState.offlineIds,
                                                 downloadTask = downloadTasks[entry.track.videoId],
                                                 hPad = 4.dp,
@@ -922,11 +958,22 @@ fun LibraryScreen(
                         } else {
                             itemsIndexed(visibleHistorySlice, key = { idx, entry -> "hist_${entry.track.videoId}_$idx" }) { _, entry ->
                                 val idx = historyQueue.indexOfFirst { it.videoId == entry.track.videoId }.coerceAtLeast(0)
+                                val sizeBadge = resolveDisplayAudioSizeText(
+                                    videoId = entry.track.videoId,
+                                    durationSeconds = entry.track.durationSeconds,
+                                    offlineSizesById = offlineSizesById,
+                                    knownStreamSizesById = knownStreamSizesById,
+                                    preferredBitrateKbps = preferredBitrateKbps
+                                )
+                                val histBadge = listOfNotNull(
+                                    sizeBadge.takeIf { it.isNotBlank() },
+                                    if (entry.playCount > 1) "${entry.playCount} plays" else null
+                                ).joinToString(" · ").takeIf { it.isNotBlank() }
                                 LibraryTrackRow(
                                     track = entry.track,
                                     isActive = entry.track.videoId == activeVideoId,
                                     isPlaying = isPlaying,
-                                    badge = if (entry.playCount > 1) "${entry.playCount} plays" else null,
+                                    badge = histBadge,
                                     isDownloaded = entry.track.videoId in libraryState.offlineIds,
                                     downloadTask = downloadTasks[entry.track.videoId],
                                     hPad = hPad,
@@ -1388,7 +1435,10 @@ private fun UserPlaylistDetailView(
     onDelete: () -> Unit,
     onRemoveTrack: (String) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
-    onSearchModeChanged: (Boolean) -> Unit = {}
+    onSearchModeChanged: (Boolean) -> Unit = {},
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val detailBlurState = rememberBackdropBlurState()
     val isDark = isSdDarkTheme()
@@ -1502,6 +1552,21 @@ private fun UserPlaylistDetailView(
             } else {
                 itemsIndexed(filteredTracks, key = { idx, tr -> "plt_${tr.videoId}_$idx" }) { idx, track ->
                     val isCurrent = track.videoId == activeVideoId
+                    val sizeLabel = remember(
+                        track.videoId,
+                        track.durationSeconds,
+                        offlineSizesById,
+                        knownStreamSizesById,
+                        preferredBitrateKbps
+                    ) {
+                        resolveDisplayAudioSizeText(
+                            videoId = track.videoId,
+                            durationSeconds = track.durationSeconds,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
+                    }
                     ImmersivePlaylistTrackRow(
                         title = track.title,
                         artistSubtitle = track.artist,
@@ -1510,6 +1575,7 @@ private fun UserPlaylistDetailView(
                         isDownloaded = track.videoId in offlineIds,
                         downloadTask = downloadTasks[track.videoId],
                         onClick = { onPlayTracks(filteredTracks, idx) },
+                        sizeLabel = sizeLabel,
                         rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                         trailingExtra = {
                             IconButton(
@@ -1608,7 +1674,15 @@ private fun UserPlaylistDetailView(
         )
 
         if (isSearchOpen) {
-            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks) {
+            val searchItems = remember(
+                filteredTracks,
+                activeVideoId,
+                offlineIds,
+                downloadTasks,
+                offlineSizesById,
+                knownStreamSizesById,
+                preferredBitrateKbps
+            ) {
                 filteredTracks.mapIndexed { idx, track ->
                     PlaylistSearchTrackItem(
                         key = "upls_${track.videoId}_$idx",
@@ -1618,7 +1692,14 @@ private fun UserPlaylistDetailView(
                         artworkUrl = track.thumbnail,
                         isCurrent = track.videoId == activeVideoId,
                         isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId]
+                        downloadTask = downloadTasks[track.videoId],
+                        sizeLabel = resolveDisplayAudioSizeText(
+                            videoId = track.videoId,
+                            durationSeconds = track.durationSeconds,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
                     )
                 }
             }
@@ -1847,7 +1928,10 @@ private fun YouTubePlaylistDetailView(
     onBack: () -> Unit,
     onPlayTracks: (List<QueueTrack>, Int) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
-    onSearchModeChanged: (Boolean) -> Unit = {}
+    onSearchModeChanged: (Boolean) -> Unit = {},
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val baseBg = MaterialTheme.colorScheme.background
@@ -1967,6 +2051,21 @@ private fun YouTubePlaylistDetailView(
             } else {
                 itemsIndexed(filteredTracks, key = { idx, tr -> "yt_pl_tr_${tr.videoId}_$idx" }) { idx, track ->
                     val isCurrent = track.videoId == activeVideoId
+                    val sizeLabel = remember(
+                        track.videoId,
+                        track.durationSeconds,
+                        offlineSizesById,
+                        knownStreamSizesById,
+                        preferredBitrateKbps
+                    ) {
+                        resolveDisplayAudioSizeText(
+                            videoId = track.videoId,
+                            durationSeconds = track.durationSeconds,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
+                    }
                     ImmersivePlaylistTrackRow(
                         title = track.title,
                         artistSubtitle = track.artist,
@@ -1975,6 +2074,7 @@ private fun YouTubePlaylistDetailView(
                         isDownloaded = track.videoId in offlineIds,
                         downloadTask = downloadTasks[track.videoId],
                         onClick = { onPlayTracks(filteredTracks, idx) },
+                        sizeLabel = sizeLabel,
                         rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                         menuButton = {
                             IconButton(
@@ -2038,7 +2138,15 @@ private fun YouTubePlaylistDetailView(
         )
 
         if (isSearchOpen) {
-            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks) {
+            val searchItems = remember(
+                filteredTracks,
+                activeVideoId,
+                offlineIds,
+                downloadTasks,
+                offlineSizesById,
+                knownStreamSizesById,
+                preferredBitrateKbps
+            ) {
                 filteredTracks.mapIndexed { idx, track ->
                     PlaylistSearchTrackItem(
                         key = "ytpls_${track.videoId}_$idx",
@@ -2048,7 +2156,14 @@ private fun YouTubePlaylistDetailView(
                         artworkUrl = track.thumbnail,
                         isCurrent = track.videoId == activeVideoId,
                         isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId]
+                        downloadTask = downloadTasks[track.videoId],
+                        sizeLabel = resolveDisplayAudioSizeText(
+                            videoId = track.videoId,
+                            durationSeconds = track.durationSeconds,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
                     )
                 }
             }

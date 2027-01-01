@@ -47,6 +47,11 @@
     <string name="cd_close_mini_player">Close player</string>
     <string name="cd_expand_liquid_glass">Expand Liquid Glass options</string>
     <string name="cd_collapse_liquid_glass">Collapse Liquid Glass options</string>
+    <string name="cd_expand_vibration_options">Expand vibration options</string>
+    <string name="cd_collapse_vibration_options">Collapse vibration options</string>
+    <string name="settings_vibration_title">App vibration</string>
+    <string name="settings_vibration_subtitle_on">Haptic feedback across the app · %1$d%%</string>
+    <string name="settings_vibration_subtitle_off">Vibration is turned off across the app</string>
     <string name="gaana_title">Gaana</string>
     <string name="gaana_settings_subtitle">Search &amp; test gaana-api.sudipdebnathgff1.workers.dev/api streams</string>
     <string name="gaana_search_hint">Search songs on Gaana…</string>
@@ -128,4 +133,10 @@
     <string name="notification_close">Close</string>
     <string name="notification_release_github_star_note">If you enjoy SD MUSIC, please give a star on my GitHub repo.</string>
     <string name="contact_unavailable_now">Unavailable now</string>
+    <string name="audio_output_title">Audio output</string>
+    <string name="audio_output_phone_speaker">Phone speaker</string>
+    <string name="audio_output_bluetooth">Bluetooth audio</string>
+    <string name="audio_output_ble">Bluetooth LE audio</string>
+    <string name="audio_output_wired">Wired audio</string>
+    <string name="audio_output_no_bluetooth_hint">Connect a Bluetooth headset or speaker to switch audio output here.</string>
 </resources>

@@ -1089,7 +1089,11 @@ internal fun StyledProgressDeck(
     val displayedFraction = (if (isScrubbing) scrubFraction else progressAnimatable.value).coerceIn(0f, 1f)
     val currentSec = targetFraction * duration
     val remainingSec = (duration - currentSec).coerceAtLeast(0.0)
-    val bitrateText = if (bitrateKbps != null) "$bitrateKbps kbps · $sampleKhz kHz" else "-- kbps · $sampleKhz kHz"
+    val bitrateText = when {
+        bitrateKbps == null -> "-- kbps · $sampleKhz kHz"
+        bitrateKbps >= 250 -> "HQ · $bitrateKbps kbps · $sampleKhz kHz"
+        else -> "$bitrateKbps kbps · $sampleKhz kHz"
+    }
     val tabularLabelStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
 
     val seekGestureModifier = Modifier
@@ -1372,7 +1376,8 @@ internal fun StyledProgressDeck(
                     .padding(horizontal = 6.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onClickQualityBadge)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag("now_playing_quality_badge"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {

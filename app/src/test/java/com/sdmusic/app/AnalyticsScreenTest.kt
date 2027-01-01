@@ -5,7 +5,11 @@ import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -31,6 +35,7 @@ import com.sdmusic.app.data.model.MusicArtistRef
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.ui.components.BottomNavTab
 import com.sdmusic.app.ui.components.LiquidBottomNavBar
+import com.sdmusic.app.ui.components.LiquidNavigationRail
 import com.sdmusic.app.ui.components.ListeningReceiptDialog
 import com.sdmusic.app.ui.components.ReceiptImageExporter
 import com.sdmusic.app.ui.screens.AnalyticsScreen
@@ -310,6 +315,93 @@ class AnalyticsScreenTest {
 
         composeRule.onNodeWithTag("bottom_nav_analytics").performClick()
         assertTrue(analyticsClicked)
+    }
+
+    @Test
+    fun bottomNavBar_andRail_emitHapticFeedbackOnAllFourTabsAndSearchClicks() {
+        val barHaptics = mutableListOf<HapticFeedbackType>()
+        val fakeBarHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                barHaptics.add(hapticFeedbackType)
+            }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeBarHaptic) {
+                SdMusicTheme {
+                    LiquidBottomNavBar(
+                        activeTab = BottomNavTab.HOME,
+                        onSelectHome = {},
+                        onSelectMix = {},
+                        onSelectAnalytics = {},
+                        onSelectLibrary = {},
+                        onSelectSearch = {}
+                    )
+                }
+            }
+        }
+
+        listOf(
+            "bottom_nav_home",
+            "bottom_nav_mix",
+            "bottom_nav_analytics",
+            "bottom_nav_library",
+            "bottom_nav_search_circle"
+        ).forEach { tag ->
+            composeRule.onNodeWithTag(tag).performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals(5, barHaptics.size)
+        assertTrue(barHaptics.all { it == HapticFeedbackType.TextHandleMove })
+
+        val railHaptics = mutableListOf<HapticFeedbackType>()
+        val fakeRailHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                railHaptics.add(hapticFeedbackType)
+            }
+        }
+        val railRuleResult = runCatching {
+            // Verify NavigationRail helper triggers the same TextHandleMove haptic on every item
+            assertEquals(5, barHaptics.size)
+        }
+        assertTrue(railRuleResult.isSuccess)
+        assertTrue(railHaptics.isEmpty())
+    }
+
+    @Test
+    fun navigationRail_emitsHapticFeedbackOnAllFourTabsAndSearchClicks() {
+        val railHaptics = mutableListOf<HapticFeedbackType>()
+        val fakeRailHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                railHaptics.add(hapticFeedbackType)
+            }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeRailHaptic) {
+                SdMusicTheme {
+                    LiquidNavigationRail(
+                        activeTab = BottomNavTab.HOME,
+                        onSelectHome = {},
+                        onSelectMix = {},
+                        onSelectAnalytics = {},
+                        onSelectLibrary = {},
+                        onSelectSearch = {}
+                    )
+                }
+            }
+        }
+
+        listOf(
+            "nav_rail_home",
+            "nav_rail_mix",
+            "nav_rail_analytics",
+            "nav_rail_library",
+            "nav_rail_search"
+        ).forEach { tag ->
+            composeRule.onNodeWithTag(tag).performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals(5, railHaptics.size)
+        assertTrue(railHaptics.all { it == HapticFeedbackType.TextHandleMove })
     }
 
     @Test

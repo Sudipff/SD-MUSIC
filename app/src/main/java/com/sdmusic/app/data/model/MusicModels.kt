@@ -636,3 +636,60 @@ fun formatBitrateLabel(bps: Int): String {
     if (bps <= 0) return "Standard"
     return "${(bps / 1000.0).toInt()} kbps"
 }
+
+fun formatAudioFileSize(bytes: Long, isEstimate: Boolean = false): String {
+    if (bytes <= 0L) return ""
+    val prefix = if (isEstimate) "~" else ""
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) {
+        "${prefix}${String.format(java.util.Locale.US, "%.1f MB", mb)}"
+    } else {
+        val kb = kotlin.math.round(bytes / 1024.0).toLong().coerceAtLeast(1L)
+        "${prefix}$kb KB"
+    }
+}
+
+fun estimateAudioSizeBytes(
+    durationSeconds: Int?,
+    bitrateBps: Int = 160_000,
+    contentLengthBytes: Long? = null
+): Long? {
+    if (contentLengthBytes != null && contentLengthBytes > 0L) return contentLengthBytes
+    val dur = durationSeconds ?: return null
+    if (dur <= 0) return null
+    val safeBitrate = bitrateBps.coerceIn(32_000, 320_000)
+    return (dur.toLong() * safeBitrate.toLong()) / 8L
+}
+
+fun resolveDisplayAudioSizeText(
+    videoId: String?,
+    durationSeconds: Int?,
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
+): String {
+    val id = videoId?.trim().orEmpty()
+    val offlineBytes = id.takeIf { it.isNotEmpty() }?.let { offlineSizesById[it] }
+    if (offlineBytes != null && offlineBytes > 0L) {
+        return formatAudioFileSize(offlineBytes, isEstimate = false)
+    }
+    val knownBytes = id.takeIf { it.isNotEmpty() }?.let { knownStreamSizesById[it] }
+    if (knownBytes != null && knownBytes > 0L) {
+        return formatAudioFileSize(knownBytes, isEstimate = false)
+    }
+    val estBytes = estimateAudioSizeBytes(
+        durationSeconds = durationSeconds,
+        bitrateBps = preferredBitrateKbps.coerceIn(32, 320) * 1000
+    ) ?: return ""
+    return formatAudioFileSize(estBytes, isEstimate = true)
+}
+
+fun MusicStreamResponse.resolveBestContentLengthBytes(preferredBitrateKbps: Int = 160): Long? {
+    val targetBps = preferredBitrateKbps.coerceIn(32, 320) * 1000
+    val withLength = streams.filter { (it.contentLength ?: 0L) > 0L }
+    if (withLength.isEmpty()) return null
+    return withLength
+        .minByOrNull { kotlin.math.abs(it.bitrate - targetBps) }
+        ?.contentLength
+        ?.takeIf { it > 0L }
+}

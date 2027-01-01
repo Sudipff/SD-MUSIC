@@ -636,7 +636,8 @@ data class PlaylistSearchTrackItem(
     val artworkUrl: String?,
     val isCurrent: Boolean = false,
     val isDownloaded: Boolean = false,
-    val downloadTask: DownloadTask? = null
+    val downloadTask: DownloadTask? = null,
+    val sizeLabel: String = ""
 )
 
 /**
@@ -889,8 +890,12 @@ fun PlaylistSearchFullScreenOverlay(
                                                 size = 14.dp
                                             )
                                         }
+                                        val subtitleWithSize = listOfNotNull(
+                                            item.artistSubtitle.takeIf { it.isNotBlank() },
+                                            item.sizeLabel.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
                                         Text(
-                                            text = item.artistSubtitle,
+                                            text = subtitleWithSize,
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                                             color = subtitleColor,
                                             maxLines = 1,
@@ -935,6 +940,7 @@ fun ImmersivePlaylistTrackRow(
     isCurrent: Boolean,
     isDownloaded: Boolean = false,
     downloadTask: DownloadTask? = null,
+    sizeLabel: String = "",
     onClick: () -> Unit,
     menuButton: @Composable () -> Unit,
     trailingExtra: (@Composable () -> Unit)? = null,
@@ -1024,8 +1030,12 @@ fun ImmersivePlaylistTrackRow(
                         DownloadStatus.FAILED -> "Failed · "
                         else -> ""
                     }
+                    val baseSubtitle = listOfNotNull(
+                        artistSubtitle.takeIf { it.isNotBlank() },
+                        sizeLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
                     Text(
-                        text = if (statusPrefix.isNotEmpty()) "$statusPrefix$artistSubtitle" else artistSubtitle,
+                        text = if (statusPrefix.isNotEmpty()) "$statusPrefix$baseSubtitle" else baseSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = secondaryText,
                         maxLines = 1,

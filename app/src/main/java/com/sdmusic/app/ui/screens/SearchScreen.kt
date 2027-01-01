@@ -1,8 +1,21 @@
 package com.sdmusic.app.ui.screens
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,9 +48,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import java.util.Locale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -95,7 +111,11 @@ fun SearchScreen(
     onItemClick: (MusicSearchItem, List<MusicSearchItem>) -> Unit,
     onOpenTrackMenu: (QueueTrack) -> Unit,
     onRemoveSearchHistoryItem: (String) -> Unit = {},
-    onClearSearchHistory: () -> Unit = {}
+    onClearSearchHistory: () -> Unit = {},
+    isAutocompleteOnly: Boolean = false,
+    isResultsPage: Boolean = false,
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap()
 ) {
     val isDark = isSdDarkTheme()
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -105,14 +125,30 @@ fun SearchScreen(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                keyboard?.hide()
+                onSubmitSearch(spoken)
+            }
+        }
+    }
 
     val activeFilters = remember(prefs.searchSource) {
         if (prefs.searchSource == MusicSearchSource.YTMUSIC) YTMUSIC_FILTERS else YOUTUBE_FILTERS
     }
 
-    LaunchedEffect(Unit) {
-        if (uiState.submittedQuery.isBlank()) {
+    LaunchedEffect(isResultsPage) {
+        if (!isResultsPage && uiState.submittedQuery.isBlank()) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -124,7 +160,12 @@ fun SearchScreen(
     val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val measuredHeaderTopPad = with(density) { headerHeightPx.toDp() }
-    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, statusTopPad + 104.dp)
+    val showAutoCompleteSuggestions = uiState.showSuggestions &&
+        uiState.suggestions.isNotEmpty() &&
+        (isAutocompleteOnly || uiState.searchQuery != uiState.submittedQuery)
+    val showResultsFilterBar = !isAutocompleteOnly && !showAutoCompleteSuggestions
+    val minHeaderPad = if (showResultsFilterBar) statusTopPad + 104.dp else statusTopPad + 64.dp
+    val effectiveHeaderTopPad = maxOf(measuredHeaderTopPad, minHeaderPad)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -204,6 +245,7 @@ fun SearchScreen(
                             .heightIn(min = 48.dp)
                             .clickable {
                                 keyboard?.hide()
+                                focusManager.clearFocus(force = true)
                                 onSubmitSearch(pastQuery)
                             }
                             .padding(start = hPad, end = (hPad - 10.dp).coerceAtLeast(4.dp))
@@ -242,234 +284,253 @@ fun SearchScreen(
                 }
             }
 
-            // Live suggestions when typing
-            if (uiState.showSuggestions && uiState.suggestions.isNotEmpty() && uiState.searchQuery != uiState.submittedQuery) {
-                itemsIndexed(uiState.suggestions.take(8), key = { idx, s -> "sug_${idx}_$s" }) { _, suggestion ->
-                    Row(
+            // Clean inline autocomplete suggestions (never overlaid on top of search results)
+            if (showAutoCompleteSuggestions) {
+                item(key = "search_autocomplete_dropdown") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                keyboard?.hide()
-                                onSubmitSearch(suggestion)
-                            }
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .padding(top = 4.dp)
+                            .testTag("search_autocomplete_dropdown")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = suggestion,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.NorthWest,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            if (uiState.searchError != null) {
-                item(key = "search_err") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        ErrorBannerCard(
-                            error = uiState.searchError,
-                            onRetry = { onSubmitSearch(uiState.submittedQuery) }
-                        )
-                    }
-                }
-            }
-
-            if (uiState.searchLoading) {
-                item(key = "search_loading") {
-                    RouteSkeletonLoader(
-                        route = SkeletonRouteKey.SEARCH,
-                        spec = RouteSkeletonSpec(
-                            route = SkeletonRouteKey.SEARCH,
-                            hPad = hPad,
-                            searchFilter = uiState.searchFilter,
-                            columnCount = responsive.trackColumns,
-                            itemCount = if (responsive.trackColumns >= 2) 8 else 7
-                        ),
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
-            } else if (visibleSearchResults.isNotEmpty()) {
-                if (responsive.trackColumns >= 2) {
-                    val colCount = responsive.trackColumns
-                    val rows = visibleSearchResults.chunked(colCount)
-                    itemsIndexed(
-                        items = rows,
-                        key = { rIdx, rowItems -> "sr_row_${rIdx}_${MusicViewModel.searchItemKey(rowItems.first())}" }
-                    ) { _, rowItems ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = hPad, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            rowItems.forEach { item ->
-                                Box(modifier = Modifier.weight(1f)) {
-                                    val isParentActive = activeParentId != null &&
-                                        ActiveSourceKeys.forSearchItem(item) == activeParentId
-                                    SearchResultRow(
-                                        item = item,
-                                        isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                                        isParentActive = isParentActive,
-                                        isPlaying = isPlaying,
-                                        horizontalPadding = 8.dp,
-                                        onClick = {
-                                            keyboard?.hide()
-                                            onItemClick(item, visibleSearchResults)
-                                        },
-                                        onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
+                        uiState.suggestions.take(8).forEachIndexed { idx, suggestion ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                                    thickness = 0.6.dp,
+                                    modifier = Modifier.padding(horizontal = hPad)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        keyboard?.hide()
+                                        focusManager.clearFocus(force = true)
+                                        onSubmitSearch(suggestion)
+                                    }
+                                    .padding(start = hPad, end = (hPad - 10.dp).coerceAtLeast(4.dp))
+                                    .testTag("search_suggestion_item_$idx"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Text(
+                                    text = suggestion,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onQueryChange(suggestion) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("search_suggestion_fill_$idx")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NorthWest,
+                                        contentDescription = "Use suggestion $suggestion",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
-                                Spacer(Modifier.weight(1f))
-                            }
                         }
                     }
-                } else {
-                    itemsIndexed(
-                        items = visibleSearchResults,
-                        key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
-                    ) { _, item ->
-                        val isParentActive = activeParentId != null &&
-                            ActiveSourceKeys.forSearchItem(item) == activeParentId
-                        SearchResultRow(
-                            item = item,
-                            isCurrent = item.videoId != null && item.videoId == activeVideoId,
-                            isParentActive = isParentActive,
-                            isPlaying = isPlaying,
-                            horizontalPadding = 16.dp,
-                            onClick = {
-                                keyboard?.hide()
-                                onItemClick(item, visibleSearchResults)
-                            },
-                            onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) }
-                        )
-                    }
                 }
+            }
 
-                if (uiState.searchLoadMoreError != null) {
-                    item(key = "search_load_more_err") {
+            if (!isAutocompleteOnly && !showAutoCompleteSuggestions) {
+                if (uiState.searchError != null) {
+                    item(key = "search_err") {
                         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             ErrorBannerCard(
-                                error = uiState.searchLoadMoreError,
-                                onRetry = onLoadMore
+                                error = uiState.searchError,
+                                onRetry = { onSubmitSearch(uiState.submittedQuery) }
                             )
                         }
                     }
                 }
 
-                if (uiState.searchHasMore) {
-                    item(key = "search_see_more") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (uiState.searchLoadingMore) {
-                                val shimmerBrush = rememberSdShimmerBrush()
-                                repeat(3) {
-                                    ShimmerTrackRow(brush = shimmerBrush, hPad = hPad, artSize = 54.dp)
+                if (uiState.searchLoading) {
+                    item(key = "search_loading") {
+                        RouteSkeletonLoader(
+                            route = SkeletonRouteKey.SEARCH,
+                            spec = RouteSkeletonSpec(
+                                route = SkeletonRouteKey.SEARCH,
+                                hPad = hPad,
+                                searchFilter = uiState.searchFilter,
+                                columnCount = responsive.trackColumns,
+                                itemCount = if (responsive.trackColumns >= 2) 8 else 7
+                            ),
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                } else if (visibleSearchResults.isNotEmpty()) {
+                    if (responsive.trackColumns >= 2) {
+                        val colCount = responsive.trackColumns
+                        val rows = visibleSearchResults.chunked(colCount)
+                        itemsIndexed(
+                            items = rows,
+                            key = { rIdx, rowItems -> "sr_row_${rIdx}_${MusicViewModel.searchItemKey(rowItems.first())}" }
+                        ) { _, rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = hPad, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                rowItems.forEach { item ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        val isParentActive = activeParentId != null &&
+                                            ActiveSourceKeys.forSearchItem(item) == activeParentId
+                                        SearchResultRow(
+                                            item = item,
+                                            isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                            isParentActive = isParentActive,
+                                            isPlaying = isPlaying,
+                                            horizontalPadding = 8.dp,
+                                            onClick = {
+                                                keyboard?.hide()
+                                                onItemClick(item, visibleSearchResults)
+                                            },
+                                            onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
+                                            sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                                                resolveDisplayAudioSizeText(
+                                                    videoId = item.videoId,
+                                                    durationSeconds = item.durationSeconds,
+                                                    offlineSizesById = offlineSizesById,
+                                                    knownStreamSizesById = knownStreamSizesById,
+                                                    preferredBitrateKbps = prefs.preferredAudioQuality
+                                                )
+                                            } else ""
+                                        )
+                                    }
+                                }
+                                repeat((colCount - rowItems.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
                                 }
                             }
-                            OutlinedButton(
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = visibleSearchResults,
+                            key = { idx, item -> "${MusicViewModel.searchItemKey(item)}_$idx" }
+                        ) { _, item ->
+                            val isParentActive = activeParentId != null &&
+                                ActiveSourceKeys.forSearchItem(item) == activeParentId
+                            SearchResultRow(
+                                item = item,
+                                isCurrent = item.videoId != null && item.videoId == activeVideoId,
+                                isParentActive = isParentActive,
+                                isPlaying = isPlaying,
+                                horizontalPadding = 16.dp,
                                 onClick = {
                                     keyboard?.hide()
-                                    onLoadMore()
+                                    onItemClick(item, visibleSearchResults)
                                 },
-                                enabled = !uiState.searchLoadingMore,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                onOpenMenu = { item.toQueueTrack()?.let(onOpenTrackMenu) },
+                                sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                                    resolveDisplayAudioSizeText(
+                                        videoId = item.videoId,
+                                        durationSeconds = item.durationSeconds,
+                                        offlineSizesById = offlineSizesById,
+                                        knownStreamSizesById = knownStreamSizesById,
+                                        preferredBitrateKbps = prefs.preferredAudioQuality
+                                    )
+                                } else ""
+                            )
+                        }
+                    }
+
+                    if (uiState.searchLoadMoreError != null) {
+                        item(key = "search_load_more_err") {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                ErrorBannerCard(
+                                    error = uiState.searchLoadMoreError,
+                                    onRetry = onLoadMore
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.searchHasMore) {
+                        item(key = "search_see_more") {
+                            Column(
                                 modifier = Modifier
-                                    .padding(horizontal = 16.dp)
-                                    .testTag("search_see_more_button")
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (uiState.searchLoadingMore) {
-                                    Text("Loading more...", fontWeight = FontWeight.SemiBold)
-                                } else {
-                                    Text("See More", fontWeight = FontWeight.SemiBold)
+                                    val shimmerBrush = rememberSdShimmerBrush()
+                                    repeat(3) {
+                                        ShimmerTrackRow(brush = shimmerBrush, hPad = hPad, artSize = 54.dp)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        keyboard?.hide()
+                                        onLoadMore()
+                                    },
+                                    enabled = !uiState.searchLoadingMore,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .testTag("search_see_more_button")
+                                ) {
+                                    if (uiState.searchLoadingMore) {
+                                        Text("Loading more...", fontWeight = FontWeight.SemiBold)
+                                    } else {
+                                        Text("See More", fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } else if (uiState.submittedQuery.isNotBlank() && uiState.searchError == null) {
-                item(key = "search_no_results") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 48.dp)
-                            .testTag("search_empty_results"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SearchOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Text(
-                            text = "No matching results",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (uiState.isOffline) {
-                                "No offline downloaded songs match this search or filter."
-                            } else {
-                                "Try a different query or switch the filter above."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            } else if (uiState.submittedQuery.isBlank() && uiState.suggestions.isEmpty() && prefs.searchHistory.isEmpty()) {
-                item(key = "search_prompt") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 48.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Text(
-                            text = "Find your favorite music",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Search across songs, artists, albums, and playlists.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+                } else if (uiState.submittedQuery.isNotBlank() && uiState.searchError == null) {
+                    item(key = "search_no_results") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 48.dp)
+                                .testTag("search_empty_results"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SearchOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = "No matching results",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (uiState.isOffline) {
+                                    "No offline downloaded songs match this search or filter."
+                                } else {
+                                    "Try a different query or switch the filter above."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -497,7 +558,14 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("search_screen_back")) {
+                    IconButton(
+                        onClick = {
+                            keyboard?.hide()
+                            focusManager.clearFocus(force = true)
+                            onBack()
+                        },
+                        modifier = Modifier.size(48.dp).testTag("search_screen_back")
+                    ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
 
@@ -519,9 +587,9 @@ fun SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .padding(horizontal = 14.dp),
+                                .padding(start = 14.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             GlassContrastIcon(
                                 imageVector = Icons.Rounded.Search,
@@ -533,7 +601,7 @@ fun SearchScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 if (uiState.searchQuery.isEmpty()) {
                                     Text(
-                                        text = "Search songs, artists, albums...",
+                                        text = "Search songs or paste link...",
                                         style = MaterialTheme.typography.bodyMedium.copy(shadow = searchTextShadow),
                                         color = searchSecondaryText,
                                         maxLines = 1,
@@ -553,6 +621,7 @@ fun SearchScreen(
                                     keyboardActions = KeyboardActions(
                                         onSearch = {
                                             keyboard?.hide()
+                                            focusManager.clearFocus(force = true)
                                             onSubmitSearch(uiState.searchQuery)
                                         }
                                     ),
@@ -565,21 +634,88 @@ fun SearchScreen(
                                         .testTag("search_screen_input")
                                 )
                             }
-                            if (uiState.searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onQueryChange("") }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear search",
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                            AnimatedContent(
+                                targetState = uiState.searchQuery.isNotEmpty(),
+                                transitionSpec = {
+                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)))
+                                        .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120)))
+                                },
+                                label = "search_trailing_action"
+                            ) { hasText ->
+                                if (hasText) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onQueryChange("") },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("search_clear_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear search",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                keyboard?.hide()
+                                                focusManager.clearFocus(force = true)
+                                                onSubmitSearch(uiState.searchQuery)
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("search_submit_button")
+                                        ) {
+                                            GlassContrastIcon(
+                                                imageVector = Icons.Rounded.Search,
+                                                contentDescription = "Search",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                isDark = isDark,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            keyboard?.hide()
+                                            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                                putExtra(
+                                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                                )
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a song, artist, or album")
+                                            }
+                                            try {
+                                                voiceSearchLauncher.launch(speechIntent)
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Voice search is not available on this device",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("search_voice_button")
+                                    ) {
+                                        GlassContrastIcon(
+                                            imageVector = Icons.Rounded.Mic,
+                                            contentDescription = "Voice search",
+                                            tint = searchSecondaryText,
+                                            isDark = isDark,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                if (showResultsFilterBar) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = hPad),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -658,6 +794,7 @@ fun SearchScreen(
                         }
                     }
                 }
+                }
             }
         }
 
@@ -731,7 +868,8 @@ private fun SearchResultRow(
     isPlaying: Boolean = false,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
-    onOpenMenu: () -> Unit
+    onOpenMenu: () -> Unit,
+    sizeLabel: String = ""
 ) {
     val shape = if (item.type == MusicItemType.ARTIST) ArtworkShape.CIRCLE else ArtworkShape.ROUNDED
     val isHighlighted = isCurrent || isParentActive
@@ -777,8 +915,15 @@ private fun SearchResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val subtitleText = remember(item.type.label, item.subtitle, sizeLabel) {
+                listOfNotNull(
+                    item.type.label,
+                    item.subtitle.takeIf { it.isNotBlank() },
+                    sizeLabel.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+            }
             Text(
-                text = "${item.type.label} · ${item.subtitle}",
+                text = subtitleText,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

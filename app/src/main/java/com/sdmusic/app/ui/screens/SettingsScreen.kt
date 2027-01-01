@@ -49,9 +49,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -81,6 +83,7 @@ import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.theme.AppHapticFeedback
 import com.sdmusic.app.ui.theme.GLASS_BLUR_RADIUS
 import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -172,6 +175,8 @@ fun SettingsScreen(
     onSelectLyricsStyle: (LyricsStyle) -> Unit,
     onSetAnimatedLyricsBackground: (Boolean) -> Unit,
     onSetPulseToTheBeat: (Boolean) -> Unit,
+    onSetVibrationEnabled: (Boolean) -> Unit = {},
+    onSetVibrationIntensity: (Float) -> Unit = {},
     onSetEndlessQueue: (Boolean) -> Unit,
     onSetSkipSilenceEnabled: (Boolean) -> Unit = {},
     onSetStrictPlaylistMatch: (Boolean) -> Unit = {},
@@ -268,8 +273,9 @@ fun SettingsScreen(
     val showLyricsStyleRow = matches("lyrics style", "apple music", "centered", "compact")
     val showAnimLyricsRow = matches("animated lyrics background", "motion", "blur", "aura")
     val showPulseBeatRow = matches("pulse to the beat", "bass", "swells", "beat")
+    val showVibrationRow = matches("vibration", "haptic", "feedback", "tactile", "intensity", "strength", "navigation", "touch")
     val showInterfaceGroup = showThemeRow || showLiquidGlassRow || showNowPlayingRow || showAppIconRow ||
-        showLyricsStyleRow || showAnimLyricsRow || showPulseBeatRow
+        showLyricsStyleRow || showAnimLyricsRow || showPulseBeatRow || showVibrationRow
 
     val showLanguagesRow = matches("music languages", "language", "bengali", "hindi", "english", "filter")
     val showSourceRow = matches("search source", "youtube", "ytmusic", "source")
@@ -658,6 +664,17 @@ fun SettingsScreen(
                                     colors = colors,
                                     onCheckedChange = onSetPulseToTheBeat,
                                     testTag = "settings_pulse_beat_toggle"
+                                )
+                                added = true
+                            }
+                            if (showVibrationRow) {
+                                if (added) HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                SettingsVibrationRow(
+                                    enabled = prefs.vibrationEnabled,
+                                    intensity = prefs.vibrationIntensity,
+                                    colors = colors,
+                                    onEnabledChange = onSetVibrationEnabled,
+                                    onIntensityChange = onSetVibrationIntensity
                                 )
                             }
                         }
@@ -2086,6 +2103,248 @@ private fun SettingsLiquidGlassRow(
                     )
                     Text(
                         text = "More tinted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsVibrationRow(
+    enabled: Boolean,
+    intensity: Float,
+    colors: DarkGlassSettingsColors,
+    onEnabledChange: (Boolean) -> Unit,
+    onIntensityChange: (Float) -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val defaultIntensity = MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY
+    val normalizedIntensity = remember(intensity) {
+        MusicPreferencesRepository.normalizeVibrationIntensity(intensity)
+    }
+    var localValue by remember { mutableFloatStateOf(normalizedIntensity) }
+    var isDragging by remember { mutableStateOf(false) }
+    var pendingValue by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(normalizedIntensity) {
+        if (isDragging) return@LaunchedEffect
+        val pending = pendingValue
+        if (pending == null || abs(normalizedIntensity - pending) < 0.02f) {
+            pendingValue = null
+            localValue = normalizedIntensity
+        }
+    }
+
+    val intensityPercent by remember {
+        derivedStateOf { (localValue * 100f).roundToInt().coerceIn(10, 100) }
+    }
+    val strengthLabel = when {
+        intensityPercent <= 30 -> "Gentle"
+        intensityPercent in 52..68 -> "Default"
+        intensityPercent < 52 -> "Light"
+        intensityPercent <= 82 -> "Medium"
+        else -> "Strong"
+    }
+    val accent = if (colors.isDark) Color(0xFF8FD3FE) else Color(0xFF0284C7)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val dropdownRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "vibration_dropdown_rotation"
+    )
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = accent,
+        activeTrackColor = accent,
+        inactiveTrackColor = colors.textSecondary.copy(alpha = 0.25f),
+        disabledThumbColor = colors.textSecondary.copy(alpha = 0.45f),
+        disabledActiveTrackColor = colors.textSecondary.copy(alpha = 0.30f),
+        disabledInactiveTrackColor = colors.textSecondary.copy(alpha = 0.14f)
+    )
+    val previewPulse: (Float) -> Unit = remember(context, view) {
+        { sampleIntensity ->
+            AppHapticFeedback(
+                context = context,
+                view = view,
+                enabledProvider = { true },
+                intensityProvider = { sampleIntensity }
+            ).performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { expanded = !expanded }
+                .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 11.dp)
+                .testTag("settings_vibration_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_vibration_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (enabled) {
+                        stringResource(R.string.settings_vibration_subtitle_on, intensityPercent)
+                    } else {
+                        stringResource(R.string.settings_vibration_subtitle_off)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
+            ) {
+                Text(
+                    text = "Reset",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            isDragging = false
+                            pendingValue = defaultIntensity
+                            localValue = defaultIntensity
+                            onIntensityChange(defaultIntensity)
+                            if (enabled) previewPulse(defaultIntensity)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("settings_vibration_reset")
+                )
+            }
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("settings_vibration_dropdown")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.cd_collapse_vibration_options else R.string.cd_expand_vibration_options
+                    ),
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = dropdownRotation }
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = { checked ->
+                    onEnabledChange(checked)
+                    if (checked) {
+                        previewPulse(localValue)
+                    }
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF0A1622),
+                    checkedTrackColor = colors.skyAccent,
+                    uncheckedThumbColor = Color(0xFF9EA6B2),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.34f)
+                ),
+                modifier = Modifier.testTag("settings_vibration_switch")
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(240)) + fadeIn(animationSpec = tween(200)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (enabled) "Strength · $strengthLabel" else "Strength · Off",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (enabled) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$intensityPercent%",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (enabled) accent else colors.textSecondary,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .widthIn(min = 42.dp)
+                            .testTag("settings_vibration_value")
+                    )
+                }
+                Slider(
+                    value = localValue,
+                    enabled = enabled,
+                    onValueChange = { updated ->
+                        isDragging = true
+                        pendingValue = null
+                        val clamped = MusicPreferencesRepository.normalizeVibrationIntensity(updated)
+                        localValue = clamped
+                        onIntensityChange(clamped)
+                    },
+                    onValueChangeFinished = {
+                        val snapped = MusicPreferencesRepository.normalizeVibrationIntensity(
+                            (localValue * 100f).roundToInt() / 100f
+                        )
+                        pendingValue = snapped
+                        localValue = snapped
+                        isDragging = false
+                        onIntensityChange(snapped)
+                        if (enabled) previewPulse(snapped)
+                    },
+                    valueRange = MusicPreferencesRepository.MIN_VIBRATION_INTENSITY..MusicPreferencesRepository.MAX_VIBRATION_INTENSITY,
+                    colors = sliderColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_vibration_slider")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Gentle",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "Default",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "Strong",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )

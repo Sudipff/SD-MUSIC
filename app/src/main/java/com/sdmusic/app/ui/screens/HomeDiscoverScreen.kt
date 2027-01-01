@@ -143,7 +143,8 @@ fun HomeDiscoverScreen(
     scrollToActiveTrackToken: Int = 0,
     unreadNotificationCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
-    onSignOut: () -> Unit = {}
+    onSignOut: () -> Unit = {},
+    knownStreamSizesById: Map<String, Long> = emptyMap()
 ) {
     val isDark = isSdDarkTheme()
     val hasActiveTrack = activeVideoId != null
@@ -215,6 +216,12 @@ fun HomeDiscoverScreen(
     }
     val combinedOfflineItems = remember(offlineDownloadItems, offlineDeviceItems) {
         offlineDownloadItems + offlineDeviceItems
+    }
+    val offlineSizesById = remember(libraryState.offlineTracks, uiState.deviceAudioTracks) {
+        buildMap {
+            uiState.deviceAudioTracks.forEach { if (it.sizeBytes > 0L) put(it.track.videoId, it.sizeBytes) }
+            libraryState.offlineTracks.forEach { if (it.sizeBytes > 0L) put(it.track.videoId, it.sizeBytes) }
+        }
     }
 
     val showHomeUpdateBanner = (updateState.status is AppUpdateStatus.ReadyToInstall && updateState.showHomeInstallBanner) ||
@@ -428,6 +435,9 @@ fun HomeDiscoverScreen(
                                 isPlaying = isPlaying,
                                 isOffline = true,
                                 hPad = hPad,
+                                offlineSizesById = offlineSizesById,
+                                knownStreamSizesById = knownStreamSizesById,
+                                preferredBitrateKbps = prefs.preferredAudioQuality,
                                 onTrackClick = { item -> onOfflineItemClick(item, combinedOfflineItems) },
                                 onMoreClick = { item -> item.toQueueTrack()?.let(onOpenTrackMenu) }
                             )
@@ -541,6 +551,9 @@ fun HomeDiscoverScreen(
                                 isPlaying = isPlaying,
                                 isOffline = true,
                                 hPad = hPad,
+                                offlineSizesById = offlineSizesById,
+                                knownStreamSizesById = knownStreamSizesById,
+                                preferredBitrateKbps = prefs.preferredAudioQuality,
                                 onTrackClick = { item -> onOfflineItemClick(item, combinedOfflineItems) },
                                 onMoreClick = { item -> item.toQueueTrack()?.let(onOpenTrackMenu) }
                             )
@@ -703,6 +716,13 @@ fun HomeDiscoverScreen(
                                                     isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
+                                                    sizeLabel = resolveDisplayAudioSizeText(
+                                                        videoId = item.videoId,
+                                                        durationSeconds = item.durationSeconds,
+                                                        offlineSizesById = offlineSizesById,
+                                                        knownStreamSizesById = knownStreamSizesById,
+                                                        preferredBitrateKbps = prefs.preferredAudioQuality
+                                                    ),
                                                     onClick = { onItemClick(item, filteredSongMixes) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                                 )
@@ -721,6 +741,13 @@ fun HomeDiscoverScreen(
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
+                                        sizeLabel = resolveDisplayAudioSizeText(
+                                            videoId = item.videoId,
+                                            durationSeconds = item.durationSeconds,
+                                            offlineSizesById = offlineSizesById,
+                                            knownStreamSizesById = knownStreamSizesById,
+                                            preferredBitrateKbps = prefs.preferredAudioQuality
+                                        ),
                                         onClick = { onItemClick(item, filteredSongMixes) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -846,6 +873,15 @@ fun HomeDiscoverScreen(
                                         isParentActive = isParentActive,
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
+                                        sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                                            resolveDisplayAudioSizeText(
+                                                videoId = item.videoId,
+                                                durationSeconds = item.durationSeconds,
+                                                offlineSizesById = offlineSizesById,
+                                                knownStreamSizesById = knownStreamSizesById,
+                                                preferredBitrateKbps = prefs.preferredAudioQuality
+                                            )
+                                        } else "",
                                         onClick = { onItemClick(item, shelf.items) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -922,6 +958,15 @@ fun HomeDiscoverScreen(
                                         isParentActive = isParentActive,
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
+                                        sizeLabel = if (item.type == MusicItemType.SONG || item.type == MusicItemType.VIDEO) {
+                                            resolveDisplayAudioSizeText(
+                                                videoId = item.videoId,
+                                                durationSeconds = item.durationSeconds,
+                                                offlineSizesById = offlineSizesById,
+                                                knownStreamSizesById = knownStreamSizesById,
+                                                preferredBitrateKbps = prefs.preferredAudioQuality
+                                            )
+                                        } else "",
                                         onClick = { onItemClick(item, batchItems) },
                                         onLongPress = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -1005,6 +1050,13 @@ fun HomeDiscoverScreen(
                                                     isPlaying = isPlaying,
                                                     isOffline = uiState.isOffline,
                                                     hPad = 4.dp,
+                                                    sizeLabel = resolveDisplayAudioSizeText(
+                                                        videoId = item.videoId,
+                                                        durationSeconds = item.durationSeconds,
+                                                        offlineSizesById = offlineSizesById,
+                                                        knownStreamSizesById = knownStreamSizesById,
+                                                        preferredBitrateKbps = prefs.preferredAudioQuality
+                                                    ),
                                                     onClick = { onItemClick(item, spotlightTrackList) },
                                                     onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                                 )
@@ -1023,6 +1075,13 @@ fun HomeDiscoverScreen(
                                         isPlaying = isPlaying,
                                         isOffline = uiState.isOffline,
                                         hPad = hPad,
+                                        sizeLabel = resolveDisplayAudioSizeText(
+                                            videoId = item.videoId,
+                                            durationSeconds = item.durationSeconds,
+                                            offlineSizesById = offlineSizesById,
+                                            knownStreamSizesById = knownStreamSizesById,
+                                            preferredBitrateKbps = prefs.preferredAudioQuality
+                                        ),
                                         onClick = { onItemClick(item, spotlightTrackList) },
                                         onMoreClick = { item.toQueueTrack()?.let(onOpenTrackMenu) }
                                     )
@@ -1639,6 +1698,9 @@ private fun HomeTrackRowsGrid(
     isPlaying: Boolean,
     isOffline: Boolean,
     hPad: Dp,
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160,
     onTrackClick: (MusicSearchItem) -> Unit,
     onMoreClick: (MusicSearchItem) -> Unit
 ) {
@@ -1662,6 +1724,13 @@ private fun HomeTrackRowsGrid(
                                 isPlaying = isPlaying,
                                 isOffline = isOffline,
                                 hPad = 4.dp,
+                                sizeLabel = resolveDisplayAudioSizeText(
+                                    videoId = item.videoId,
+                                    durationSeconds = item.durationSeconds,
+                                    offlineSizesById = offlineSizesById,
+                                    knownStreamSizesById = knownStreamSizesById,
+                                    preferredBitrateKbps = preferredBitrateKbps
+                                ),
                                 onClick = { onTrackClick(item) },
                                 onMoreClick = { onMoreClick(item) }
                             )
@@ -1680,6 +1749,13 @@ private fun HomeTrackRowsGrid(
                     isPlaying = isPlaying,
                     isOffline = isOffline,
                     hPad = hPad,
+                    sizeLabel = resolveDisplayAudioSizeText(
+                        videoId = item.videoId,
+                        durationSeconds = item.durationSeconds,
+                        offlineSizesById = offlineSizesById,
+                        knownStreamSizesById = knownStreamSizesById,
+                        preferredBitrateKbps = preferredBitrateKbps
+                    ),
                     onClick = { onTrackClick(item) },
                     onMoreClick = { onMoreClick(item) }
                 )
@@ -1695,13 +1771,18 @@ private fun HomeSongMixRow(
     isPlaying: Boolean = false,
     isOffline: Boolean = false,
     hPad: Dp,
+    sizeLabel: String = "",
     onClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val artistText = remember(item) {
+    val artistText = remember(item, sizeLabel) {
         val artist = item.artists.displayNames(item.subtitle)
         val dur = item.duration?.takeIf { it.isNotBlank() }
-        if (dur != null && artist.isNotBlank()) "$artist · $dur" else artist.ifBlank { dur.orEmpty() }
+        listOfNotNull(
+            artist.takeIf { it.isNotBlank() },
+            dur,
+            sizeLabel.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
     }
     val fallbackPosterUrl = remember(item.videoId) {
         item.videoId
@@ -1779,11 +1860,16 @@ private fun SquareHomeCard(
     isParentActive: Boolean = false,
     isPlaying: Boolean = false,
     isOffline: Boolean = false,
+    sizeLabel: String = "",
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
-    val subLabel = remember(item) {
-        item.artists.displayNames(item.subtitle).ifBlank { item.subtitle }
+    val subLabel = remember(item, sizeLabel) {
+        val base = item.artists.displayNames(item.subtitle).ifBlank { item.subtitle }
+        listOfNotNull(
+            base.takeIf { it.isNotBlank() },
+            sizeLabel.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
     }
     val fallbackPosterUrl = remember(item.videoId) {
         item.videoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }

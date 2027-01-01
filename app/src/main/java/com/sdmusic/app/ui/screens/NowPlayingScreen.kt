@@ -83,7 +83,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import com.sdmusic.app.R
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -137,7 +139,173 @@ private enum class NowPlayingMode {
 private val ACTIVE_PASTEL_PILL = Color(0xFFEDE1DE)
 private val ACTIVE_PASTEL_ICON = Color(0xFF1A1615)
 
-private fun resolveInstalledPhoneName(context: Context): String {
+internal data class OutputDeviceDisplay(
+    val name: String,
+    val isBluetooth: Boolean,
+    val activeOptionKey: String
+)
+
+internal enum class AudioOutputOptionKind {
+    PHONE_SPEAKER,
+    BLUETOOTH,
+    WIRED_HEADSET
+}
+
+internal data class AudioOutputOption(
+    val key: String,
+    val deviceId: Int?,
+    val label: String,
+    val subtitle: String,
+    val kind: AudioOutputOptionKind,
+    val deviceInfo: AudioDeviceInfo?
+)
+
+internal var audioDeviceNameExtractor: (AudioDeviceInfo) -> String? = { info ->
+    info.productName?.toString()
+}
+
+internal fun bluetoothOutputPriority(type: Int): Int = when {
+    type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET -> 1
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_SPEAKER -> 2
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_BROADCAST -> 3
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID -> 4
+    type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> 5
+    else -> Int.MAX_VALUE
+}
+
+internal fun isWiredAudioOutputType(type: Int): Boolean = when {
+    type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+        type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+        type == AudioDeviceInfo.TYPE_LINE_DIGITAL -> true
+    else -> false
+}
+
+internal fun isBleBluetoothOutputType(type: Int): Boolean =
+    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+
+internal fun extractCleanDeviceName(info: AudioDeviceInfo): String? =
+    audioDeviceNameExtractor(info)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+
+internal fun resolveConnectedBluetoothAudioName(devices: Array<out AudioDeviceInfo>): String? {
+    val btDevices = devices
+        .filter { bluetoothOutputPriority(it.type) != Int.MAX_VALUE }
+        .sortedBy { bluetoothOutputPriority(it.type) }
+    if (btDevices.isEmpty()) return null
+    val named = btDevices.firstNotNullOfOrNull(::extractCleanDeviceName)
+    return named ?: "Bluetooth Audio"
+}
+
+internal fun buildAudioOutputOptions(
+    context: Context,
+    devices: Array<out AudioDeviceInfo>
+): List<AudioOutputOption> {
+    val phoneName = resolveInstalledPhoneName(context)
+    val btOptions = devices
+        .filter { bluetoothOutputPriority(it.type) != Int.MAX_VALUE }
+        .sortedBy { bluetoothOutputPriority(it.type) }
+        .distinctBy { info ->
+            extractCleanDeviceName(info)?.lowercase() ?: "bt_type_${info.type}_${info.id}"
+        }
+        .map { info ->
+            val name = extractCleanDeviceName(info) ?: "Bluetooth Audio"
+            val subtitle = if (isBleBluetoothOutputType(info.type)) "Bluetooth LE audio" else "Bluetooth audio"
+            AudioOutputOption(
+                key = "bt_${info.type}_${info.id}",
+                deviceId = info.id,
+                label = name,
+                subtitle = subtitle,
+                kind = AudioOutputOptionKind.BLUETOOTH,
+                deviceInfo = info
+            )
+        }
+
+    val wiredOptions = devices
+        .filter { isWiredAudioOutputType(it.type) }
+        .distinctBy { info ->
+            extractCleanDeviceName(info)?.lowercase() ?: "wired_${info.type}"
+        }
+        .map { info ->
+            val name = extractCleanDeviceName(info) ?: "Wired headphones"
+            AudioOutputOption(
+                key = "wired_${info.type}_${info.id}",
+                deviceId = info.id,
+                label = name,
+                subtitle = "Wired audio",
+                kind = AudioOutputOptionKind.WIRED_HEADSET,
+                deviceInfo = info
+            )
+        }
+
+    val speakerInfo = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+    val phoneOption = AudioOutputOption(
+        key = "phone_speaker",
+        deviceId = speakerInfo?.id,
+        label = phoneName,
+        subtitle = "Phone speaker",
+        kind = AudioOutputOptionKind.PHONE_SPEAKER,
+        deviceInfo = speakerInfo
+    )
+
+    return btOptions + wiredOptions + phoneOption
+}
+
+internal fun resolveActiveOutputDevice(
+    context: Context,
+    preferredDeviceId: Int? = null,
+    preferredOptionKey: String? = null
+): OutputDeviceDisplay {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val devices = runCatching {
+        audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+    }.getOrDefault(emptyArray())
+    val options = buildAudioOutputOptions(context, devices)
+
+    if (preferredOptionKey != null) {
+        val matchedByKey = options.firstOrNull { it.key == preferredOptionKey }
+        if (matchedByKey != null) {
+            return OutputDeviceDisplay(
+                name = matchedByKey.label,
+                isBluetooth = matchedByKey.kind == AudioOutputOptionKind.BLUETOOTH,
+                activeOptionKey = matchedByKey.key
+            )
+        }
+    }
+
+    if (preferredDeviceId != null) {
+        val matched = options.firstOrNull { it.deviceId == preferredDeviceId }
+        if (matched != null) {
+            return OutputDeviceDisplay(
+                name = matched.label,
+                isBluetooth = matched.kind == AudioOutputOptionKind.BLUETOOTH,
+                activeOptionKey = matched.key
+            )
+        }
+    }
+
+    val firstBt = options.firstOrNull { it.kind == AudioOutputOptionKind.BLUETOOTH }
+    if (firstBt != null) {
+        return OutputDeviceDisplay(
+            name = firstBt.label,
+            isBluetooth = true,
+            activeOptionKey = firstBt.key
+        )
+    }
+    return OutputDeviceDisplay(
+        name = resolveInstalledPhoneName(context),
+        isBluetooth = false,
+        activeOptionKey = "phone_speaker"
+    )
+}
+
+internal fun resolveInstalledPhoneName(context: Context): String {
     val resolver = context.contentResolver
     val candidates = listOfNotNull(
         runCatching {
@@ -231,12 +399,67 @@ fun NowPlayingScreen(
         }
     }
 
-    val outputDeviceName = remember(context) { resolveInstalledPhoneName(context) }
-
-    val openSystemOutputPanel: () -> Unit = {
+    val preferredOutputDeviceId by SdMusicPlaybackService.preferredAudioDeviceIdFlow.collectAsStateWithLifecycle()
+    val preferredOutputKey by SdMusicPlaybackService.preferredAudioOutputKeyFlow.collectAsStateWithLifecycle()
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
+    var audioOutputOptions by remember(context) {
+        mutableStateOf(
+            run {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val devs = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty() }
+                    .getOrDefault(emptyArray())
+                buildAudioOutputOptions(context, devs)
+            }
+        )
+    }
+    var outputDevice by remember(context, preferredOutputDeviceId, preferredOutputKey) {
+        mutableStateOf(resolveActiveOutputDevice(context, preferredOutputDeviceId, preferredOutputKey))
+    }
+    DisposableEffect(context, lifecycleOwner, preferredOutputDeviceId, preferredOutputKey) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        runCatching {
-            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+        fun refreshOutputs(removedDevices: Array<out AudioDeviceInfo>? = null) {
+            val devs = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty() }
+                .getOrDefault(emptyArray())
+            val updatedOptions = buildAudioOutputOptions(context, devs)
+            val currentPinnedKey = SdMusicPlaybackService.preferredAudioOutputKeyFlow.value
+            val currentPinnedId = SdMusicPlaybackService.preferredAudioDeviceIdFlow.value
+            if (removedDevices != null && (currentPinnedKey != null || currentPinnedId != null)) {
+                val removedBt = removedDevices.any { bluetoothOutputPriority(it.type) != Int.MAX_VALUE }
+                val noBluetoothLeft = updatedOptions.none { it.kind == AudioOutputOptionKind.BLUETOOTH }
+                val pinnedKeyMissing = currentPinnedKey != null &&
+                    currentPinnedKey != "phone_speaker" &&
+                    updatedOptions.none { it.key == currentPinnedKey }
+                if (pinnedKeyMissing || (currentPinnedKey == "phone_speaker" && removedBt && noBluetoothLeft)) {
+                    SdMusicPlaybackService.setPreferredAudioOutputDevice(null, null)
+                }
+            }
+            audioOutputOptions = updatedOptions
+            outputDevice = resolveActiveOutputDevice(
+                context = context,
+                preferredDeviceId = SdMusicPlaybackService.preferredAudioDeviceIdFlow.value,
+                preferredOptionKey = SdMusicPlaybackService.preferredAudioOutputKeyFlow.value
+            )
+        }
+        refreshOutputs()
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                refreshOutputs()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                refreshOutputs(removedDevices)
+            }
+        }
+        runCatching { am?.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshOutputs()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { am?.unregisterAudioDeviceCallback(callback) }
         }
     }
 
@@ -338,7 +561,11 @@ fun NowPlayingScreen(
         (playerState.sampleRateHz / 1000).coerceAtLeast(44)
     }
     val activeQualityLabel = remember(activeBitrateKbps, sampleKhz) {
-        if (activeBitrateKbps != null) "$activeBitrateKbps kbps · $sampleKhz kHz" else "-- kbps · $sampleKhz kHz"
+        when {
+            activeBitrateKbps == null -> "-- kbps · $sampleKhz kHz"
+            activeBitrateKbps >= 250 -> "HQ · $activeBitrateKbps kbps · $sampleKhz kHz"
+            else -> "$activeBitrateKbps kbps · $sampleKhz kHz"
+        }
     }
 
     val currentTrackSearchItem = remember(track, playerState.songDetails) {
@@ -918,17 +1145,45 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Text(
-                        text = outputDeviceName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.65f),
-                        textAlign = TextAlign.Center,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = openSystemOutputPanel)
-                            .padding(vertical = if (isLandscapeSplit) 0.dp else 2.dp)
-                            .testTag("np_output_device_label")
-                    )
+                            .clickable {
+                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                val devs = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty() }
+                                    .getOrDefault(emptyArray())
+                                audioOutputOptions = buildAudioOutputOptions(context, devs)
+                                outputDevice = resolveActiveOutputDevice(
+                                    context = context,
+                                    preferredDeviceId = preferredOutputDeviceId,
+                                    preferredOptionKey = preferredOutputKey
+                                )
+                                showAudioOutputSheet = true
+                            }
+                            .padding(vertical = if (isLandscapeSplit) 0.dp else 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (outputDevice.isBluetooth) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bluetooth,
+                                contentDescription = "Bluetooth audio device",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = outputDevice.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.65f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("np_output_device_label")
+                        )
+                    }
                 }
             }
 
@@ -1040,6 +1295,185 @@ fun NowPlayingScreen(
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.56f))
             )
+        }
+
+        if (showAudioOutputSheet) {
+            AudioOutputBottomSheet(
+                options = audioOutputOptions,
+                activeOptionKey = outputDevice.activeOptionKey,
+                onSelectOption = { option ->
+                    SdMusicPlaybackService.setPreferredAudioOutputDevice(option.deviceInfo, option.key)
+                    outputDevice = OutputDeviceDisplay(
+                        name = option.label,
+                        isBluetooth = option.kind == AudioOutputOptionKind.BLUETOOTH,
+                        activeOptionKey = option.key
+                    )
+                    showAudioOutputSheet = false
+                },
+                onDismiss = { showAudioOutputSheet = false }
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AudioOutputBottomSheet(
+    options: List<AudioOutputOption>,
+    activeOptionKey: String,
+    onSelectOption: (AudioOutputOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = com.sdmusic.app.ui.theme.isSdDarkTheme()
+    val sheetBg = if (isDark) Color(0xFF14171B) else Color(0xFFF8FAFC)
+    val primaryText = if (isDark) Color(0xFFF8FAFC) else Color(0xFF090F1E)
+    val secondaryText = if (isDark) Color(0xFFA1A8B3) else Color(0xFF475569)
+    val hasBluetooth = options.any { it.kind == AudioOutputOptionKind.BLUETOOTH }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = primaryText,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 8.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
+                    )
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("audio_output_bottom_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.audio_output_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = primaryText,
+                modifier = Modifier.testTag("audio_output_sheet_title")
+            )
+
+            options.forEach { option ->
+                val isSelected = option.key == activeOptionKey
+                val itemBg = when {
+                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
+                    isDark -> Color.White.copy(alpha = 0.06f)
+                    else -> Color.Black.copy(alpha = 0.04f)
+                }
+                val itemBorder = if (isSelected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                } else {
+                    Color.Transparent
+                }
+                val iconTint = if (isSelected) MaterialTheme.colorScheme.primary else secondaryText
+                val iconBg = if (isSelected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.16f)
+                } else if (isDark) {
+                    Color.White.copy(alpha = 0.09f)
+                } else {
+                    Color.Black.copy(alpha = 0.07f)
+                }
+
+                val iconVector = when (option.kind) {
+                    AudioOutputOptionKind.BLUETOOTH -> Icons.Rounded.Bluetooth
+                    AudioOutputOptionKind.WIRED_HEADSET -> Icons.Rounded.Headphones
+                    AudioOutputOptionKind.PHONE_SPEAKER -> Icons.Rounded.Smartphone
+                }
+                val subtitleText = when (option.kind) {
+                    AudioOutputOptionKind.PHONE_SPEAKER -> stringResource(R.string.audio_output_phone_speaker)
+                    AudioOutputOptionKind.WIRED_HEADSET -> stringResource(R.string.audio_output_wired)
+                    AudioOutputOptionKind.BLUETOOTH -> if (option.subtitle.contains("LE")) {
+                        stringResource(R.string.audio_output_ble)
+                    } else {
+                        stringResource(R.string.audio_output_bluetooth)
+                    }
+                }
+
+                Surface(
+                    onClick = { onSelectOption(option) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = itemBg,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, itemBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .testTag("audio_output_option_${option.key}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(iconBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = iconVector,
+                                contentDescription = subtitleText,
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Selected audio output",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .testTag("audio_output_selected_${option.key}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!hasBluetooth) {
+                Text(
+                    text = stringResource(R.string.audio_output_no_bluetooth_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryText,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
         }
     }
 }
@@ -2297,8 +2731,11 @@ private fun AppleProgressDeck(
             }
         }
 
-        // 00:24   |   🎧 88 kbps · 48 kHz   |   -04:02
-        val bitrateText = if (bitrateKbps != null) "$bitrateKbps kbps · $sampleKhz kHz" else "-- kbps · $sampleKhz kHz"
+        val bitrateText = when {
+            bitrateKbps == null -> "-- kbps · $sampleKhz kHz"
+            bitrateKbps >= 250 -> "HQ · $bitrateKbps kbps · $sampleKhz kHz"
+            else -> "$bitrateKbps kbps · $sampleKhz kHz"
+        }
         val tabularLabelStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2318,7 +2755,8 @@ private fun AppleProgressDeck(
                     .padding(horizontal = 6.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onClickQualityBadge)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag("now_playing_quality_badge"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {

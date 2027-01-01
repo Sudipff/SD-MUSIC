@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +71,8 @@ import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LocalLiquidGlassOpacity
 import com.sdmusic.app.ui.theme.isSdDarkTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -84,6 +87,7 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
+    onSeek: (Double) -> Unit = {},
     onDismiss: () -> Unit = {},
     isLandscape: Boolean = false,
     modifier: Modifier = Modifier,
@@ -134,13 +138,26 @@ fun MiniPlayerBar(
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
+    val currentIsPlaying by rememberUpdatedState(playerState.isPlaying)
+    val currentTrackDurationSec by rememberUpdatedState((track.durationSeconds ?: 0).toDouble())
     val maxVisualDragPx = with(density) { 46.dp.toPx() }
     val switchThresholdPx = with(density) { 42.dp.toPx() }
     val dismissThresholdPx = with(density) { 40.dp.toPx() }
+    val scrubCenterDeadzonePx = with(density) { 12.dp.toPx() }
+    val scrubRateScalePx = with(density) { 72.dp.toPx() }
     val dragOffsetX = remember { Animatable(0f) }
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
     var thresholdHapticFired by remember { mutableStateOf(false) }
+    var isHoldScrubbing by remember { mutableStateOf(false) }
+    var scrubDirection by remember { mutableStateOf(0) }
+    var scrubTargetSec by remember { mutableStateOf(0.0) }
+    var scrubDurationSec by remember { mutableStateOf(1.0) }
+    var pausedByScrub by remember { mutableStateOf(false) }
+    var holdTimerJob by remember { mutableStateOf<Job?>(null) }
+    var scrubTickerJob by remember { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -181,18 +198,35 @@ fun MiniPlayerBar(
                 .pointerInput(switchThresholdPx, maxVisualDragPx, dismissThresholdPx) {
                     detectDragGestures(
                         onDragStart = {
+                            holdTimerJob?.cancel()
+                            scrubTickerJob?.cancel()
+                            holdTimerJob = null
+                            scrubTickerJob = null
                             dragAccumX = 0f
                             dragAccumY = 0f
                             thresholdHapticFired = false
+                            isHoldScrubbing = false
+                            scrubDirection = 0
+                            pausedByScrub = false
                         },
                         onDragEnd = {
+                            holdTimerJob?.cancel()
+                            scrubTickerJob?.cancel()
+                            holdTimerJob = null
+                            scrubTickerJob = null
                             val finalX = dragAccumX
                             val finalY = dragAccumY
-                            val isVerticalDismiss = finalY > dismissThresholdPx && abs(finalY) > abs(finalX)
-                            val isHorizontalSwitch = abs(finalX) >= switchThresholdPx && abs(finalX) >= abs(finalY)
+                            val wasScrubbing = isHoldScrubbing
+                            val committedSec = scrubTargetSec
+                            val shouldResumeFromScrub = pausedByScrub
+                            val isVerticalDismiss = !wasScrubbing && finalY > dismissThresholdPx && abs(finalY) > abs(finalX)
+                            val isHorizontalSwitch = !wasScrubbing && abs(finalX) >= switchThresholdPx && abs(finalX) >= abs(finalY)
                             dragAccumX = 0f
                             dragAccumY = 0f
                             thresholdHapticFired = false
+                            isHoldScrubbing = false
+                            scrubDirection = 0
+                            pausedByScrub = false
                             coroutineScope.launch {
                                 dragOffsetX.animateTo(
                                     targetValue = 0f,
@@ -203,15 +237,32 @@ fun MiniPlayerBar(
                                 )
                             }
                             when {
+                                wasScrubbing -> {
+                                    currentOnSeek(committedSec)
+                                    if (shouldResumeFromScrub) {
+                                        currentOnTogglePlayPause()
+                                    }
+                                }
                                 isVerticalDismiss -> currentOnDismiss()
-                                isHorizontalSwitch && finalX < 0f -> currentOnNext()
-                                isHorizontalSwitch && finalX > 0f -> currentOnPrevious()
+                                isHorizontalSwitch && finalX > 0f -> currentOnNext()
+                                isHorizontalSwitch && finalX < 0f -> currentOnPrevious()
                             }
                         },
                         onDragCancel = {
+                            holdTimerJob?.cancel()
+                            scrubTickerJob?.cancel()
+                            holdTimerJob = null
+                            scrubTickerJob = null
+                            val shouldResumeFromScrub = isHoldScrubbing && pausedByScrub
                             dragAccumX = 0f
                             dragAccumY = 0f
                             thresholdHapticFired = false
+                            isHoldScrubbing = false
+                            scrubDirection = 0
+                            pausedByScrub = false
+                            if (shouldResumeFromScrub) {
+                                currentOnTogglePlayPause()
+                            }
                             coroutineScope.launch {
                                 dragOffsetX.animateTo(
                                     targetValue = 0f,
@@ -225,23 +276,93 @@ fun MiniPlayerBar(
                         onDrag = { _, dragAmount ->
                             dragAccumX += dragAmount.x
                             dragAccumY += dragAmount.y
-                            if (abs(dragAccumX) >= abs(dragAccumY) * 0.85f) {
+                            val horizontalActive = isHoldScrubbing || abs(dragAccumX) >= abs(dragAccumY) * 0.85f
+                            if (horizontalActive) {
                                 val absX = abs(dragAccumX)
                                 val damped = maxVisualDragPx * (absX / (absX + maxVisualDragPx * 0.85f))
                                 val visualTarget = if (dragAccumX >= 0f) damped else -damped
                                 coroutineScope.launch {
                                     dragOffsetX.snapTo(visualTarget)
                                 }
-                                val passedThreshold = absX >= switchThresholdPx
-                                if (passedThreshold && !thresholdHapticFired) {
-                                    thresholdHapticFired = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                } else if (!passedThreshold) {
-                                    thresholdHapticFired = false
+                                if (isHoldScrubbing) {
+                                    scrubDirection = when {
+                                        dragAccumX > scrubCenterDeadzonePx -> 1
+                                        dragAccumX < -scrubCenterDeadzonePx -> -1
+                                        else -> 0
+                                    }
+                                } else {
+                                    val passedThreshold = absX >= switchThresholdPx
+                                    if (passedThreshold && !thresholdHapticFired) {
+                                        thresholdHapticFired = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (!passedThreshold) {
+                                        thresholdHapticFired = false
+                                    }
+                                    if (passedThreshold && holdTimerJob == null) {
+                                        holdTimerJob = coroutineScope.launch {
+                                            val startNs = withFrameNanos { it }
+                                            while (isActive) {
+                                                val nowNs = withFrameNanos { it }
+                                                if (abs(dragAccumX) < switchThresholdPx) {
+                                                    holdTimerJob = null
+                                                    return@launch
+                                                }
+                                                if (nowNs - startNs >= 340_000_000L) break
+                                            }
+                                            if (!isActive || abs(dragAccumX) < switchThresholdPx) {
+                                                holdTimerJob = null
+                                                return@launch
+                                            }
+                                            val snap = progressStateFlow.value
+                                            val dur = snap.durationSec.takeIf { it > 1.0 }
+                                                ?: currentTrackDurationSec.coerceAtLeast(1.0)
+                                            scrubDurationSec = dur
+                                            scrubTargetSec = snap.currentTimeSec.coerceIn(0.0, dur)
+                                            isHoldScrubbing = true
+                                            scrubDirection = if (dragAccumX >= 0f) 1 else -1
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (currentIsPlaying) {
+                                                pausedByScrub = true
+                                                currentOnTogglePlayPause()
+                                            }
+                                            scrubTickerJob?.cancel()
+                                            scrubTickerJob = coroutineScope.launch {
+                                                val baseRateSecPerSec = (dur * 0.045).coerceIn(5.0, 30.0)
+                                                var lastFrameNs = withFrameNanos { it }
+                                                while (isActive && isHoldScrubbing) {
+                                                    val nowNs = withFrameNanos { it }
+                                                    val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000.0)
+                                                        .coerceIn(0.0, 0.1)
+                                                    lastFrameNs = nowNs
+                                                    val dx = dragAccumX
+                                                    val dir = when {
+                                                        dx > scrubCenterDeadzonePx -> 1
+                                                        dx < -scrubCenterDeadzonePx -> -1
+                                                        else -> 0
+                                                    }
+                                                    scrubDirection = dir
+                                                    if (dir != 0 && dtSec > 0.0) {
+                                                        val pullFactor = ((abs(dx) - scrubCenterDeadzonePx) / scrubRateScalePx)
+                                                            .coerceIn(0.35f, 1.5f)
+                                                        val stepSec = baseRateSecPerSec * pullFactor * dtSec
+                                                        scrubTargetSec = (scrubTargetSec + dir * stepSec)
+                                                            .coerceIn(0.0, dur)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if (!passedThreshold && holdTimerJob != null) {
+                                        holdTimerJob?.cancel()
+                                        holdTimerJob = null
+                                    }
                                 }
-                            } else if (abs(dragOffsetX.value) > 0.5f) {
-                                coroutineScope.launch {
-                                    dragOffsetX.snapTo(0f)
+                            } else {
+                                holdTimerJob?.cancel()
+                                holdTimerJob = null
+                                if (abs(dragOffsetX.value) > 0.5f) {
+                                    coroutineScope.launch {
+                                        dragOffsetX.snapTo(0f)
+                                    }
                                 }
                             }
                         }
@@ -326,18 +447,48 @@ fun MiniPlayerBar(
                             maxLines = 1,
                             modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                         )
-                        Text(
-                            text = track.artist,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = if (isVeryNarrow) 11.5.sp else 12.sp,
-                                lineHeight = 14.sp,
-                                lineHeightStyle = compactLineHeightStyle,
-                                shadow = textShadow
-                            ),
-                            color = secondaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (isHoldScrubbing) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.testTag("mini_player_scrub_indicator")
+                            ) {
+                                if (scrubDirection != 0) {
+                                    Icon(
+                                        imageVector = if (scrubDirection > 0) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                                        contentDescription = if (scrubDirection > 0) "Fast forward" else "Rewind",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${formatMiniClock(scrubTargetSec)} / ${formatMiniClock(scrubDurationSec)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = if (isVeryNarrow) 11.5.sp else 12.sp,
+                                        lineHeight = 14.sp,
+                                        lineHeightStyle = compactLineHeightStyle,
+                                        fontFeatureSettings = "tnum",
+                                        shadow = textShadow
+                                    ),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = primaryTextColor,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = if (isVeryNarrow) 11.5.sp else 12.sp,
+                                    lineHeight = 14.sp,
+                                    lineHeightStyle = compactLineHeightStyle,
+                                    shadow = textShadow
+                                ),
+                                color = secondaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))
@@ -523,26 +674,40 @@ fun MiniPlayerBar(
                 MiniPlayerProgressBar(
                     progressStateFlow = progressStateFlow,
                     isPlaying = playerState.isPlaying,
-                    isOffline = playerState.isPlayingOffline
+                    isOffline = playerState.isPlayingOffline,
+                    isScrubbing = isHoldScrubbing,
+                    scrubFractionOverride = if (isHoldScrubbing && scrubDurationSec > 0.0) {
+                        (scrubTargetSec / scrubDurationSec).toFloat().coerceIn(0f, 1f)
+                    } else null
                 )
             }
         }
     }
 }
 
+private fun formatMiniClock(seconds: Double): String {
+    val totalSec = seconds.toLong().coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
 @Composable
 private fun MiniPlayerProgressBar(
     progressStateFlow: StateFlow<PlaybackProgressState>,
     isPlaying: Boolean,
-    isOffline: Boolean
+    isOffline: Boolean,
+    isScrubbing: Boolean = false,
+    scrubFractionOverride: Float? = null
 ) {
     val isDark = isSdDarkTheme()
     val progress by progressStateFlow.collectAsStateWithLifecycle()
-    val raw = progress.progressPercent.coerceIn(0f, 1f)
+    val raw = (scrubFractionOverride ?: progress.progressPercent).coerceIn(0f, 1f)
     val progressAnimatable = remember { Animatable(raw) }
-    LaunchedEffect(raw, isPlaying) {
+    LaunchedEffect(raw, isPlaying, isScrubbing) {
         val delta = abs(raw - progressAnimatable.value)
-        if (!isPlaying || raw <= 0.005f || delta > 0.12f) {
+        if (isScrubbing || !isPlaying || raw <= 0.005f || delta > 0.12f) {
             progressAnimatable.snapTo(raw)
         } else {
             progressAnimatable.animateTo(
@@ -554,9 +719,9 @@ private fun MiniPlayerProgressBar(
 
     val rawBufferedPct = if (isOffline) 0f else maxOf(raw, progress.bufferedPercent.coerceIn(0f, 1f))
     val bufferedAnimatable = remember { Animatable(rawBufferedPct) }
-    LaunchedEffect(rawBufferedPct, isOffline) {
+    LaunchedEffect(rawBufferedPct, isOffline, isScrubbing) {
         val delta = abs(rawBufferedPct - bufferedAnimatable.value)
-        if (isOffline || rawBufferedPct <= 0f || delta > 0.15f) {
+        if (isScrubbing || isOffline || rawBufferedPct <= 0f || delta > 0.15f) {
             bufferedAnimatable.snapTo(rawBufferedPct)
         } else {
             bufferedAnimatable.animateTo(
@@ -578,9 +743,9 @@ private fun MiniPlayerProgressBar(
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.dp)
+            .height(if (isScrubbing) 4.dp else 2.dp)
             .drawBehind {
-                val displayed = progressAnimatable.value.coerceIn(0f, 1f)
+                val displayed = (if (isScrubbing && scrubFractionOverride != null) scrubFractionOverride else progressAnimatable.value).coerceIn(0f, 1f)
                 val buffered = if (isOffline) 0f else maxOf(displayed, bufferedAnimatable.value).coerceIn(0f, 1f)
 
                 drawRect(color = trackBg)

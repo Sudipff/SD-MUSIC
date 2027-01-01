@@ -624,15 +624,20 @@ fun ListeningReceiptDialog(
     }
     val ink = remember { Color(0xFF18181B) }
     val inkSoft = remember { Color(0xFF27272A) }
+    val backdropTopColor = remember { Color(0xFF220B0F) }
     val backdropBrush = remember {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color(0xFF220B0F),
+                0.0f to backdropTopColor,
                 0.45f to Color(0xFF130608),
                 1.0f to Color(0xFF0A0406)
             )
         )
     }
+    val hostStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val hostSafeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val hostNavBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val hostSafeBottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -653,6 +658,11 @@ fun ListeningReceiptDialog(
                 win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
                 @Suppress("DEPRECATION")
+                win.addFlags(
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                )
+                @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 win.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -660,7 +670,14 @@ fun ListeningReceiptDialog(
                     win.isStatusBarContrastEnforced = false
                     win.isNavigationBarContrastEnforced = false
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    win.attributes = win.attributes.apply {
+                        fitInsetsTypes = 0
+                        fitInsetsSides = 0
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     win.attributes = win.attributes.apply {
                         layoutInDisplayCutoutMode =
                             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -675,9 +692,17 @@ fun ListeningReceiptDialog(
             onDispose { }
         }
         val headerTextShadow = rememberGlassTextShadow(isDark = true)
+        val dialogStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val dialogSafeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+        val effectiveStatusTopInset = maxOf(
+            hostStatusTopInset,
+            hostSafeTopInset,
+            dialogStatusTopInset,
+            dialogSafeTopInset
+        )
         val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val safeBottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
-        val systemBottomInset = maxOf(navBottomInset, safeBottomInset)
+        val systemBottomInset = maxOf(navBottomInset, safeBottomInset, hostNavBottomInset, hostSafeBottomInset)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -695,23 +720,23 @@ fun ListeningReceiptDialog(
             val receiptHPad = if (maxWidth < 360.dp) 10.dp else 14.dp
             val paperContentHPad = if (maxWidth < 360.dp) 12.dp else 16.dp
             val paperContentVPad = if (isLandscapeCompact) 10.dp else 12.dp
-            val headerBgColor = Color(0xFF2E1118)
+            val headerBgColor = backdropTopColor
             val headerBlurTintBrush = remember {
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF4A1B27),
-                        Color(0xFF2B0F17),
-                        Color(0xFF562131),
-                        Color(0xFF260D14)
+                        Color(0xFF3A131D),
+                        Color(0xFF220B0F),
+                        Color(0xFF441824),
+                        Color(0xFF1A080C)
                     )
                 )
             }
             val headerSolidScrimBrush = remember {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xD9260E14),
-                        0.65f to Color(0xCC31131B),
-                        1.0f to Color(0xE02A0F16)
+                        0.0f to Color(0xEB220B0F),
+                        0.65f to Color(0xD9280E14),
+                        1.0f to Color(0xE61E0A0E)
                     )
                 )
             }
@@ -912,7 +937,7 @@ fun ListeningReceiptDialog(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Pinned top header: fully solid opaque base + clipped blurred frosted layer covering the page completely
+                // Pinned top header: blurred page-tinted backdrop covering status bar + header completely
                 Surface(
                     color = headerBgColor,
                     shadowElevation = 8.dp,
@@ -928,12 +953,12 @@ fun ListeningReceiptDialog(
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
-                                .background(headerBgColor)
+                                .background(headerBgColor.copy(alpha = 0.86f))
                         )
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
-                                .blur(22.dp)
+                                .blur(26.dp)
                                 .background(headerBlurTintBrush)
                         )
                         Box(
@@ -944,10 +969,9 @@ fun ListeningReceiptDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(top = effectiveStatusTopInset)
                                 .windowInsetsPadding(
-                                    WindowInsets.safeDrawing.only(
-                                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
-                                    )
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                                 )
                         ) {
                             Box(

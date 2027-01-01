@@ -1,6 +1,8 @@
 package com.sdmusic.app
 
 import android.content.Context
+import android.os.VibrationEffect
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +27,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -47,9 +55,12 @@ import com.sdmusic.app.data.library.UserLibraryState
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.model.MusicArtistRef
+import com.sdmusic.app.data.model.MusicAudioStreamOption
 import com.sdmusic.app.data.model.MusicItemType
 import com.sdmusic.app.data.model.MusicSearchItem
+import com.sdmusic.app.data.model.MusicStreamResponse
 import com.sdmusic.app.data.model.QueueTrack
+import com.sdmusic.app.data.model.StreamSourceType
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.data.prefs.MusicUserPreferences
 import com.sdmusic.app.player.MusicPlayerController
@@ -66,6 +77,7 @@ import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.screens.SettingsScreen
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
+import com.sdmusic.app.ui.theme.AppHapticFeedback
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
 import com.sdmusic.app.ui.theme.SdMusicTheme
@@ -1173,5 +1185,323 @@ class AudioStatusAndGlassUiTest {
         val updatedBounds = composeRule.onNodeWithTag("static_header_under_test").getUnclippedBoundsInRoot()
         assertEquals(initialBounds, updatedBounds)
         composeRule.onNodeWithText("Static Header").assertIsDisplayed()
+    }
+
+    @Test
+    fun miniPlayerBar_swipeRightGoesNextAndSwipeLeftGoesPrevious() {
+        var nextClicks = 0
+        var prevClicks = 0
+        val sampleTrack = QueueTrack(
+            videoId = "miniSwipe01",
+            title = "Swipe Direction Track",
+            artist = "Test Artist",
+            durationSeconds = 200
+        )
+        val progressFlow = MutableStateFlow(
+            PlaybackProgressState(currentTimeSec = 30.0, durationSec = 200.0)
+        )
+
+        composeRule.setContent {
+            SdMusicTheme {
+                MiniPlayerBar(
+                    playerState = MusicPlayerUiState(activeTrack = sampleTrack, isPlaying = true),
+                    progressStateFlow = progressFlow,
+                    isLiked = false,
+                    onToggleLike = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    onNext = { nextClicks++ },
+                    onPrevious = { prevClicks++ }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val miniBar = composeRule.onNodeWithTag("mini_player_glass_bar")
+
+        miniBar.performTouchInput {
+            swipeRight(startX = width * 0.25f, endX = width * 0.75f, durationMillis = 100L)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, nextClicks)
+        assertEquals(0, prevClicks)
+
+        miniBar.performTouchInput {
+            swipeLeft(startX = width * 0.75f, endX = width * 0.25f, durationMillis = 100L)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, nextClicks)
+        assertEquals(1, prevClicks)
+    }
+
+    @Test
+    fun miniPlayerBar_holdDragRightVibratesAndFastForwardsThenResumesOnRelease() {
+        var nextClicks = 0
+        var prevClicks = 0
+        var seekedSec: Double? = null
+        var isPlayingState by mutableStateOf(true)
+        val recordedHaptics = mutableListOf<HapticFeedbackType>()
+        val fakeHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                recordedHaptics.add(hapticFeedbackType)
+            }
+        }
+        val sampleTrack = QueueTrack(
+            videoId = "miniScrubFwd01",
+            title = "Hold Scrub Forward",
+            artist = "Test Artist",
+            durationSeconds = 200
+        )
+        val progressFlow = MutableStateFlow(
+            PlaybackProgressState(currentTimeSec = 50.0, durationSec = 200.0)
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptic) {
+                SdMusicTheme {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(
+                            activeTrack = sampleTrack,
+                            isPlaying = isPlayingState
+                        ),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = { isPlayingState = !isPlayingState },
+                        onNext = { nextClicks++ },
+                        onPrevious = { prevClicks++ },
+                        onSeek = { sec ->
+                            seekedSec = sec
+                            progressFlow.value = progressFlow.value.copy(currentTimeSec = sec)
+                        }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val miniBar = composeRule.onNodeWithTag("mini_player_glass_bar")
+
+        composeRule.mainClock.autoAdvance = false
+        miniBar.performTouchInput {
+            down(Offset(width * 0.25f, centerY))
+            moveBy(Offset(width * 0.35f, 0f))
+        }
+        composeRule.mainClock.advanceTimeBy(700L)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        assertTrue(
+            "Holding right past threshold should trigger LongPress vibration",
+            HapticFeedbackType.LongPress in recordedHaptics
+        )
+        composeRule.onNodeWithTag("mini_player_scrub_indicator", useUnmergedTree = true).assertIsDisplayed()
+
+        miniBar.performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertEquals(0, nextClicks)
+        assertEquals(0, prevClicks)
+        assertTrue(
+            "Releasing hold-drag right should fast-forward past 50s (got $seekedSec)",
+            (seekedSec ?: 0.0) > 51.0
+        )
+        assertTrue("Playback should resume when releasing scrub", isPlayingState)
+    }
+
+    @Test
+    fun miniPlayerBar_holdDragLeftVibratesAndRewindsThenResumesOnRelease() {
+        var nextClicks = 0
+        var prevClicks = 0
+        var seekedSec: Double? = null
+        var isPlayingState by mutableStateOf(true)
+        val recordedHaptics = mutableListOf<HapticFeedbackType>()
+        val fakeHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                recordedHaptics.add(hapticFeedbackType)
+            }
+        }
+        val sampleTrack = QueueTrack(
+            videoId = "miniScrubRev01",
+            title = "Hold Scrub Rewind",
+            artist = "Test Artist",
+            durationSeconds = 200
+        )
+        val progressFlow = MutableStateFlow(
+            PlaybackProgressState(currentTimeSec = 100.0, durationSec = 200.0)
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptic) {
+                SdMusicTheme {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(
+                            activeTrack = sampleTrack,
+                            isPlaying = isPlayingState
+                        ),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = { isPlayingState = !isPlayingState },
+                        onNext = { nextClicks++ },
+                        onPrevious = { prevClicks++ },
+                        onSeek = { sec ->
+                            seekedSec = sec
+                            progressFlow.value = progressFlow.value.copy(currentTimeSec = sec)
+                        }
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val miniBar = composeRule.onNodeWithTag("mini_player_glass_bar")
+
+        composeRule.mainClock.autoAdvance = false
+        miniBar.performTouchInput {
+            down(Offset(width * 0.75f, centerY))
+            moveBy(Offset(-width * 0.35f, 0f))
+        }
+        composeRule.mainClock.advanceTimeBy(700L)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        assertTrue(
+            "Holding left past threshold should trigger LongPress vibration",
+            HapticFeedbackType.LongPress in recordedHaptics
+        )
+        composeRule.onNodeWithTag("mini_player_scrub_indicator", useUnmergedTree = true).assertIsDisplayed()
+
+        miniBar.performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertEquals(0, nextClicks)
+        assertEquals(0, prevClicks)
+        assertTrue(
+            "Releasing hold-drag left should rewind below 100s (got $seekedSec)",
+            (seekedSec ?: 200.0) < 99.0
+        )
+        assertTrue("Playback should resume when releasing scrub", isPlayingState)
+    }
+
+    @Test
+    fun settingsScreen_vibrationToggleAndExpandableSliderAdjustsIntensityAndResets() {
+        var enabledState by mutableStateOf(true)
+        var intensityState by mutableStateOf(MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY)
+
+        composeRule.setContent {
+            SdMusicTheme {
+                SettingsScreen(
+                    prefs = MusicUserPreferences(
+                        vibrationEnabled = enabledState,
+                        vibrationIntensity = intensityState
+                    ),
+                    authState = AuthUiState(),
+                    libraryState = UserLibraryState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = {},
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onSetVibrationEnabled = { enabledState = it },
+                    onSetVibrationIntensity = { intensityState = it },
+                    onRefreshFeed = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_vibration_row")))
+
+        composeRule.onNodeWithTag("settings_vibration_row").assertIsDisplayed()
+        composeRule.onNodeWithText("App vibration").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_vibration_dropdown").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_vibration_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_vibration_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_vibration_reset").assertDoesNotExist()
+
+        // Expand dropdown slider and check 60% thoughtful default
+        composeRule.onNodeWithTag("settings_vibration_dropdown").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("settings_vibration_slider")))
+        composeRule.onNodeWithTag("settings_vibration_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_vibration_reset").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_vibration_value").assertTextEquals("60%")
+
+        // Reset from custom intensity restores default 60%
+        composeRule.runOnIdle { intensityState = 0.90f }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_vibration_value").assertTextEquals("90%")
+
+        composeRule.onNodeWithTag("settings_vibration_reset").performClick()
+        composeRule.waitForIdle()
+        assertEquals(MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY, intensityState, 0.001f)
+        composeRule.onNodeWithTag("settings_vibration_value").assertTextEquals("60%")
+
+        // Master switch turns off app-wide vibration
+        composeRule.onNodeWithTag("settings_vibration_switch").performClick()
+        composeRule.waitForIdle()
+        assertFalse(enabledState)
+        composeRule.onNodeWithText("Vibration is turned off across the app").assertIsDisplayed()
+    }
+
+    @Test
+    fun appHapticFeedback_respectsEnabledStateAndScalesEffectByIntensity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gentleEffect = AppHapticFeedback.buildVibrationEffect(
+            hapticFeedbackType = HapticFeedbackType.TextHandleMove,
+            intensity = 0.10f,
+            supportsAmplitudeControl = true
+        )
+        val strongEffect = AppHapticFeedback.buildVibrationEffect(
+            hapticFeedbackType = HapticFeedbackType.TextHandleMove,
+            intensity = 1.00f,
+            supportsAmplitudeControl = true
+        )
+        val longPressStrong = AppHapticFeedback.buildVibrationEffect(
+            hapticFeedbackType = HapticFeedbackType.LongPress,
+            intensity = 1.00f,
+            supportsAmplitudeControl = true
+        )
+
+        assertTrue(gentleEffect.toString() != strongEffect.toString())
+        assertTrue(longPressStrong.toString() != strongEffect.toString())
+        assertEquals(0.60f, MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY, 0.001f)
+        assertEquals(0.60f, MusicUserPreferences().vibrationIntensity, 0.001f)
+        assertTrue(MusicUserPreferences().vibrationEnabled)
+
+        var fallbackViewCalls = 0
+        val spyView = object : View(context) {
+            override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+                fallbackViewCalls++
+                return true
+            }
+        }
+        val mutedHaptics = AppHapticFeedback(
+            context = context,
+            view = spyView,
+            enabledProvider = { false },
+            intensityProvider = { 1.0f }
+        )
+        mutedHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        mutedHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        assertEquals(0, fallbackViewCalls)
     }
 }

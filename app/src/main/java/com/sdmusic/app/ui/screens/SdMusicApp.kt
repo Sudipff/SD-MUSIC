@@ -70,6 +70,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +91,7 @@ import com.sdmusic.app.data.model.MusicSearchItem
 import com.sdmusic.app.data.model.PlaylistRelevanceFilter
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.RepeatMode
+import com.sdmusic.app.data.model.resolveBestContentLengthBytes
 import com.sdmusic.app.data.update.AppUpdateManager
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.ui.components.AddToPlaylistBottomSheet
@@ -107,6 +109,7 @@ import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
+import com.sdmusic.app.ui.theme.rememberAppHapticFeedback
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
@@ -191,6 +194,12 @@ fun SdMusicApp(
     val isPlaying by viewModel.playerState.collectSliceWithLifecycle {
         it.isPlaying
     }
+    val vibrationEnabled by viewModel.vibrationEnabled.collectAsStateWithLifecycle()
+    val vibrationIntensity by viewModel.vibrationIntensity.collectAsStateWithLifecycle()
+    val appHapticFeedback = rememberAppHapticFeedback(
+        enabled = vibrationEnabled,
+        intensity = vibrationIntensity
+    )
 
     val triggerRestartApp = remember(context, viewModel) {
         {
@@ -351,7 +360,7 @@ fun SdMusicApp(
                 is MusicScreen.Mix -> BottomNavTab.MIX
                 is MusicScreen.Analytics -> BottomNavTab.ANALYTICS
                 is MusicScreen.Library -> BottomNavTab.LIBRARY
-                is MusicScreen.Search -> BottomNavTab.SEARCH
+                is MusicScreen.Search, is MusicScreen.SearchResults -> BottomNavTab.SEARCH
                 else -> BottomNavTab.HOME
             }
             val backTranslationPx = with(density) { 32.dp.toPx() }
@@ -377,7 +386,10 @@ fun SdMusicApp(
             val currentExpandProgress = playerExpandProgress.value
             val isPlayerOverlayVisible = hasActiveTrack && (isNowPlayingOpen || currentExpandProgress > 0.002f)
 
-            CompositionLocalProvider(LocalUseNavigationRail provides useNavRail) {
+            CompositionLocalProvider(
+                LocalUseNavigationRail provides useNavRail,
+                LocalHapticFeedback provides appHapticFeedback
+            ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     AnimatedVisibility(
                         visible = useNavRail,
@@ -491,6 +503,7 @@ fun SdMusicApp(
                                         onSearchModeChanged = { isPlaylistSearchActive = it }
                                     )
                                     is MusicScreen.Search -> SearchScreenRoute(viewModel = viewModel)
+                                    is MusicScreen.SearchResults -> SearchResultsScreenRoute(screen = screen, viewModel = viewModel)
                                     is MusicScreen.NowPlaying -> HomeScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Album -> AlbumScreenRoute(screen = screen, viewModel = viewModel)
                                     is MusicScreen.Artist -> ArtistScreenRoute(screen = screen, viewModel = viewModel)
@@ -674,6 +687,7 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
     }
     val scrollToActiveTrackToken by viewModel.scrollToActiveTrackToken.collectAsStateWithLifecycle()
     val notificationState by viewModel.notificationState.collectAsStateWithLifecycle()
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
 
     HomeDiscoverScreen(
         uiState = uiState,
@@ -712,7 +726,8 @@ private fun HomeScreenRoute(viewModel: MusicViewModel) {
         scrollToActiveTrackToken = scrollToActiveTrackToken,
         unreadNotificationCount = notificationState.unreadCount,
         onOpenNotifications = viewModel::openNotifications,
-        onSignOut = viewModel::signOut
+        onSignOut = viewModel::signOut,
+        knownStreamSizesById = knownStreamSizesById
     )
 }
 
@@ -922,6 +937,8 @@ private fun LibraryScreenRoute(
 
     val openDownloadsToken by viewModel.openDownloadsToken.collectAsStateWithLifecycle()
     val libraryFocusTarget by viewModel.libraryFocusTarget.collectAsStateWithLifecycle()
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
+    val preferredBitrateKbps by viewModel.preferences.collectSliceWithLifecycle { it.preferredAudioQuality }
 
     LibraryScreen(
         libraryState = libraryState,
@@ -960,7 +977,9 @@ private fun LibraryScreenRoute(
         onOpenSettings = viewModel::openSettings,
         openDownloadsToken = openDownloadsToken,
         libraryFocusTarget = libraryFocusTarget,
-        onSearchModeChanged = onSearchModeChanged
+        onSearchModeChanged = onSearchModeChanged,
+        knownStreamSizesById = knownStreamSizesById,
+        preferredBitrateKbps = preferredBitrateKbps
     )
 }
 
@@ -968,7 +987,12 @@ private fun LibraryScreenRoute(
 private fun SearchScreenRoute(viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val offlineIds = libraryState.offlineIds
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
     val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
         DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
     }
@@ -998,6 +1022,8 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
         offlineIds = offlineIds,
         activeParentId = playerSlice.activeParentId,
         isPlaying = playerSlice.isPlaying,
+        isAutocompleteOnly = true,
+        isResultsPage = false,
         onBack = onBack,
         onQueryChange = viewModel::onSearchQueryChanged,
         onSubmitSearch = viewModel::submitSearch,
@@ -1006,7 +1032,67 @@ private fun SearchScreenRoute(viewModel: MusicViewModel) {
         onItemClick = onItemClick,
         onOpenTrackMenu = viewModel::openTrackMenu,
         onRemoveSearchHistoryItem = viewModel::removeSearchHistoryItem,
-        onClearSearchHistory = viewModel::clearSearchHistory
+        onClearSearchHistory = viewModel::clearSearchHistory,
+        offlineSizesById = offlineSizesById,
+        knownStreamSizesById = knownStreamSizesById
+    )
+}
+
+@Composable
+private fun SearchResultsScreenRoute(
+    screen: MusicScreen.SearchResults,
+    viewModel: MusicViewModel
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val offlineIds = libraryState.offlineIds
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
+    val playerSlice by viewModel.playerState.collectSliceWithLifecycle {
+        DetailPlayerSlice(it.activeTrack?.videoId, it.activeParentId, it.isPlaying)
+    }
+    val onBack = remember(viewModel) {
+        {
+            if (!viewModel.navigateBack()) {
+                viewModel.openHomeTab()
+            }
+        }
+    }
+    val onItemClick = remember(viewModel) {
+        { item: MusicSearchItem, queue: List<MusicSearchItem> ->
+            viewModel.handleItemClick(
+                item = item,
+                contextQueue = queue,
+                parentId = ActiveSourceKeys.forSearchItem(item),
+                parentTitle = item.title
+            )
+        }
+    }
+
+    SearchScreen(
+        uiState = uiState,
+        prefs = prefs,
+        activeVideoId = playerSlice.activeVideoId,
+        hasActiveTrack = playerSlice.activeVideoId != null,
+        offlineIds = offlineIds,
+        activeParentId = playerSlice.activeParentId,
+        isPlaying = playerSlice.isPlaying,
+        isAutocompleteOnly = false,
+        isResultsPage = true,
+        onBack = onBack,
+        onQueryChange = viewModel::onSearchQueryChanged,
+        onSubmitSearch = viewModel::submitSearch,
+        onSelectFilter = viewModel::onSearchFilterSelected,
+        onLoadMore = viewModel::loadMoreSearchResults,
+        onItemClick = onItemClick,
+        onOpenTrackMenu = viewModel::openTrackMenu,
+        onRemoveSearchHistoryItem = viewModel::removeSearchHistoryItem,
+        onClearSearchHistory = viewModel::clearSearchHistory,
+        offlineSizesById = offlineSizesById,
+        knownStreamSizesById = knownStreamSizesById
     )
 }
 
@@ -1098,7 +1184,13 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
 @Composable
 private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val offlineIds = libraryState.offlineIds
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
+    val preferredBitrateKbps by viewModel.preferences.collectSliceWithLifecycle { it.preferredAudioQuality }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
@@ -1140,14 +1232,23 @@ private fun AlbumScreenRoute(screen: MusicScreen.Album, viewModel: MusicViewMode
         onAddToQueue = viewModel::addToQueue,
         onOpenArtist = viewModel::openArtist,
         onAddToPlaylist = viewModel::openPlaylistPicker,
-        scrollToActiveTrackToken = scrollToActiveTrackToken
+        scrollToActiveTrackToken = scrollToActiveTrackToken,
+        offlineSizesById = offlineSizesById,
+        knownStreamSizesById = knownStreamSizesById,
+        preferredBitrateKbps = preferredBitrateKbps
     )
 }
 
 @Composable
 private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val offlineIds = libraryState.offlineIds
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
+    val preferredBitrateKbps by viewModel.preferences.collectSliceWithLifecycle { it.preferredAudioQuality }
     val excludedVideoIds = remember(uiState.failedVideoIds, offlineIds) {
         uiState.failedVideoIds - offlineIds
     }
@@ -1201,7 +1302,10 @@ private fun ArtistScreenRoute(screen: MusicScreen.Artist, viewModel: MusicViewMo
         onOpenAlbum = viewModel::openAlbum,
         onOpenArtist = viewModel::openArtist,
         onAddToPlaylist = viewModel::openPlaylistPicker,
-        scrollToActiveTrackToken = scrollToActiveTrackToken
+        scrollToActiveTrackToken = scrollToActiveTrackToken,
+        offlineSizesById = offlineSizesById,
+        knownStreamSizesById = knownStreamSizesById,
+        preferredBitrateKbps = preferredBitrateKbps
     )
 }
 
@@ -1213,9 +1317,15 @@ private fun PlaylistScreenRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val strictPlaylistMatch by viewModel.preferences.collectSliceWithLifecycle { it.strictPlaylistMatch }
-    val offlineIds by viewModel.libraryState.collectSliceWithLifecycle { it.offlineIds }
-    val savedPlaylistNames by viewModel.libraryState.collectSliceWithLifecycle { state ->
-        state.playlists.map { it.name.trim().lowercase() }.toSet()
+    val preferredBitrateKbps by viewModel.preferences.collectSliceWithLifecycle { it.preferredAudioQuality }
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val offlineIds = libraryState.offlineIds
+    val offlineSizesById = remember(libraryState.offlineTracks) {
+        libraryState.offlineTracks.associate { it.track.videoId to it.sizeBytes }
+    }
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
+    val savedPlaylistNames = remember(libraryState.playlists) {
+        libraryState.playlists.map { it.name.trim().lowercase() }.toSet()
     }
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
@@ -1291,7 +1401,10 @@ private fun PlaylistScreenRoute(
         onAddToPlaylist = viewModel::openPlaylistPicker,
         onOpenTrackMenu = viewModel::openTrackMenu,
         scrollToActiveTrackToken = scrollToActiveTrackToken,
-        onSearchModeChanged = onSearchModeChanged
+        onSearchModeChanged = onSearchModeChanged,
+        offlineSizesById = offlineSizesById,
+        knownStreamSizesById = knownStreamSizesById,
+        preferredBitrateKbps = preferredBitrateKbps
     )
 }
 
@@ -1353,6 +1466,8 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
         onSelectLyricsStyle = viewModel::setLyricsStyle,
         onSetAnimatedLyricsBackground = viewModel::setAnimatedLyricsBackground,
         onSetPulseToTheBeat = viewModel::setPulseToTheBeat,
+        onSetVibrationEnabled = viewModel::setVibrationEnabled,
+        onSetVibrationIntensity = viewModel::setVibrationIntensity,
         onSetEndlessQueue = viewModel::setEndlessQueue,
         onSetSkipSilenceEnabled = viewModel::setSkipSilenceEnabled,
         onSetStrictPlaylistMatch = viewModel::setStrictPlaylistMatch,
@@ -1447,7 +1562,7 @@ private fun BottomOverlayHost(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val hideForKeyboard = if (currentScreen is MusicScreen.Search) {
+    val hideForKeyboard = if (currentScreen is MusicScreen.Search || currentScreen is MusicScreen.SearchResults) {
         WindowInsets.ime.getBottom(density) > 0
     } else {
         false
@@ -1460,7 +1575,7 @@ private fun BottomOverlayHost(
         is MusicScreen.Mix -> BottomNavTab.MIX
         is MusicScreen.Analytics -> BottomNavTab.ANALYTICS
         is MusicScreen.Library -> BottomNavTab.LIBRARY
-        is MusicScreen.Search -> BottomNavTab.SEARCH
+        is MusicScreen.Search, is MusicScreen.SearchResults -> BottomNavTab.SEARCH
         else -> BottomNavTab.HOME
     }
 
@@ -1765,6 +1880,7 @@ private fun MiniPlayerOverlaySlot(
             onTogglePlayPause = viewModel.playerController::togglePlayPause,
             onNext = onNext,
             onPrevious = onPrevious,
+            onSeek = viewModel.playerController::seekTo,
             onDismiss = onDismiss,
             backdropBlurState = appBackdropBlurState,
             dockedStartPadding = dockedStartPadding,
@@ -1785,9 +1901,33 @@ private fun TrackOverlaysHost(viewModel: MusicViewModel) {
     val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val knownStreamSizesById by viewModel.knownStreamSizesById.collectAsStateWithLifecycle()
 
     val menuTrack = uiState.activeMenuTrack
     if (menuTrack != null) {
+        val activeTask = downloadTasks[menuTrack.videoId]
+        val offlineSizesById = remember(libraryState.offlineTracks, uiState.deviceAudioTracks) {
+            buildMap {
+                uiState.deviceAudioTracks.forEach { if (it.sizeBytes > 0L) put(it.track.videoId, it.sizeBytes) }
+                libraryState.offlineTracks.forEach { if (it.sizeBytes > 0L) put(it.track.videoId, it.sizeBytes) }
+            }
+        }
+        val exactTaskSize = activeTask?.totalBytes?.takeIf { it > 0L }
+        val activeStreamSize = if (playerState.activeTrack?.videoId == menuTrack.videoId) {
+            playerState.streamData?.resolveBestContentLengthBytes(prefs.preferredAudioQuality)
+        } else null
+        val menuSizeLabel = when {
+            exactTaskSize != null -> com.sdmusic.app.data.model.formatAudioFileSize(exactTaskSize, isEstimate = false)
+            activeStreamSize != null -> com.sdmusic.app.data.model.formatAudioFileSize(activeStreamSize, isEstimate = false)
+            else -> com.sdmusic.app.data.model.resolveDisplayAudioSizeText(
+                videoId = menuTrack.videoId,
+                durationSeconds = menuTrack.durationSeconds,
+                offlineSizesById = offlineSizesById,
+                knownStreamSizesById = knownStreamSizesById,
+                preferredBitrateKbps = prefs.preferredAudioQuality
+            )
+        }.takeIf { it.isNotBlank() }
+
         TrackOptionsBottomSheet(
             track = menuTrack,
             isLiked = menuTrack.videoId in libraryState.likedIds,
@@ -1843,7 +1983,8 @@ private fun TrackOverlaysHost(viewModel: MusicViewModel) {
             onSetSpeedPitch = { speed, pitch ->
                 viewModel.playerController.setPlaybackSpeedAndPitch(speed, pitch)
             },
-            downloadTask = downloadTasks[menuTrack.videoId],
+            downloadTask = activeTask,
+            trackSizeLabel = menuSizeLabel,
             onPauseDownload = { viewModel.pauseDownload(menuTrack.videoId) },
             onResumeDownload = { viewModel.resumeDownload(menuTrack.videoId) },
             onCancelDownload = { viewModel.cancelDownload(menuTrack.videoId) }

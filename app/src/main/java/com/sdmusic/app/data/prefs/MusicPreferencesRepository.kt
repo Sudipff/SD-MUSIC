@@ -69,6 +69,8 @@ data class MusicUserPreferences(
     val autoSaveSongsEnabled: Boolean = false,
     val autoSaveSongsMode: AutoSaveSongsMode = AutoSaveSongsMode.WHEN_FULLY_CACHED,
     val skipSilenceEnabled: Boolean = false,
+    val vibrationEnabled: Boolean = true,
+    val vibrationIntensity: Float = MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY,
     val searchHistory: List<String> = emptyList()
 ) {
     fun sameSettingsAs(other: MusicUserPreferences): Boolean =
@@ -86,7 +88,9 @@ data class MusicUserPreferences(
             strictPlaylistMatch == other.strictPlaylistMatch &&
             keepPlaybackWhenAppClosed == other.keepPlaybackWhenAppClosed &&
             mainLyricsProvider == other.mainLyricsProvider &&
-            skipSilenceEnabled == other.skipSilenceEnabled
+            skipSilenceEnabled == other.skipSilenceEnabled &&
+            vibrationEnabled == other.vibrationEnabled &&
+            vibrationIntensity == other.vibrationIntensity
 }
 
 class MusicPreferencesRepository(private val context: Context) {
@@ -112,6 +116,8 @@ class MusicPreferencesRepository(private val context: Context) {
         val AUTO_SAVE_SONGS_ENABLED = booleanPreferencesKey("auto_save_songs_enabled_v1")
         val AUTO_SAVE_SONGS_MODE = stringPreferencesKey("auto_save_songs_mode_v1")
         val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled_v1")
+        val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled_v1")
+        val VIBRATION_INTENSITY = floatPreferencesKey("vibration_intensity_v1")
         val SEARCH_HISTORY = stringPreferencesKey("search_history_v1")
         val PREFS_UPDATED_AT_MS = longPreferencesKey("prefs_updated_at_ms_v1")
     }
@@ -214,6 +220,16 @@ class MusicPreferencesRepository(private val context: Context) {
                 ),
                 skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED]
                     ?: if (backup.contains(BK_SKIP_SILENCE)) backup.getBoolean(BK_SKIP_SILENCE, false) else false,
+                vibrationEnabled = prefs[Keys.VIBRATION_ENABLED]
+                    ?: if (backup.contains(BK_VIBRATION_ENABLED)) backup.getBoolean(BK_VIBRATION_ENABLED, true) else true,
+                vibrationIntensity = normalizeVibrationIntensity(
+                    prefs[Keys.VIBRATION_INTENSITY]
+                        ?: if (backup.contains(BK_VIBRATION_INTENSITY)) {
+                            backup.getFloat(BK_VIBRATION_INTENSITY, DEFAULT_VIBRATION_INTENSITY)
+                        } else {
+                            DEFAULT_VIBRATION_INTENSITY
+                        }
+                ),
                 searchHistory = decodeSearchHistory(
                     prefs[Keys.SEARCH_HISTORY] ?: backup.getString(BK_SEARCH_HISTORY, null)
                 )
@@ -453,6 +469,23 @@ class MusicPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setVibrationEnabled(enabled: Boolean, editedAtMs: Long = System.currentTimeMillis()) {
+        writeBackup(context) { putBoolean(BK_VIBRATION_ENABLED, enabled) }
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.VIBRATION_ENABLED] = enabled
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
+        }
+    }
+
+    suspend fun setVibrationIntensity(intensity: Float, editedAtMs: Long = System.currentTimeMillis()) {
+        val safeValue = normalizeVibrationIntensity(intensity)
+        writeBackup(context) { putFloat(BK_VIBRATION_INTENSITY, safeValue) }
+        context.musicPrefsDataStore.edit { prefs ->
+            prefs[Keys.VIBRATION_INTENSITY] = safeValue
+            prefs.touchPreferencesUpdatedAt(editedAtMs)
+        }
+    }
+
     suspend fun toggleFavoriteTrack(videoId: String): Boolean {
         var added = false
         context.musicPrefsDataStore.edit { prefs ->
@@ -539,6 +572,8 @@ class MusicPreferencesRepository(private val context: Context) {
             putBoolean(BK_KEEP_PLAYBACK, cloud.keepPlaybackWhenAppClosed)
             putString(BK_MAIN_LYRICS_PROVIDER, cloud.mainLyricsProvider.value)
             putBoolean(BK_SKIP_SILENCE, cloud.skipSilenceEnabled)
+            putBoolean(BK_VIBRATION_ENABLED, cloud.vibrationEnabled)
+            putFloat(BK_VIBRATION_INTENSITY, normalizeVibrationIntensity(cloud.vibrationIntensity))
             if (cloudUpdatedAtMs > 0L) {
                 putLong(BK_UPDATED_AT_MS, cloudUpdatedAtMs)
             }
@@ -559,6 +594,8 @@ class MusicPreferencesRepository(private val context: Context) {
             prefs[Keys.KEEP_PLAYBACK_WHEN_APP_CLOSED] = cloud.keepPlaybackWhenAppClosed
             prefs[Keys.MAIN_LYRICS_PROVIDER] = cloud.mainLyricsProvider.value
             prefs[Keys.SKIP_SILENCE_ENABLED] = cloud.skipSilenceEnabled
+            prefs[Keys.VIBRATION_ENABLED] = cloud.vibrationEnabled
+            prefs[Keys.VIBRATION_INTENSITY] = normalizeVibrationIntensity(cloud.vibrationIntensity)
             if (cloudUpdatedAtMs > 0L) {
                 prefs.touchPreferencesUpdatedAt(cloudUpdatedAtMs)
             }
@@ -588,6 +625,10 @@ class MusicPreferencesRepository(private val context: Context) {
         const val MAX_LIQUID_GLASS_OPACITY = 1.0f
         const val DEFAULT_LIQUID_GLASS_OPACITY = 0.12f
 
+        const val MIN_VIBRATION_INTENSITY = 0.10f
+        const val MAX_VIBRATION_INTENSITY = 1.00f
+        const val DEFAULT_VIBRATION_INTENSITY = 0.60f
+
         fun normalizeLiquidGlassIntensity(value: Float): Float {
             if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_INTENSITY
             return value.coerceIn(MIN_LIQUID_GLASS_INTENSITY, MAX_LIQUID_GLASS_INTENSITY)
@@ -596,6 +637,11 @@ class MusicPreferencesRepository(private val context: Context) {
         fun normalizeLiquidGlassOpacity(value: Float): Float {
             if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_OPACITY
             return value.coerceIn(MIN_LIQUID_GLASS_OPACITY, MAX_LIQUID_GLASS_OPACITY)
+        }
+
+        fun normalizeVibrationIntensity(value: Float): Float {
+            if (!value.isFinite()) return DEFAULT_VIBRATION_INTENSITY
+            return value.coerceIn(MIN_VIBRATION_INTENSITY, MAX_VIBRATION_INTENSITY)
         }
 
         private const val SERVICE_FLAGS_PREFS = "sd_music_service_flags"
@@ -622,6 +668,8 @@ class MusicPreferencesRepository(private val context: Context) {
         private const val BK_AUTO_SAVE_ENABLED = "auto_save_enabled"
         private const val BK_AUTO_SAVE_MODE = "auto_save_mode"
         private const val BK_SKIP_SILENCE = "skip_silence"
+        private const val BK_VIBRATION_ENABLED = "vibration_enabled"
+        private const val BK_VIBRATION_INTENSITY = "vibration_intensity"
         private const val BK_SEARCH_HISTORY = "search_history"
         private const val BK_UPDATED_AT_MS = "updated_at_ms"
         const val MAX_SEARCH_HISTORY_ITEMS = 20
@@ -704,6 +752,8 @@ class MusicPreferencesRepository(private val context: Context) {
                     .putBoolean(BK_AUTO_SAVE_ENABLED, mapped.autoSaveSongsEnabled)
                     .putString(BK_AUTO_SAVE_MODE, mapped.autoSaveSongsMode.value)
                     .putBoolean(BK_SKIP_SILENCE, mapped.skipSilenceEnabled)
+                    .putBoolean(BK_VIBRATION_ENABLED, mapped.vibrationEnabled)
+                    .putFloat(BK_VIBRATION_INTENSITY, normalizeVibrationIntensity(mapped.vibrationIntensity))
                     .commit()
             }
         }
@@ -740,6 +790,12 @@ class MusicPreferencesRepository(private val context: Context) {
             if (backup.contains(BK_AUTO_SAVE_ENABLED)) restored[Keys.AUTO_SAVE_SONGS_ENABLED] = backup.getBoolean(BK_AUTO_SAVE_ENABLED, false)
             backup.getString(BK_AUTO_SAVE_MODE, null)?.let { restored[Keys.AUTO_SAVE_SONGS_MODE] = it }
             if (backup.contains(BK_SKIP_SILENCE)) restored[Keys.SKIP_SILENCE_ENABLED] = backup.getBoolean(BK_SKIP_SILENCE, false)
+            if (backup.contains(BK_VIBRATION_ENABLED)) restored[Keys.VIBRATION_ENABLED] = backup.getBoolean(BK_VIBRATION_ENABLED, true)
+            if (backup.contains(BK_VIBRATION_INTENSITY)) {
+                restored[Keys.VIBRATION_INTENSITY] = normalizeVibrationIntensity(
+                    backup.getFloat(BK_VIBRATION_INTENSITY, DEFAULT_VIBRATION_INTENSITY)
+                )
+            }
             backup.getString(BK_SEARCH_HISTORY, null)?.let { restored[Keys.SEARCH_HISTORY] = it }
             if (backup.contains(BK_UPDATED_AT_MS)) restored[Keys.PREFS_UPDATED_AT_MS] = backup.getLong(BK_UPDATED_AT_MS, 0L)
             return restored

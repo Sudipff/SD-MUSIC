@@ -5,6 +5,9 @@ import com.sdmusic.app.BuildConfig
 import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.data.cache.DiscoveryDiskCacheStore
+import com.sdmusic.app.data.deeplink.ExternalMusicLink
+import com.sdmusic.app.data.deeplink.ExternalMusicLinkParser
+import com.sdmusic.app.data.deeplink.ResolvedExternalMusicMetadata
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.personalization.UserTasteAnalyzer
 import com.sdmusic.app.data.personalization.UserTasteProfile
@@ -22,6 +25,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -2668,6 +2672,7 @@ class MusicApiClient(
                 isFullTrack = true,
                 itag = f.optInt("itag", -1).takeIf { it > 0 },
                 contentLength = f.optString("contentLength", "").toLongOrNull()
+                    ?: f.optString("url").toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
             )
         }
 
@@ -2725,6 +2730,7 @@ class MusicApiClient(
                     isFullTrack = true,
                     itag = f.optInt("itag", -1).takeIf { it > 0 },
                     contentLength = f.optString("contentLength", "").toLongOrNull()
+                        ?: f.optString("url").toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
                 )
             }
 
@@ -4563,8 +4569,11 @@ class MusicApiClient(
 
         val verifiedWorker = probeResults.filter { it.second }.mapNotNull { it.first }
         val nonBlockedFallback = probeResults.filter { !it.second }.mapNotNull { it.first }
-        val usableWorker = (verifiedWorker + nonBlockedFallback + sortedWorker.drop(2))
-            .distinctBy { it.url }
+        val usableWorker = if (verifiedWorker.isNotEmpty() || nonBlockedFallback.isNotEmpty()) {
+            (verifiedWorker + nonBlockedFallback + sortedWorker.drop(2)).distinctBy { it.url }
+        } else {
+            emptyList()
+        }
 
         if (usableWorker.isNotEmpty()) {
             val workerDuration = workerStreamJson.optInt("duration", 0).takeIf { it > 0 }
@@ -6574,5 +6583,78 @@ class MusicApiClient(
         metadataCache.put(cacheKey, response)
         diskCacheStore?.saveTrackMetadata(response)
         return response
+    }
+
+    suspend fun resolveExternalMusicLink(link: ExternalMusicLink): ResolvedExternalMusicMetadata? {
+        return when (link) {
+            is ExternalMusicLink.YouTubeTrack -> {
+                val details = runCatching { getSongDetails(link.videoId) }.getOrNull()
+                val title = details?.title?.takeIf { it.isNotBlank() && !it.equals("Unknown Track", ignoreCase = true) }
+                    ?: return ResolvedExternalMusicMetadata(
+                        title = "Shared Track",
+                        youtubeVideoId = link.videoId,
+                        thumbnail = "https://i.ytimg.com/vi/${link.videoId}/hqdefault.jpg",
+                        platformLabel = "YouTube"
+                    )
+                ResolvedExternalMusicMetadata(
+                    title = title,
+                    artist = details.artists.joinToString(", ") { it.name }.trim(),
+                    thumbnail = details.thumbnail.ifBlank { "https://i.ytimg.com/vi/${link.videoId}/hqdefault.jpg" },
+                    youtubeVideoId = link.videoId,
+                    durationText = details.duration,
+                    platformLabel = "YouTube"
+                )
+            }
+
+            is ExternalMusicLink.SpotifyLink -> {
+                var oembedTitle = ""
+                var oembedThumb = ""
+                runCatching {
+                    val oembedUrl = "https://open.spotify.com/oembed?url=${encodeUrl(link.canonicalUrl)}"
+                    val json = executeGetJson(oembedUrl)
+                    oembedTitle = json.optString("title", "").trim()
+                    oembedThumb = json.optString("thumbnail_url", "").trim()
+                }
+                val htmlMeta = runCatching {
+                    val html = executeGetText(
+                        url = link.canonicalUrl,
+                        headers = mapOf(
+                            "Accept" to "text/html,application/xhtml+xml",
+                            "User-Agent" to USER_AGENT
+                        )
+                    )
+                    ExternalMusicLinkParser.parseOpenGraphMetadata(
+                        html = html.take(128 * 1024),
+                        host = "open.spotify.com"
+                    )
+                }.getOrNull()
+                val finalTitle = htmlMeta?.title?.takeIf { it.isNotBlank() } ?: oembedTitle
+                if (finalTitle.isBlank()) return null
+                ResolvedExternalMusicMetadata(
+                    title = finalTitle,
+                    artist = htmlMeta?.artist.orEmpty(),
+                    thumbnail = htmlMeta?.thumbnail?.ifBlank { oembedThumb } ?: oembedThumb,
+                    platformLabel = "Spotify"
+                )
+            }
+
+            is ExternalMusicLink.GenericMusicUrl -> {
+                if (!ExternalMusicLinkParser.isAllowedMetadataHost(link.host)) return null
+                val resolvedMeta = runCatching {
+                    val html = executeGetText(
+                        url = link.url,
+                        headers = mapOf(
+                            "Accept" to "text/html,application/xhtml+xml",
+                            "User-Agent" to USER_AGENT
+                        )
+                    )
+                    ExternalMusicLinkParser.parseOpenGraphMetadata(
+                        html = html.take(128 * 1024),
+                        host = link.host
+                    )
+                }.getOrNull()
+                resolvedMeta?.takeIf { it.title.isNotBlank() }
+            }
+        }
     }
 }

@@ -596,6 +596,10 @@ class OfflineDownloadManager(
         }
 
         val safeId = sanitizeId(videoId)
+        tryExportCachedTrackToOffline(track, preferredStreams, safeId)?.let { exported ->
+            return@withContext Result.success(exported)
+        }
+
         val tempFile = File(offlineDir, "$safeId.part")
         val initialProgress = if (allowResumeFromPart) {
             _downloadTasks.value[videoId]?.progress?.coerceAtLeast(0.02f) ?: 0.02f
@@ -609,27 +613,42 @@ class OfflineDownloadManager(
             var downloadedExt = "m4a"
             var downloadedBytes = 0L
             var lastError: Throwable? = null
+            val triedUrls = HashSet<String>()
+            val failedSources = mutableSetOf<StreamSourceType>()
 
-            // Attempt 0: try active playing streams + cached streams; Attempt 1: bypass cache for fresh URLs + fallbacks
-            for (attempt in 0..1) {
-                val bypassCache = attempt > 0
+            // Attempt 0: active/cached streams;
+            // Attempt 1: evict stream cache + bypass cache excluding failed URLs/sources + alternate Innertube clients;
+            // Attempt 2: exclude all previously failed primary sources + resolveDirectPlayableFallback (Saavn/Audius).
+            for (attempt in 0..2) {
                 val candidates = mutableListOf<MusicAudioStreamOption>()
 
                 if (attempt == 0 && preferredStreams.isNotEmpty()) {
                     candidates.addAll(preferredStreams)
                 }
 
-                val streamsResp = runCatching {
-                    musicRepository.getAudioStreams(
-                        videoId = videoId,
-                        hintTitle = track.title,
-                        hintArtist = track.artist,
-                        bypassCache = bypassCache
-                    )
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    lastError = err
-                }.getOrNull()
+                if (attempt > 0) {
+                    runCatching { musicRepository.evictStreamCache(videoId) }
+                }
+
+                val streamsResp = if (attempt < 2 || failedSources.isNotEmpty()) {
+                    runCatching {
+                        musicRepository.getAudioStreams(
+                            videoId = videoId,
+                            hintTitle = track.title,
+                            hintArtist = track.artist,
+                            bypassCache = attempt > 0,
+                            hintDurationSec = track.durationSeconds,
+                            excludeUrls = triedUrls,
+                            excludeSources = if (attempt > 0) failedSources.toSet() else emptySet(),
+                            preferAlternateClientOrder = attempt > 0
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        lastError = err
+                    }.getOrNull()
+                } else {
+                    null
+                }
 
                 if (streamsResp != null) {
                     if (resolvedThumbnail.isBlank() && streamsResp.thumbnail.isNotBlank()) {
@@ -652,14 +671,52 @@ class OfflineDownloadManager(
                     }
                 }
 
-                val orderedCandidates = orderDownloadCandidates(candidates)
-                if (orderedCandidates.isEmpty()) {
-                    if (attempt == 0) continue
+                if (attempt >= 1 && track.title.isNotBlank()) {
+                    val directFallback = runCatching {
+                        musicRepository.resolveDirectPlayableFallback(
+                            title = track.title,
+                            artist = track.artist,
+                            durationSeconds = track.durationSeconds,
+                            thumbnail = resolvedThumbnail
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }.getOrNull()
+                    if (directFallback != null) {
+                        if (resolvedThumbnail.isBlank() && directFallback.thumbnail.isNotBlank()) {
+                            resolvedThumbnail = directFallback.thumbnail
+                        }
+                        candidates.addAll(directFallback.streams)
+                        if (directFallback.bestAudioUrl.isNotBlank() &&
+                            candidates.none { it.url == directFallback.bestAudioUrl }
+                        ) {
+                            candidates.add(
+                                MusicAudioStreamOption(
+                                    url = directFallback.bestAudioUrl,
+                                    mimeType = "audio/mp4",
+                                    bitrate = 128_000,
+                                    audioQuality = "Standard",
+                                    source = directFallback.source,
+                                    isFullTrack = directFallback.isFullTrack
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val progressiveCandidates = orderDownloadCandidates(candidates)
+                val hlsCandidates = orderHlsFallbackCandidates(candidates)
+                if (progressiveCandidates.isEmpty() && hlsCandidates.isEmpty()) {
+                    if (attempt < 2) continue
                     throw (lastError ?: IllegalStateException("No downloadable audio stream available for this track."))
                 }
 
-                val triedUrls = HashSet<String>()
-                for (option in orderedCandidates) {
+                val attemptedSourcesThisPass = mutableSetOf<StreamSourceType>()
+
+                for (option in progressiveCandidates) {
+                    if (option.source != StreamSourceType.NONE) {
+                        attemptedSourcesThisPass.add(option.source)
+                    }
                     val urlsToTry = buildCandidateUrlsWithProxyFallback(option.url)
                     for (url in urlsToTry) {
                         if (!triedUrls.add(url)) continue
@@ -691,9 +748,40 @@ class OfflineDownloadManager(
                     if (lastError == null && downloadedBytes >= MIN_VALID_AUDIO_BYTES) break
                 }
 
+                if ((lastError != null || downloadedBytes < MIN_VALID_AUDIO_BYTES) && hlsCandidates.isNotEmpty()) {
+                    for (option in hlsCandidates) {
+                        if (option.source != StreamSourceType.NONE) {
+                            attemptedSourcesThisPass.add(option.source)
+                        }
+                        if (!triedUrls.add(option.url)) continue
+                        runCatching { tempFile.delete() }
+                        try {
+                            val result = downloadHlsAudioToFile(
+                                videoId = videoId,
+                                playlistUrl = option.url,
+                                fallbackMimeType = option.mimeType,
+                                tempFile = tempFile
+                            )
+                            downloadedBytes = result.bytesWritten
+                            downloadedExt = result.extension
+                            lastError = null
+                            break
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "HLS download fallback failed (attempt=$attempt, source=${option.source}): ${e.message}")
+                            lastError = e
+                            if (videoId !in pausedIds) {
+                                runCatching { tempFile.delete() }
+                            }
+                        }
+                    }
+                }
+
                 if (lastError == null && downloadedBytes >= MIN_VALID_AUDIO_BYTES) {
                     break
                 }
+                failedSources.addAll(attemptedSourcesThisPass)
             }
 
             if (lastError != null || downloadedBytes < MIN_VALID_AUDIO_BYTES || !tempFile.exists()) {
@@ -742,6 +830,76 @@ class OfflineDownloadManager(
         }
     }
 
+    private suspend fun tryExportCachedTrackToOffline(
+        track: QueueTrack,
+        preferredStreams: List<MusicAudioStreamOption>,
+        safeId: String
+    ): OfflineTrack? {
+        val videoId = track.videoId.trim()
+        if (videoId.isBlank()) return null
+
+        val keyCandidates = LinkedHashMap<String, String>()
+        for (opt in preferredStreams) {
+            val cacheKey = MediaCacheProvider.buildStableCacheKey(
+                videoId = videoId,
+                itag = opt.itag,
+                mimeType = opt.mimeType
+            )
+            if (!cacheKey.isNullOrBlank()) {
+                keyCandidates.putIfAbsent(cacheKey, inferAudioExtension(opt.mimeType, opt.url))
+            }
+        }
+        val cacheKeys = runCatching { MediaCacheProvider.getCache(context).keys.toList() }.getOrDefault(emptyList())
+        val prefix = "sdmusic:$videoId:"
+        for (key in cacheKeys) {
+            if (key.startsWith(prefix)) {
+                keyCandidates.putIfAbsent(key, inferExtensionFromCacheKey(key))
+            }
+        }
+
+        for ((cacheKey, ext) in keyCandidates) {
+            if (!MediaCacheProvider.isKeyFullyCached(context, cacheKey)) continue
+            val targetFile = File(offlineDir, "$safeId.$ext")
+            val exportedBytes = MediaCacheProvider.exportCachedKeyToFile(context, cacheKey, targetFile)
+            if (exportedBytes >= MIN_VALID_AUDIO_BYTES && targetFile.exists()) {
+                for (otherExt in supportedExtensions) {
+                    if (otherExt != ext) {
+                        runCatching { File(offlineDir, "$safeId.$otherExt").delete() }
+                    }
+                }
+                val localArtFile = downloadArtworkBestEffort(safeId, track.thumbnail)
+                val savedThumb = if (localArtFile != null) {
+                    android.net.Uri.fromFile(localArtFile).toString()
+                } else {
+                    track.thumbnail
+                }
+                val offlineTrack = OfflineTrack(
+                    track = track.copy(thumbnail = savedThumb),
+                    localPath = targetFile.absolutePath,
+                    sizeBytes = targetFile.length(),
+                    downloadedAtMs = System.currentTimeMillis()
+                )
+                libraryRepository.saveOfflineTrack(offlineTrack)
+                return offlineTrack
+            } else {
+                runCatching { targetFile.delete() }
+            }
+        }
+        return null
+    }
+
+    private fun inferExtensionFromCacheKey(cacheKey: String): String {
+        val token = cacheKey.substringAfterLast(':').lowercase()
+        return when {
+            token.contains("webm") || token == "itag_249" || token == "itag_250" || token == "itag_251" -> "webm"
+            token.contains("mpeg") || token.contains("mp3") -> "mp3"
+            token.contains("ogg") -> "ogg"
+            token.contains("opus") -> "opus"
+            token.contains("aac") -> "aac"
+            else -> "m4a"
+        }
+    }
+
     private data class DownloadFileResult(
         val bytesWritten: Long,
         val extension: String
@@ -763,6 +921,25 @@ class OfflineDownloadManager(
                     null
                 } else {
                     opt.copy(url = httpsUrl)
+                }
+            }
+            .distinctBy { it.url }
+            .sortedWith(
+                compareByDescending<MusicAudioStreamOption> { sourcePriority(it) }
+                    .thenByDescending { it.bitrate }
+            )
+    }
+
+    private fun orderHlsFallbackCandidates(raw: List<MusicAudioStreamOption>): List<MusicAudioStreamOption> {
+        return raw
+            .mapNotNull { opt ->
+                val rawUrl = opt.url.trim()
+                val httpsUrl = normalizeSafeHttpsUrl(rawUrl) ?: return@mapNotNull null
+                val mime = opt.mimeType.lowercase()
+                if (mime.contains("mpegurl") || httpsUrl.contains(".m3u8", ignoreCase = true)) {
+                    opt.copy(url = httpsUrl)
+                } else {
+                    null
                 }
             }
             .distinctBy { it.url }
@@ -856,6 +1033,151 @@ class OfflineDownloadManager(
             return downloadChunkedOrFull(videoId, url, clenHint, fallbackMimeType, tempFile, allowResume)
         }
         return downloadSingleRequest(videoId, url, fallbackMimeType, tempFile, allowResume)
+    }
+
+    private suspend fun fetchPlaylistText(playlistUrl: String): Pair<String, String> {
+        val req = buildStreamRequest(playlistUrl)
+        return executeCancellable(downloadHttpClient.newCall(req)) { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+            val finalUrl = normalizeSafeHttpsUrl(resp.request.url.toString()) ?: playlistUrl
+            val text = resp.body?.string().orEmpty()
+            if (text.isBlank()) {
+                throw IllegalStateException("Empty HLS playlist")
+            }
+            finalUrl to text
+        }
+    }
+
+    private fun resolveHlsChildUrl(basePlaylistUrl: String, rawRef: String): String? {
+        val cleanRef = rawRef.trim()
+        if (cleanRef.isEmpty()) return null
+        val resolved = if (cleanRef.startsWith("http://", ignoreCase = true) ||
+            cleanRef.startsWith("https://", ignoreCase = true)
+        ) {
+            cleanRef
+        } else {
+            val baseHttp = basePlaylistUrl.toHttpUrlOrNull() ?: return null
+            baseHttp.resolve(cleanRef)?.toString() ?: return null
+        }
+        return normalizeSafeHttpsUrl(resolved)
+    }
+
+    private suspend fun downloadHlsAudioToFile(
+        videoId: String,
+        playlistUrl: String,
+        fallbackMimeType: String,
+        tempFile: File
+    ): DownloadFileResult {
+        val ctx = currentCoroutineContext()
+        var (mediaPlaylistUrl, playlistText) = fetchPlaylistText(playlistUrl)
+
+        // Resolve master playlist -> best audio or variant playlist
+        if (playlistText.contains("#EXT-X-STREAM-INF") || playlistText.contains("#EXT-X-MEDIA:")) {
+            val lines = playlistText.lineSequence().map { it.trim() }.toList()
+            var selectedAudioUri: String? = null
+            var bestVariantUri: String? = null
+            var bestVariantBw = -1L
+
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (line.startsWith("#EXT-X-MEDIA:") &&
+                    line.contains("TYPE=AUDIO", ignoreCase = true)
+                ) {
+                    val uriMatch = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                    if (!uriMatch.isNullOrBlank()) {
+                        val isDefault = line.contains("DEFAULT=YES", ignoreCase = true)
+                        if (selectedAudioUri == null || isDefault) {
+                            selectedAudioUri = uriMatch
+                        }
+                    }
+                } else if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                    val bw = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                    val nextLine = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    if (nextLine != null && bw >= bestVariantBw) {
+                        bestVariantBw = bw
+                        bestVariantUri = nextLine
+                    }
+                }
+            }
+
+            val chosenRef = selectedAudioUri ?: bestVariantUri
+            if (!chosenRef.isNullOrBlank()) {
+                val childUrl = resolveHlsChildUrl(mediaPlaylistUrl, chosenRef)
+                    ?: throw IllegalStateException("Invalid HLS variant URL")
+                val child = fetchPlaylistText(childUrl)
+                mediaPlaylistUrl = child.first
+                playlistText = child.second
+            }
+        }
+
+        val lines = playlistText.lineSequence().map { it.trim() }.toList()
+        if (lines.any { it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE", ignoreCase = true) }) {
+            throw IllegalStateException("Encrypted HLS stream is not supported for direct offline export")
+        }
+
+        val segmentUrls = mutableListOf<String>()
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val initUri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                if (!initUri.isNullOrBlank()) {
+                    resolveHlsChildUrl(mediaPlaylistUrl, initUri)?.let(segmentUrls::add)
+                }
+            } else if (line.isNotEmpty() && !line.startsWith("#")) {
+                resolveHlsChildUrl(mediaPlaylistUrl, line)?.let(segmentUrls::add)
+            }
+        }
+
+        if (segmentUrls.isEmpty()) {
+            throw IllegalStateException("HLS playlist contained no audio segments")
+        }
+
+        var totalBytesWritten = 0L
+        var resolvedSegmentMime = fallbackMimeType
+        val buffer = ByteArray(16 * 1024)
+        FileOutputStream(tempFile, false).use { out ->
+            val segCount = segmentUrls.size
+            for ((idx, segUrl) in segmentUrls.withIndex()) {
+                ctx.ensureActive()
+                val req = buildStreamRequest(segUrl)
+                executeCancellable(downloadHttpClient.newCall(req)) { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                    val ct = resp.header("Content-Type").orEmpty()
+                    if (ct.isNotBlank() && !ct.contains("octet-stream", ignoreCase = true)) {
+                        resolvedSegmentMime = ct
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty HLS segment")
+                    body.byteStream().use { input ->
+                        while (true) {
+                            ctx.ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                            totalBytesWritten += read
+                        }
+                    }
+                }
+                val pct = ((idx + 1).toFloat() / segCount.toFloat()).coerceIn(0.05f, 0.99f)
+                syncProgress(videoId, pct, totalBytesWritten, -1L)
+            }
+            out.flush()
+        }
+
+        if (totalBytesWritten < MIN_VALID_AUDIO_BYTES) {
+            throw IllegalStateException("Downloaded HLS audio was incomplete ($totalBytesWritten bytes).")
+        }
+
+        val lastSeg = segmentUrls.lastOrNull().orEmpty()
+        val cleanLastPath = lastSeg.substringBefore('#').substringBefore('?').lowercase()
+        val ext = when {
+            cleanLastPath.endsWith(".aac") -> "aac"
+            cleanLastPath.endsWith(".mp3") -> "mp3"
+            else -> inferAudioExtension(resolvedSegmentMime, lastSeg)
+        }
+        return DownloadFileResult(bytesWritten = totalBytesWritten, extension = ext)
     }
 
     /**
@@ -1110,7 +1432,7 @@ class OfflineDownloadManager(
     private fun sanitizeId(videoId: String): String =
         videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
-    private fun normalizeSafeHttpsUrl(rawUrl: String): String? {
+    internal fun normalizeSafeHttpsUrl(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
         val upgraded = if (trimmed.startsWith("http://", ignoreCase = true)) {
             "https://${trimmed.substring(7)}"
@@ -1124,7 +1446,7 @@ class OfflineDownloadManager(
         if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
             return null
         }
-        return parsed.toString()
+        return upgraded
     }
 
     companion object {

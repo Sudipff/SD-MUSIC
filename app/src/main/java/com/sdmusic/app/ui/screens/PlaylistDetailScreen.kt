@@ -80,7 +80,10 @@ fun PlaylistDetailScreen(
     onAddToPlaylist: (QueueTrack) -> Unit = {},
     onOpenTrackMenu: ((QueueTrack) -> Unit)? = null,
     scrollToActiveTrackToken: Int = 0,
-    onSearchModeChanged: (Boolean) -> Unit = {}
+    onSearchModeChanged: (Boolean) -> Unit = {},
+    offlineSizesById: Map<String, Long> = emptyMap(),
+    knownStreamSizesById: Map<String, Long> = emptyMap(),
+    preferredBitrateKbps: Int = 160
 ) {
     val headerBlurState = rememberBackdropBlurState()
     val listState = rememberLazyListState()
@@ -350,6 +353,22 @@ fun PlaylistDetailScreen(
                                             )
                                         }
 
+                                        val sizeLabel = remember(
+                                            track.videoId,
+                                            track.durationSeconds,
+                                            offlineSizesById,
+                                            knownStreamSizesById,
+                                            preferredBitrateKbps
+                                        ) {
+                                            resolveDisplayAudioSizeText(
+                                                videoId = track.videoId,
+                                                durationSeconds = track.durationSeconds,
+                                                offlineSizesById = offlineSizesById,
+                                                knownStreamSizesById = knownStreamSizesById,
+                                                preferredBitrateKbps = preferredBitrateKbps
+                                            )
+                                        }
+
                                         ImmersivePlaylistTrackRow(
                                             title = track.title,
                                             artistSubtitle = asSearchItem.subtitle,
@@ -358,6 +377,7 @@ fun PlaylistDetailScreen(
                                             isDownloaded = track.videoId in offlineIds,
                                             downloadTask = downloadTasks[track.videoId],
                                             onClick = { onPlayTracks(filteredQueueTracks, index) },
+                                            sizeLabel = sizeLabel,
                                             rowTestTag = if (isCurrent) "active_track_row_${track.videoId}" else null,
                                             menuButton = {
                                                 if (onOpenTrackMenu != null) {
@@ -493,7 +513,16 @@ fun PlaylistDetailScreen(
 
         if (isSearchOpen && playlistDetails != null) {
             val fallbackThumb = playlistDetails.thumbnail
-            val searchItems = remember(filteredTracks, activeVideoId, offlineIds, downloadTasks, fallbackThumb) {
+            val searchItems = remember(
+                filteredTracks,
+                activeVideoId,
+                offlineIds,
+                downloadTasks,
+                fallbackThumb,
+                offlineSizesById,
+                knownStreamSizesById,
+                preferredBitrateKbps
+            ) {
                 filteredTracks.mapIndexed { idx, track ->
                     PlaylistSearchTrackItem(
                         key = "pls_${track.videoId}_$idx",
@@ -503,7 +532,14 @@ fun PlaylistDetailScreen(
                         artworkUrl = track.thumbnail.ifBlank { fallbackThumb },
                         isCurrent = activeVideoId == track.videoId,
                         isDownloaded = track.videoId in offlineIds,
-                        downloadTask = downloadTasks[track.videoId]
+                        downloadTask = downloadTasks[track.videoId],
+                        sizeLabel = resolveDisplayAudioSizeText(
+                            videoId = track.videoId,
+                            durationSeconds = track.durationSeconds,
+                            offlineSizesById = offlineSizesById,
+                            knownStreamSizesById = knownStreamSizesById,
+                            preferredBitrateKbps = preferredBitrateKbps
+                        )
                     )
                 }
             }

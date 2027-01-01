@@ -169,7 +169,8 @@ fun GaanaScreen(
     onSelectLanguage: (String) -> Unit,
     onPlayTrack: (MusicApiClient.GaanaSongMatch) -> Unit,
     onPlayFallback: (MusicApiClient.GaanaSongMatch) -> Unit,
-    onLoadMore: () -> Unit = {}
+    onLoadMore: () -> Unit = {},
+    preferredBitrateKbps: Int = 160
 ) {
     BackHandler(onBack = onBack)
 
@@ -618,6 +619,7 @@ fun GaanaScreen(
                             track = track,
                             colors = colors,
                             isResolving = uiState.isResolvingStream && uiState.lastTrackTitle == track.title,
+                            preferredBitrateKbps = preferredBitrateKbps,
                             onClick = { onPlayTrack(track) }
                         )
                     }
@@ -729,6 +731,7 @@ private fun GaanaTrackRow(
     track: MusicApiClient.GaanaSongMatch,
     colors: GaanaPalette,
     isResolving: Boolean,
+    preferredBitrateKbps: Int = 160,
     onClick: () -> Unit
 ) {
     Surface(
@@ -769,7 +772,14 @@ private fun GaanaTrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val durText = formatDurationSec(track.durationSeconds)
-                val subtitle = listOf(track.artists, track.album, durText)
+                val sizeLabel = remember(track.trackId, track.durationSeconds, preferredBitrateKbps) {
+                    com.sdmusic.app.data.model.resolveDisplayAudioSizeText(
+                        videoId = "gn_${track.trackId}",
+                        durationSeconds = track.durationSeconds,
+                        preferredBitrateKbps = preferredBitrateKbps
+                    )
+                }
+                val subtitle = listOf(track.artists, track.album, durText, sizeLabel)
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
                 if (subtitle.isNotBlank()) {

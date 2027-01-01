@@ -75,7 +75,8 @@ fun TrackOptionsBottomSheet(
     downloadTask: DownloadTask? = null,
     onPauseDownload: (() -> Unit)? = null,
     onResumeDownload: (() -> Unit)? = null,
-    onCancelDownload: (() -> Unit)? = null
+    onCancelDownload: (() -> Unit)? = null,
+    trackSizeLabel: String? = null
 ) {
     val context = LocalContext.current
     val isDark = isSdDarkTheme()
@@ -137,8 +138,12 @@ fun TrackOptionsBottomSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val headerSubtitle = listOfNotNull(
+                        track.artist.takeIf { it.isNotBlank() },
+                        trackSizeLabel?.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
                     Text(
-                        text = track.artist,
+                        text = headerSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = secondaryText,
                         maxLines = 1,
@@ -181,14 +186,24 @@ fun TrackOptionsBottomSheet(
             // 3. Download (with queue pause/resume/cancel controls)
             val taskStatus = downloadTask?.status
             val pct = ((downloadTask?.progress ?: downloadProgress ?: 0f).coerceIn(0f, 1f) * 100).roundToInt()
+            val cleanSize = trackSizeLabel?.takeIf { it.isNotBlank() }
             val downloadLabel = when {
-                taskStatus == DownloadStatus.DOWNLOADING -> "Downloading ($pct%) — Tap to pause"
+                taskStatus == DownloadStatus.DOWNLOADING -> {
+                    val activeSize = when {
+                        downloadTask.totalBytes > 0L ->
+                            " · ${formatBytesCompact(downloadTask.bytesDownloaded)} / ${formatBytesCompact(downloadTask.totalBytes)}"
+                        downloadTask.bytesDownloaded > 0L ->
+                            " · ${formatBytesCompact(downloadTask.bytesDownloaded)}"
+                        else -> ""
+                    }
+                    "Downloading ($pct%$activeSize) — Tap to pause"
+                }
                 taskStatus == DownloadStatus.QUEUED -> "Queued for download — Tap to pause"
                 taskStatus == DownloadStatus.PAUSED -> "Download paused ($pct%) — Tap to resume"
                 taskStatus == DownloadStatus.FAILED -> "Download failed — Tap to retry"
                 downloadProgress != null -> "Downloading (${(downloadProgress * 100).roundToInt()}%)"
-                isDownloaded -> "Downloaded (Tap to remove)"
-                else -> "Download"
+                isDownloaded -> if (cleanSize != null) "Downloaded · $cleanSize (Tap to remove)" else "Downloaded (Tap to remove)"
+                else -> if (cleanSize != null) "Download ($cleanSize)" else "Download"
             }
             val downloadIcon = when {
                 taskStatus == DownloadStatus.DOWNLOADING || taskStatus == DownloadStatus.QUEUED -> Icons.Rounded.PauseCircleOutline

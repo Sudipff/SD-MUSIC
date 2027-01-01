@@ -96,6 +96,7 @@ sealed interface MusicScreen {
     data object Analytics : MusicScreen
     data object Library : MusicScreen
     data object Search : MusicScreen
+    data class SearchResults(val query: String) : MusicScreen
     data object NowPlaying : MusicScreen
     data class Album(val browseId: String, val titleHint: String? = null) : MusicScreen
     data class Artist(val browseId: String, val nameHint: String? = null) : MusicScreen
@@ -378,6 +379,20 @@ class MusicViewModel(
             MusicPreferencesRepository.DEFAULT_LIQUID_GLASS_OPACITY
         )
 
+    val vibrationEnabled: StateFlow<Boolean> = preferences
+        .map { it.vibrationEnabled }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val vibrationIntensity: StateFlow<Float> = preferences
+        .map { it.vibrationIntensity }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            MusicPreferencesRepository.DEFAULT_VIBRATION_INTENSITY
+        )
+
     private val _storageCacheState = MutableStateFlow(StorageCacheSnapshot())
     val storageCacheState: StateFlow<StorageCacheSnapshot> = _storageCacheState.asStateFlow()
 
@@ -402,6 +417,8 @@ class MusicViewModel(
     val libraryState: StateFlow<UserLibraryState> = userLibraryRepository.state
     val downloadProgress: StateFlow<Map<String, Float>> = offlineDownloadManager.downloadProgress
     val downloadTasks: StateFlow<Map<String, DownloadTask>> = offlineDownloadManager.downloadTasks
+    private val _knownStreamSizesById = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val knownStreamSizesById: StateFlow<Map<String, Long>> = _knownStreamSizesById.asStateFlow()
 
     private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
@@ -549,6 +566,22 @@ class MusicViewModel(
                 failedVideoIdSet.addAll(persistedUnplayable)
                 purgeHiddenTracksFromUiAndQueue()
             }
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            playerController.state
+                .map { it.streamData }
+                .distinctUntilChanged()
+                .collect { data ->
+                    if (data != null && data.videoId.isNotBlank()) {
+                        val bytes = data.resolveBestContentLengthBytes(preferences.value.preferredAudioQuality)
+                        if (bytes != null && bytes > 0L) {
+                            _knownStreamSizesById.update { cur ->
+                                if (cur[data.videoId] == bytes) cur else cur + (data.videoId to bytes)
+                            }
+                        }
+                    }
+                }
         }
 
         viewModelScope.launch(vmErrorHandler) {
@@ -2644,12 +2677,20 @@ class MusicViewModel(
     }
 
     fun navigateBack(): Boolean {
-        val stack = _uiState.value.navStack
+        val current = _uiState.value
+        val stack = current.navStack
         if (stack.size > 1) {
-            _uiState.update { it.copy(navStack = stack.dropLast(1)) }
+            val popped = stack.last()
+            val remaining = stack.dropLast(1)
+            val leavingSearch = (popped is MusicScreen.Search || popped is MusicScreen.SearchResults) &&
+                remaining.none { it is MusicScreen.Search || it is MusicScreen.SearchResults }
+            if (leavingSearch) {
+                closeSearch()
+            }
+            _uiState.update { it.copy(navStack = remaining) }
             return true
         }
-        if (_uiState.value.submittedQuery.isNotBlank() || _uiState.value.isHeaderSearchOpen) {
+        if (current.submittedQuery.isNotBlank() || current.isHeaderSearchOpen) {
             closeSearch()
             return true
         }
@@ -2726,6 +2767,7 @@ class MusicViewModel(
 
     private var liquidGlassIntensityPersistJob: Job? = null
     private var liquidGlassOpacityPersistJob: Job? = null
+    private var vibrationIntensityPersistJob: Job? = null
 
     fun setLiquidGlassIntensity(intensity: Float) {
         liquidGlassIntensityPersistJob?.cancel()
@@ -2745,6 +2787,35 @@ class MusicViewModel(
         liquidGlassOpacityPersistJob = viewModelScope.launch(vmErrorHandler) {
             try {
                 preferencesRepository.setLiquidGlassOpacity(opacity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Couldn't save setting")
+            }
+        }
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        val editMs = beginLocalPreferencesEdit()
+        viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setVibrationEnabled(enabled, editedAtMs = editMs)
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showErrorNotice("Couldn't save setting")
+            }
+        }
+    }
+
+    fun setVibrationIntensity(intensity: Float) {
+        val editMs = beginLocalPreferencesEdit()
+        vibrationIntensityPersistJob?.cancel()
+        vibrationIntensityPersistJob = viewModelScope.launch(vmErrorHandler) {
+            try {
+                preferencesRepository.setVibrationIntensity(intensity, editedAtMs = editMs)
+                persistPreferencesToCloudIfSignedIn(updatedAtMs = editMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -4328,10 +4399,21 @@ class MusicViewModel(
     }
 
     fun onSearchQueryChanged(query: String) {
-        _uiState.update { it.copy(searchQuery = query, showSuggestions = query.trim().length >= 2) }
         val trimmed = query.trim()
+        val parsedLink = com.sdmusic.app.data.deeplink.ExternalMusicLinkParser.parse(trimmed)
+        val isUrlInput = parsedLink != null || com.sdmusic.app.data.deeplink.ExternalMusicLinkParser.looksLikeUrl(trimmed)
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                showSuggestions = !isUrlInput && trimmed.length >= 2
+            )
+        }
 
         suggestionJob?.cancel()
+        if (parsedLink != null || isUrlInput) {
+            _uiState.update { it.copy(suggestions = emptyList(), showSuggestions = false) }
+            return
+        }
         if (trimmed.length < 2) {
             _uiState.update { it.copy(suggestions = emptyList(), showSuggestions = false) }
             if (trimmed.isEmpty()) {
@@ -4372,7 +4454,7 @@ class MusicViewModel(
             if (localSuggestions.isNotEmpty()) {
                 _uiState.update { it.copy(suggestions = localSuggestions) }
             }
-            delay(280L)
+            delay(320L)
             val remoteList = try {
                 repository.getSuggestions(trimmed)
             } catch (e: CancellationException) {
@@ -4383,12 +4465,140 @@ class MusicViewModel(
             val mergedSuggestions = mergeSearchSuggestions(localSuggestions, remoteList)
             _uiState.update { it.copy(suggestions = mergedSuggestions) }
         }
+    }
 
-        // Live debounced search
+    private fun resolveAndSearchExternalLink(
+        link: com.sdmusic.app.data.deeplink.ExternalMusicLink,
+        filterOverride: String? = null
+    ) {
+        val filter = filterOverride ?: _uiState.value.searchFilter
         searchJob?.cancel()
+        searchMoreJob?.cancel()
+        searchOverflowBuffer = emptyList()
+        searchFallbackStep = 0
+        searchUsedContinuation = false
+        searchCatalogPage = 1
+        searchCatalogExhausted = false
+        searchRanOfflineOnly = false
+        _uiState.update { st ->
+            val nextStack = when (st.currentScreen) {
+                is MusicScreen.Search,
+                is MusicScreen.SearchResults -> st.navStack.dropLast(1) + MusicScreen.SearchResults(link.rawUrl)
+                else -> st.navStack + MusicScreen.SearchResults(link.rawUrl)
+            }
+            st.copy(
+                submittedQuery = link.rawUrl,
+                searchFilter = filter,
+                searchLoading = true,
+                searchLoadingMore = false,
+                searchHasMore = false,
+                searchContinuationToken = null,
+                searchError = null,
+                searchLoadMoreError = null,
+                showSuggestions = false,
+                isHeaderSearchOpen = false,
+                navStack = nextStack
+            )
+        }
+
         searchJob = viewModelScope.launch(vmErrorHandler) {
-            delay(450L)
-            executeSearch(trimmed, keepSuggestionsOpen = true)
+            val resolved = try {
+                repository.resolveExternalMusicLink(link)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+
+            if (resolved == null) {
+                _uiState.update {
+                    it.copy(
+                        searchLoading = false,
+                        searchResults = emptyList(),
+                        searchError = ErrorMapper.toUiError(
+                            Exception("Could not read song details from this link."),
+                            fallbackMessage = "Could not read song details from this link. Try searching by song name.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val directItem = resolved.youtubeVideoId?.let { videoId ->
+                MusicSearchItem(
+                    type = MusicItemType.SONG,
+                    videoId = videoId,
+                    title = resolved.title.ifBlank { "Shared Track" },
+                    subtitle = resolved.artist.ifBlank { "YouTube" },
+                    artists = resolved.artist
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .map { MusicArtistRef(name = it) },
+                    duration = resolved.durationText,
+                    thumbnail = resolved.thumbnail.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+                )
+            }
+
+            val queryToSearch = resolved.searchQuery
+            if (queryToSearch.isNotBlank() && !queryToSearch.equals("Shared Track", ignoreCase = true)) {
+                val related = runCatching {
+                    repository.search(
+                        query = queryToSearch,
+                        source = preferences.value.searchSource,
+                        filter = if (filter == "videos") "videos" else "songs"
+                    ).results
+                }.getOrDefault(emptyList())
+                val merged = buildList {
+                    if (directItem != null) add(directItem)
+                    related.forEach { item ->
+                        if (directItem == null || item.videoId != directItem.videoId) {
+                            add(item)
+                        }
+                    }
+                }
+                if (merged.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            submittedQuery = queryToSearch,
+                            searchResults = merged,
+                            searchLoading = false,
+                            searchHasMore = false,
+                            searchError = null
+                        )
+                    }
+                    if (resolved.platformLabel.isNotBlank()) {
+                        showNotice("Found from ${resolved.platformLabel} link")
+                    }
+                    return@launch
+                }
+            }
+
+            if (directItem != null) {
+                _uiState.update {
+                    it.copy(
+                        submittedQuery = resolved.searchQuery.ifBlank { resolved.title },
+                        searchResults = listOf(directItem),
+                        searchLoading = false,
+                        searchHasMore = false,
+                        searchError = null
+                    )
+                }
+                showNotice("Found from YouTube link")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        searchLoading = false,
+                        searchResults = emptyList(),
+                        searchError = ErrorMapper.toUiError(
+                            Exception("No matching song found for this link."),
+                            fallbackMessage = "No matching song found for this link.",
+                            isOnline = networkMonitor.checkCurrentConnectivity()
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -4407,10 +4617,11 @@ class MusicViewModel(
             preferencesRepository.recordSearchQuery(q)
         }
         _uiState.update { st ->
-            val nextStack = if (st.currentScreen is MusicScreen.Search) {
-                st.navStack
-            } else {
-                st.navStack + MusicScreen.Search
+            val resultsRoute = MusicScreen.SearchResults(q)
+            val nextStack = when (st.currentScreen) {
+                is MusicScreen.Search,
+                is MusicScreen.SearchResults -> st.navStack.dropLast(1) + resultsRoute
+                else -> st.navStack + resultsRoute
             }
             st.copy(
                 searchQuery = q,
@@ -4443,6 +4654,10 @@ class MusicViewModel(
     ) {
         val cleanQ = query.trim()
         if (cleanQ.isEmpty()) return
+        com.sdmusic.app.data.deeplink.ExternalMusicLinkParser.parse(cleanQ)?.let { externalLink ->
+            resolveAndSearchExternalLink(externalLink, filterOverride = filterOverride)
+            return
+        }
         val filter = filterOverride ?: _uiState.value.searchFilter
         val source = preferences.value.searchSource
 

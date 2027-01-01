@@ -341,17 +341,17 @@ class SearchAndSpotlightPaginationTest {
             viewModel.uiState.value.spotlightTracks.size > initialSpotlightCount
         )
 
-        // Open search and submit search -> stays on SearchScreen
+        // Open search and submit search -> navigates to dedicated SearchResults page
         viewModel.openSearchScreen()
         assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
 
         viewModel.submitSearch("Arijit Singh")
-        assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
+        assertEquals(MusicScreen.SearchResults("Arijit Singh"), viewModel.uiState.value.currentScreen)
 
         waitUntil("initial search") {
             !viewModel.uiState.value.searchLoading && viewModel.uiState.value.searchResults.isNotEmpty()
         }
-        assertEquals(MusicScreen.Search, viewModel.uiState.value.currentScreen)
+        assertEquals(MusicScreen.SearchResults("Arijit Singh"), viewModel.uiState.value.currentScreen)
         assertEquals(12, viewModel.uiState.value.searchResults.size)
         assertTrue(viewModel.uiState.value.searchHasMore)
 
@@ -369,6 +369,12 @@ class SearchAndSpotlightPaginationTest {
         }
         assertEquals(35, viewModel.uiState.value.searchResults.size)
         assertEquals(35, viewModel.uiState.value.searchResults.mapNotNull { it.videoId }.distinct().size)
+
+        // Single Back press from SearchResults returns straight to Home (not intermediate empty Search)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(MusicScreen.Home, viewModel.uiState.value.currentScreen)
+        assertEquals("", viewModel.uiState.value.submittedQuery)
+        assertFalse(viewModel.navigateBack())
     }
 
     @Test

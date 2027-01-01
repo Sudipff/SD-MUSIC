@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -126,6 +128,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     @Volatile
     private var keepAliveScheduled = false
     private var powerStateReceiverRegistered = false
+    private var outputDeviceCallback: AudioDeviceCallback? = null
     @Volatile
     private var lastPostedMediaNotification: Notification? = null
     @Volatile
@@ -594,6 +597,8 @@ open class SdMusicPlaybackService : MediaSessionService() {
             )
             .build()
         exoPlayer.skipSilenceEnabled = pendingSkipSilenceEnabled
+        applyPendingPreferredAudioDevice(exoPlayer)
+        registerOutputDeviceMonitor(exoPlayer)
 
         val initialSessionId = exoPlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET } ?: 0
         _audioSessionIdFlow.value = initialSessionId
@@ -1315,6 +1320,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        unregisterOutputDeviceMonitorSafe()
         unregisterPowerStateReceiverSafe()
         clearPendingNotificationWork()
         playbackDelegate()?.persistPlaybackSession(commitImmediately = true)
@@ -1551,6 +1557,74 @@ open class SdMusicPlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    private fun applyPendingPreferredAudioDevice(exoPlayer: ExoPlayer) {
+        val preferredId = pendingPreferredAudioDeviceId
+        val preferredKey = pendingPreferredAudioOutputKey
+        if (preferredId == null && preferredKey == null) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val devices = runCatching {
+            am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        }.getOrDefault(emptyArray())
+        val matched = when {
+            preferredKey == "phone_speaker" ->
+                devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            preferredId != null ->
+                devices.firstOrNull { it.id == preferredId }
+            else -> null
+        }
+        if (matched != null) {
+            exoPlayer.setPreferredAudioDevice(matched)
+        } else if (preferredKey == "phone_speaker") {
+            exoPlayer.setPreferredAudioDevice(null)
+        } else {
+            pendingPreferredAudioDeviceId = null
+            pendingPreferredAudioOutputKey = null
+            _preferredAudioDeviceIdFlow.value = null
+            _preferredAudioOutputKeyFlow.value = null
+            exoPlayer.setPreferredAudioDevice(null)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun registerOutputDeviceMonitor(exoPlayer: ExoPlayer) {
+        unregisterOutputDeviceMonitorSafe()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                val pinnedId = pendingPreferredAudioDeviceId
+                val pinnedKey = pendingPreferredAudioOutputKey
+                if (pinnedId == null && pinnedKey == null) return
+                val removedBt = removedDevices.any { isBluetoothOutputType(it.type) }
+                val remaining = runCatching {
+                    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                }.getOrDefault(emptyArray())
+                val pinnedMissing = pinnedId != null && remaining.none { it.id == pinnedId }
+                val noBluetoothLeft = remaining.none { isBluetoothOutputType(it.type) }
+                if ((pinnedKey != "phone_speaker" && (pinnedMissing || (removedDevices.any { it.id == pinnedId }))) ||
+                    (pinnedKey == "phone_speaker" && removedBt && noBluetoothLeft)
+                ) {
+                    pendingPreferredAudioDeviceId = null
+                    pendingPreferredAudioOutputKey = null
+                    _preferredAudioDeviceIdFlow.value = null
+                    _preferredAudioOutputKeyFlow.value = null
+                    runOnMainThread {
+                        exoPlayer.setPreferredAudioDevice(null)
+                    }
+                }
+            }
+        }
+        outputDeviceCallback = cb
+        runCatching { am.registerAudioDeviceCallback(cb, mainHandler) }
+    }
+
+    private fun unregisterOutputDeviceMonitorSafe() {
+        val cb = outputDeviceCallback ?: return
+        outputDeviceCallback = null
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { am.unregisterAudioDeviceCallback(cb) }
+    }
+
     companion object {
         const val MEDIA_SESSION_ID = "sd_music_media_session"
         const val PLAYBACK_CHANNEL_ID = "sd_music_playback"
@@ -1627,6 +1701,26 @@ open class SdMusicPlaybackService : MediaSessionService() {
         @Volatile
         private var pendingSkipSilenceEnabled: Boolean = false
 
+        @Volatile
+        private var pendingPreferredAudioDeviceId: Int? = null
+
+        @Volatile
+        private var pendingPreferredAudioOutputKey: String? = null
+
+        private val _preferredAudioDeviceIdFlow = MutableStateFlow<Int?>(null)
+        val preferredAudioDeviceIdFlow: StateFlow<Int?> = _preferredAudioDeviceIdFlow.asStateFlow()
+
+        private val _preferredAudioOutputKeyFlow = MutableStateFlow<String?>(null)
+        val preferredAudioOutputKeyFlow: StateFlow<String?> = _preferredAudioOutputKeyFlow.asStateFlow()
+
+        internal fun isBluetoothOutputType(type: Int): Boolean =
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+
         @OptIn(UnstableApi::class)
         internal fun applySkipSilence(enabled: Boolean) {
             pendingSkipSilenceEnabled = enabled
@@ -1635,6 +1729,27 @@ open class SdMusicPlaybackService : MediaSessionService() {
                 if (exo.skipSilenceEnabled != enabled) {
                     exo.skipSilenceEnabled = enabled
                 }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applyAction.run()
+            } else {
+                Handler(Looper.getMainLooper()).post(applyAction)
+            }
+        }
+
+        @OptIn(UnstableApi::class)
+        internal fun setPreferredAudioOutputDevice(
+            deviceInfo: AudioDeviceInfo?,
+            optionKey: String? = null
+        ) {
+            val targetId = deviceInfo?.id
+            pendingPreferredAudioDeviceId = targetId
+            pendingPreferredAudioOutputKey = optionKey
+            _preferredAudioDeviceIdFlow.value = targetId
+            _preferredAudioOutputKeyFlow.value = optionKey
+            val applyAction = Runnable {
+                val exo = unwrapPlayer(_activePlayerFlow.value) as? ExoPlayer ?: return@Runnable
+                exo.setPreferredAudioDevice(deviceInfo)
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 applyAction.run()
