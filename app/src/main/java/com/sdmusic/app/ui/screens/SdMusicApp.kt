@@ -193,6 +193,10 @@ fun SdMusicApp(
         it.activeTrack != null
     }
 
+    val activeArtworkUrl by viewModel.playerState.collectSliceWithLifecycle {
+        it.activeTrack?.thumbnail.orEmpty()
+    }
+
     val isPlaying by viewModel.playerState.collectSliceWithLifecycle {
         it.isPlaying
     }
@@ -358,11 +362,12 @@ fun SdMusicApp(
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
             val isLandscapeDockedPlayer = responsive.isLandscape && responsive.maxWidth >= 560.dp
-            val dockedPlayerWidth = when {
-                maxWidth < 700.dp -> (maxWidth * 0.50f).coerceIn(304.dp, 356.dp)
-                maxWidth < 1000.dp -> (maxWidth * 0.41f).coerceIn(328.dp, 396.dp)
-                else -> (maxWidth * 0.36f).coerceIn(376.dp, 460.dp)
+            val dockedPlayerWidthFraction = when {
+                maxWidth < 700.dp -> 0.42f
+                maxWidth < 1000.dp -> 0.34f
+                else -> 0.29f
             }
+            val dockedPlayerWidth = (maxWidth * dockedPlayerWidthFraction).coerceAtLeast(264.dp)
             val dockedPanelWidthPx = with(density) { dockedPlayerWidth.toPx() }.coerceAtLeast(1f)
             val useNavRail = responsive.useNavigationRail && showBottomChrome
             val activeBottomTab = when (lastContentScreen) {
@@ -395,6 +400,11 @@ fun SdMusicApp(
             val currentExpandProgress = playerExpandProgress.value
             val isPlayerOverlayVisible = hasActiveTrack && (isNowPlayingOpen || currentExpandProgress > 0.002f)
 
+            val autoOpenPlayer = !responsive.isLandscape
+            SideEffect {
+                viewModel.autoOpenPlayerOnPlay = autoOpenPlayer
+            }
+
             CompositionLocalProvider(
                 LocalUseNavigationRail provides useNavRail,
                 LocalHapticFeedback provides appHapticFeedback
@@ -413,7 +423,8 @@ fun SdMusicApp(
                             onSelectSearch = viewModel::openSearchScreen,
                             onSelectAnalytics = viewModel::openAnalyticsTab,
                             backdropBlurState = appBackdropBlurState,
-                            isLandscapeMode = responsive.isLandscape
+                            isLandscapeMode = responsive.isLandscape,
+                            activeArtworkUrl = activeArtworkUrl
                         )
                     }
 

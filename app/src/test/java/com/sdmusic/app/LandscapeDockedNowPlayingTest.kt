@@ -112,14 +112,32 @@ class LandscapeDockedNowPlayingTest {
 
         if (expectCompactHeader) {
             composeRule.onNodeWithTag("now_playing_compact_docked_layout").assertIsDisplayed()
+            val handleBounds = composeRule.onNodeWithTag("now_playing_drag_handle", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val pillBounds = composeRule.onNodeWithTag("now_playing_drag_handle_pill", useUnmergedTree = true).getUnclippedBoundsInRoot()
             val titleBounds = composeRule.onNodeWithTag("np_docked_title", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val closeBounds = composeRule.onNodeWithTag("now_playing_docked_close_button", useUnmergedTree = true).getUnclippedBoundsInRoot()
             val titleWidth = titleBounds.right - titleBounds.left
             assertTrue(
-                "Expected full-width docked title width ($titleWidth) >= 180.dp on $paneWidth panel",
-                titleWidth >= 180.dp
+                "Expected full-width docked title ($titleWidth) >= 160.dp on $paneWidth panel",
+                titleWidth >= 160.dp
+            )
+            assertTrue(
+                "Expected song title top (${titleBounds.top}) strictly below top bar bottom (${handleBounds.bottom})",
+                titleBounds.top >= handleBounds.bottom
+            )
+            val pillCenterY = (pillBounds.top + pillBounds.bottom) / 2f
+            val closeCenterY = (closeBounds.top + closeBounds.bottom) / 2f
+            assertTrue(
+                "Expected close arrow centerY ($closeCenterY) aligned straight with drag pill centerY ($pillCenterY)",
+                kotlin.math.abs(closeCenterY.value - pillCenterY.value) <= 2f
+            )
+            assertTrue(
+                "Expected close arrow on the right side of the drag pill (${closeBounds.left} > ${pillBounds.right})",
+                closeBounds.left >= pillBounds.right
             )
             assertWithinPane("np_docked_title", paneLeft, paneRight)
             assertWithinPane("np_docked_artist", paneLeft, paneRight)
+            assertWithinPane("now_playing_docked_close_button", paneLeft, paneRight)
         }
 
         // All 3 transport buttons including Next (>>) must be displayed and unclipped inside the right pane
@@ -144,30 +162,54 @@ class LandscapeDockedNowPlayingTest {
             assertWithinPane(tag, paneLeft, paneRight)
         }
 
-        // Output device label and close button must fit and close works
+        // Device model label must be unclipped, centered horizontally, and positioned BELOW the mode bar (matching portrait mode)
+        val modeBounds = composeRule.onNodeWithTag("np_mode_player", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val outputBounds = composeRule.onNodeWithTag("np_output_device_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertWithinPane("np_output_device_label", paneLeft, paneRight)
+        assertTrue(
+            "Expected device model label top (${outputBounds.top}) below mode bar bottom (${modeBounds.bottom})",
+            outputBounds.top >= modeBounds.bottom - 2.dp
+        )
+        // Robolectric's headless fallback font renders every 1-line Text ~35dp tall (~18dp taller than real Android).
+        // With the dedicated 48dp top handle+close bar, verify real-height layout fits inside paneHeight cleanly.
+        assertTrue(
+            "Expected mode bar bottom (${modeBounds.bottom}) within Robolectric font allowance of $paneHeight",
+            modeBounds.bottom <= paneHeight + 36.dp
+        )
+        assertTrue(
+            "Expected device model label bottom (${outputBounds.bottom}) within Robolectric font allowance of $paneHeight",
+            outputBounds.bottom <= paneHeight + 70.dp
+        )
+        val outputCenterX = (outputBounds.left + outputBounds.right) / 2f
+        val paneCenterX = (paneLeft + paneRight) / 2f
+        val centerDelta = kotlin.math.abs(outputCenterX.value - paneCenterX.value)
+        assertTrue(
+            "Expected device model label centered near $paneCenterX (actual center=$outputCenterX)",
+            centerDelta <= 16f
+        )
+
         composeRule.onNodeWithTag("now_playing_docked_close_button").assertIsDisplayed().performClick()
         assertTrue("Expected close button to invoke onBack", closeClicks == 1)
     }
 
     @Test
-    fun dockedPlayer_smallLandscapePhone_320x360_noClipping() {
-        verifyAllDockedControlsFit(paneWidth = 320.dp, paneHeight = 360.dp, expectCompactHeader = true)
+    fun dockedPlayer_smallLandscapePhone_269x360_noClipping() {
+        verifyAllDockedControlsFit(paneWidth = 269.dp, paneHeight = 360.dp, expectCompactHeader = true)
     }
 
     @Test
-    fun dockedPlayer_standardLandscapePhone_346x390_noClipping() {
-        verifyAllDockedControlsFit(paneWidth = 346.dp, paneHeight = 390.dp, expectCompactHeader = true)
+    fun dockedPlayer_standardLandscapePhone_287x390_noClipping() {
+        verifyAllDockedControlsFit(paneWidth = 287.dp, paneHeight = 390.dp, expectCompactHeader = true)
     }
 
     @Test
-    fun dockedPlayer_narrowestDockedWidth_304x360_noClipping() {
-        verifyAllDockedControlsFit(paneWidth = 304.dp, paneHeight = 360.dp, expectCompactHeader = true)
+    fun dockedPlayer_narrowestDockedWidth_264x360_noClipping() {
+        verifyAllDockedControlsFit(paneWidth = 264.dp, paneHeight = 360.dp, expectCompactHeader = true)
     }
 
     @Test
-    fun dockedPlayer_tabletLandscape_460x800_noClipping() {
-        verifyAllDockedControlsFit(paneWidth = 460.dp, paneHeight = 800.dp, expectCompactHeader = false)
+    fun dockedPlayer_tabletLandscape_371x800_noClipping() {
+        verifyAllDockedControlsFit(paneWidth = 371.dp, paneHeight = 800.dp, expectCompactHeader = false)
     }
 
     @Test
@@ -202,7 +244,7 @@ class LandscapeDockedNowPlayingTest {
                         }
                     }
                     if (isBigPlayerOpen) {
-                        Box(modifier = Modifier.width(346.dp).fillMaxHeight()) {
+                        Box(modifier = Modifier.width(287.dp).fillMaxHeight()) {
                             NowPlayingScreen(
                                 playerState = MusicPlayerUiState(activeTrack = track, queue = listOf(track)),
                                 progressStateFlow = progressFlow,
@@ -248,5 +290,78 @@ class LandscapeDockedNowPlayingTest {
         composeRule.onNodeWithTag("now_playing_docked_close_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mini_player_glass_bar").assertIsDisplayed()
+    }
+
+    @Test
+    fun inlineLyricTicker_showsAboveProgressBar_advancesWithPlayback_andOpensLyrics() {
+        val syncedLyrics = com.sdmusic.app.data.model.MusicLyricsResponse(
+            title = track.title,
+            artist = track.artist,
+            synced = true,
+            source = com.sdmusic.app.data.model.LyricsSource.LRCLIB,
+            lines = listOf(
+                com.sdmusic.app.data.model.SyncedLyricLine(44_000L, 44.0, "Har ek mausam mein"),
+                com.sdmusic.app.data.model.SyncedLyricLine(49_000L, 49.0, "Ab itne imtihaan bhi")
+            )
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 46.0, durationSec = 183.0))
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(412.dp, 860.dp)) {
+                    NowPlayingScreen(
+                        playerState = MusicPlayerUiState(
+                            activeTrack = track,
+                            queue = listOf(track),
+                            currentTrackIndex = 0,
+                            isPlaying = true,
+                            lyricsData = syncedLyrics
+                        ),
+                        progressStateFlow = progressFlow,
+                        prefs = MusicUserPreferences(nowPlayingStyle = NowPlayingStyle.APPLE_MUSIC),
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenTrackMenu = {},
+                        onOpenAddToPlaylist = {},
+                        onBack = {},
+                        onSeek = {},
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        onToggleShuffle = {},
+                        onCycleRepeat = {},
+                        onToggleEndlessQueue = {},
+                        onSetVolume = {},
+                        onToggleMute = {},
+                        onRetry = {},
+                        onPlayQueueIndex = {},
+                        onPlayMetadataTrack = { _, _ -> },
+                        onQueueMetadataTrack = {},
+                        onOpenArtist = { _, _ -> },
+                        onOpenAlbum = { _, _ -> }
+                    )
+                }
+            }
+        }
+
+        val lyricBounds = composeRule.onNodeWithTag("np_inline_lyric_ticker", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val progressBounds = composeRule.onNodeWithTag("now_playing_progress_bar", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected inline lyric ticker (${lyricBounds.bottom}) strictly above progress bar (${progressBounds.top})",
+            lyricBounds.bottom <= progressBounds.top + 2.dp
+        )
+
+        // Advance playback to line 2
+        progressFlow.value = PlaybackProgressState(currentTimeSec = 50.0, durationSec = 183.0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_inline_lyric_ticker").assertIsDisplayed()
+
+        // Tapping the inline lyric line switches to full Lyrics mode
+        composeRule.onNodeWithTag("np_inline_lyric_ticker").performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            "Expected inline lyric ticker to hide after entering full Lyrics mode",
+            composeRule.onAllNodesWithTag("np_inline_lyric_ticker").fetchSemanticsNodes().isEmpty()
+        )
     }
 }

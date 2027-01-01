@@ -30,15 +30,25 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Scale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -791,10 +801,35 @@ private fun navRailPaletteFor(tab: BottomNavTab, isDark: Boolean): NavRailThemeP
     }
 }
 
+private fun navRailPaletteFromSeedArgb(argb: Int, isDark: Boolean): NavRailThemePalette {
+    val hsv = FloatArray(3)
+    AndroidColor.colorToHSV(argb, hsv)
+    val hue = hsv[0]
+    val srcSat = hsv[1]
+    return if (isDark) {
+        val sat = (srcSat * 0.90f).coerceIn(0.28f, 0.62f)
+        NavRailThemePalette(
+            accent = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (srcSat * 0.72f).coerceIn(0.32f, 0.62f), 0.96f))),
+            gradientTop = Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, 0.16f))),
+            gradientMid = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 1.05f).coerceAtMost(0.68f), 0.21f))),
+            gradientBottom = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.92f).coerceAtLeast(0.22f), 0.10f)))
+        )
+    } else {
+        val sat = (srcSat * 0.24f).coerceIn(0.08f, 0.18f)
+        NavRailThemePalette(
+            accent = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (srcSat * 0.85f).coerceIn(0.45f, 0.82f), 0.56f))),
+            gradientTop = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 1.25f).coerceAtMost(0.24f), 0.96f))),
+            gradientMid = Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, 0.98f))),
+            gradientBottom = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 1.1f).coerceAtMost(0.20f), 0.94f)))
+        )
+    }
+}
+
 /**
  * Adaptive vertical Left Navigation Rail used on landscape phones, foldables, and tablets.
- * Displays the app logo at top followed by Home, Mix, Analytics, Library, and Search destinations
- * over a soft, lightweight theme gradient that shifts smoothly with the selected tab color.
+ * Displays the app logo at top followed by Home, Mix, Analytics, Library, and Search destinations.
+ * In landscape mode, its ambient gradient extracts live dominant colors from the active track artwork
+ * in real time, falling back smoothly to the active tab theme color when no artwork is available.
  */
 @Composable
 fun LiquidNavigationRail(
@@ -806,15 +841,57 @@ fun LiquidNavigationRail(
     onSelectAnalytics: () -> Unit = {},
     backdropBlurState: BackdropBlurState? = null,
     isLandscapeMode: Boolean = true,
+    activeArtworkUrl: String = "",
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
     val context = LocalContext.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
-    val colorAnimMs = if (reducedMotion) 0 else 420
+    val colorAnimMs = if (reducedMotion) 0 else 480
     val glowPosAnimMs = if (reducedMotion) 0 else 360
 
-    val targetPalette = remember(activeTab, isDark) { navRailPaletteFor(activeTab, isDark) }
+    var liveExtractedArgb by remember(activeArtworkUrl) {
+        mutableStateOf(
+            if (activeArtworkUrl.isNotBlank()) PlaylistDominantColorCache.get(activeArtworkUrl) else null
+        )
+    }
+    LaunchedEffect(activeArtworkUrl, isLandscapeMode) {
+        if (!isLandscapeMode || activeArtworkUrl.isBlank()) {
+            liveExtractedArgb = null
+            return@LaunchedEffect
+        }
+        val cached = PlaylistDominantColorCache.get(activeArtworkUrl)
+        if (cached != null) {
+            liveExtractedArgb = cached
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(activeArtworkUrl)
+                    .allowHardware(false)
+                    .size(40)
+                    .scale(Scale.FILL)
+                    .build()
+                val result = context.imageLoader.execute(request)
+                val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                sampleDominantArgb(bitmap)
+            }.getOrNull()
+        }
+        if (extracted != null) {
+            PlaylistDominantColorCache.put(activeArtworkUrl, extracted)
+            liveExtractedArgb = extracted
+        }
+    }
+
+    val targetPalette = remember(activeTab, isDark, liveExtractedArgb, isLandscapeMode) {
+        if (isLandscapeMode && liveExtractedArgb != null) {
+            navRailPaletteFromSeedArgb(liveExtractedArgb!!, isDark)
+        } else {
+            navRailPaletteFor(activeTab, isDark)
+        }
+    }
     val animatedAccent by animateColorAsState(
         targetValue = targetPalette.accent,
         animationSpec = tween(durationMillis = colorAnimMs, easing = FastOutSlowInEasing),

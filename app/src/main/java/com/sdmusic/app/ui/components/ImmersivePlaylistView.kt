@@ -72,7 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private val PlaylistDominantColorCache = LruCache<String, Int>(48)
+internal val PlaylistDominantColorCache = LruCache<String, Int>(48)
 
 /**
  * Extracts a rich dominant color from a playlist artwork URL using Coil + lightweight HSV tuning,
@@ -149,7 +149,7 @@ fun rememberPlaylistDominantColor(
     return animatedBg
 }
 
-private fun sampleDominantArgb(bitmap: Bitmap): Int? {
+internal fun sampleDominantArgb(bitmap: Bitmap): Int? {
     val w = bitmap.width
     val h = bitmap.height
     if (w < 2 || h < 2) return null

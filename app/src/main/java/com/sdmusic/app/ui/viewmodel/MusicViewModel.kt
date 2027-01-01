@@ -1383,6 +1383,14 @@ class MusicViewModel(
     // -------------------------------------------------------------------------
     // Navigation
     // -------------------------------------------------------------------------
+    /**
+     * Controls whether starting a track automatically expands the full player.
+     * In landscape mode SdMusicApp sets this to false so tracks start in the MiniPlayer
+     * and the right-docked player opens only when the user taps the MiniPlayer (or notification).
+     */
+    @Volatile
+    var autoOpenPlayerOnPlay: Boolean = true
+
     fun openNowPlaying() {
         if (playerState.value.activeTrack == null) return
         pushScreen(MusicScreen.NowPlaying)
@@ -5089,7 +5097,7 @@ class MusicViewModel(
                     val label = if (playerController.isPlayingOrStartingPlayback()) "pause playback" else "play music"
                     runPlaybackControlOrWarn(label) {
                         playerController.togglePlayPause()
-                        if (openPlayerOnPlay) openNowPlaying()
+                        if (openPlayerOnPlay && autoOpenPlayerOnPlay) openNowPlaying()
                     }
                     return
                 }
@@ -5107,7 +5115,7 @@ class MusicViewModel(
                             parentId = parentId,
                             parentTitle = parentTitle
                         )
-                        if (openPlayerOnPlay) openNowPlaying()
+                        if (openPlayerOnPlay && autoOpenPlayerOnPlay) openNowPlaying()
                     } else {
                         viewModelScope.launch(vmErrorHandler) {
                             val (qTracks, idx) = withContext(Dispatchers.Default) {
@@ -5124,7 +5132,7 @@ class MusicViewModel(
                                 parentId = parentId,
                                 parentTitle = parentTitle
                             )
-                            if (openPlayerOnPlay) openNowPlaying()
+                            if (openPlayerOnPlay && autoOpenPlayerOnPlay) openNowPlaying()
                         }
                     }
                 }
@@ -5189,7 +5197,7 @@ class MusicViewModel(
                 parentId = parentId,
                 parentTitle = parentTitle
             )
-            if (openPlayer) openNowPlaying()
+            if (openPlayer && autoOpenPlayerOnPlay) openNowPlaying()
         }
     }
 
@@ -6151,7 +6159,7 @@ class MusicViewModel(
         }
         runPlaybackControlOrWarn("start a different song") {
             playerController.startRadioFromTrack(track)
-            openNowPlaying()
+            if (autoOpenPlayerOnPlay) openNowPlaying()
             showNotice("Starting radio")
         }
     }

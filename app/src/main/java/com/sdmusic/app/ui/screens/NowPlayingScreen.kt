@@ -25,10 +25,13 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -49,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.annotation.OptIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -117,6 +121,7 @@ import com.sdmusic.app.ui.components.ArtworkShape
 import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.resolvePreferredTrackArtworkUrl
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
 import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
@@ -737,29 +742,47 @@ fun NowPlayingScreen(
                 .testTag("now_playing_style_${activeStyle.value}"),
             contentAlignment = Alignment.TopCenter
         ) {
-            val responsive = remember(maxWidth, maxHeight) {
-                calculateResponsiveSpec(maxWidth, maxHeight)
+            val containerWidth = maxWidth
+            val containerHeight = maxHeight
+            val responsive = remember(containerWidth, containerHeight) {
+                calculateResponsiveSpec(containerWidth, containerHeight)
             }
             val isLandscapeSplit = !isDockedSidePane && responsive.isLandscape && (responsive.isShortScreen || responsive.isExpanded)
-            val isCompactDocked = isDockedSidePane && maxHeight < 520.dp
+            val isCompactDocked = isDockedSidePane && containerHeight < 520.dp
             val compactDeck = isCompactDocked || responsive.isShortScreen || responsive.isNarrow
             val deckHPad = when {
-                isDockedSidePane -> 12.dp
+                isDockedSidePane -> (containerWidth * 0.028f).coerceAtLeast(6.dp)
                 isLandscapeSplit -> 6.dp
                 responsive.isNarrow -> 14.dp
                 compactDeck -> 18.dp
                 else -> 22.dp
             }
             val deckGap = when {
-                isCompactDocked -> 3.dp
+                isCompactDocked -> (containerHeight * 0.005f).coerceAtLeast(1.dp)
                 isLandscapeSplit -> 4.dp
                 compactDeck -> 8.dp
                 else -> 12.dp
             }
+            val dockedArtSize = minOf(containerWidth * 0.165f, containerHeight * 0.125f)
             val transportSideBtn = if (isCompactDocked || compactDeck) 48.dp else 56.dp
-            val transportSideIcon = if (isCompactDocked || isLandscapeSplit) 30.dp else if (compactDeck) 34.dp else 40.dp
-            val playBtnSize = if (isCompactDocked) 54.dp else if (isLandscapeSplit) 56.dp else if (compactDeck) 60.dp else 68.dp
-            val playIconSize = if (isCompactDocked) 40.dp else if (isLandscapeSplit) 42.dp else if (compactDeck) 46.dp else 54.dp
+            val transportSideIcon = when {
+                isCompactDocked -> minOf(containerWidth * 0.105f, containerHeight * 0.082f)
+                isLandscapeSplit -> 30.dp
+                compactDeck -> 34.dp
+                else -> 40.dp
+            }
+            val playBtnSize = when {
+                isCompactDocked -> minOf(containerWidth * 0.185f, containerHeight * 0.138f).coerceAtLeast(48.dp)
+                isLandscapeSplit -> 56.dp
+                compactDeck -> 60.dp
+                else -> 68.dp
+            }
+            val playIconSize = when {
+                isCompactDocked -> minOf(containerWidth * 0.135f, containerHeight * 0.105f)
+                isLandscapeSplit -> 42.dp
+                compactDeck -> 46.dp
+                else -> 54.dp
+            }
 
             val openAudioOutputSheet: () -> Unit = {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -922,22 +945,23 @@ fun NowPlayingScreen(
             }
 
             val playerDeckContent: @Composable () -> Unit = {
+                val dockedCardPad = if (isDockedSidePane) (maxWidth * 0.014f).coerceAtLeast(3.dp) else 0.dp
                 val deckContainerModifier = when (activeStyle) {
                     NowPlayingStyle.CLASSIC -> Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .padding(horizontal = if (isDockedSidePane) dockedCardPad else 12.dp, vertical = if (isCompactDocked) 2.dp else 4.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(Color.Black.copy(alpha = 0.28f))
                         .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
                     NowPlayingStyle.MATERIAL_3 -> Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = if (isDockedSidePane) dockedCardPad else 10.dp, vertical = if (isCompactDocked) 2.dp else 4.dp)
                         .clip(RoundedCornerShape(28.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.30f))
                         .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
                     NowPlayingStyle.SOUNDCLOUD -> Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .padding(horizontal = if (isDockedSidePane) dockedCardPad else 8.dp, vertical = if (isCompactDocked) 1.dp else 2.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.Black.copy(alpha = 0.44f))
                     NowPlayingStyle.APPLE_MUSIC, NowPlayingStyle.EXPRESSIVE -> Modifier.fillMaxWidth()
@@ -947,11 +971,23 @@ fun NowPlayingScreen(
                         .then(swipeDownModifier)
                         .padding(horizontal = deckHPad)
                         .padding(
-                            top = if (isLandscapeSplit) 2.dp else if (compactDeck) 6.dp else 10.dp,
-                            bottom = if (isLandscapeSplit) 0.dp else if (compactDeck) 6.dp else 10.dp
+                            top = if (isLandscapeSplit || isCompactDocked) 2.dp else if (compactDeck) 6.dp else 10.dp,
+                            bottom = if (isLandscapeSplit || isCompactDocked) 2.dp else if (compactDeck) 6.dp else 10.dp
                         ),
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
+                    val syncedPreviewLines = playerState.lyricsData?.lines.orEmpty()
+                    if (activeMode == NowPlayingMode.PLAYER && syncedPreviewLines.isNotEmpty()) {
+                        InlineSyncedLyricTicker(
+                            trackId = track.videoId,
+                            syncedLines = syncedPreviewLines,
+                            lyricsOffsetMs = playerState.lyricsOffsetMs,
+                            progressStateFlow = progressStateFlow,
+                            compactMode = isCompactDocked,
+                            onClick = { activeModeName = NowPlayingMode.LYRICS.name }
+                        )
+                    }
+
                     if (activeStyle == NowPlayingStyle.APPLE_MUSIC) {
                         AppleProgressDeck(
                             trackId = track.videoId,
@@ -960,6 +996,7 @@ fun NowPlayingScreen(
                             sampleKhz = sampleKhz,
                             isOffline = playerState.isPlayingOffline,
                             isCached = playerState.isActiveTrackCached,
+                            compactSpacing = isCompactDocked,
                             onSeek = onSeek,
                             onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
                         )
@@ -971,56 +1008,71 @@ fun NowPlayingScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = onPrevious,
-                                modifier = Modifier
-                                    .size(transportSideBtn)
-                                    .testTag("now_playing_prev_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FastRewind,
-                                    contentDescription = "Previous",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(transportSideIcon)
-                                )
-                            }
-
                             Box(
-                                modifier = Modifier
-                                    .size(playBtnSize)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onTogglePlayPause)
-                                    .testTag("now_playing_play_pause_button"),
+                                modifier = if (isDockedSidePane) Modifier.weight(1f) else Modifier,
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (playerState.streamLoading || playerState.isBuffering) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 3.dp,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                } else {
+                                IconButton(
+                                    onClick = onPrevious,
+                                    modifier = Modifier
+                                        .size(transportSideBtn)
+                                        .testTag("now_playing_prev_button")
+                                ) {
                                     Icon(
-                                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                        imageVector = Icons.Rounded.FastRewind,
+                                        contentDescription = "Previous",
                                         tint = Color.White,
-                                        modifier = Modifier.size(playIconSize)
+                                        modifier = Modifier.size(transportSideIcon)
                                     )
                                 }
                             }
 
-                            IconButton(
-                                onClick = onNext,
-                                modifier = Modifier
-                                    .size(transportSideBtn)
-                                    .testTag("now_playing_next_button")
+                            Box(
+                                modifier = if (isDockedSidePane) Modifier.weight(1f) else Modifier,
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FastForward,
-                                    contentDescription = "Next",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(transportSideIcon)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(playBtnSize)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onTogglePlayPause)
+                                        .testTag("now_playing_play_pause_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (playerState.streamLoading || playerState.isBuffering) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 3.dp,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(playIconSize)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = if (isDockedSidePane) Modifier.weight(1f) else Modifier,
+                                contentAlignment = Alignment.Center
+                            ) {
+                                IconButton(
+                                    onClick = onNext,
+                                    modifier = Modifier
+                                        .size(transportSideBtn)
+                                        .testTag("now_playing_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FastForward,
+                                        contentDescription = "Next",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(transportSideIcon)
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1052,6 +1104,7 @@ fun NowPlayingScreen(
                     AppleVolumeSliderRow(
                         volume = if (playerState.isMuted) 0f else playerState.volume,
                         isMuted = playerState.isMuted,
+                        compactSpacing = isDockedSidePane,
                         onVolumeChange = onSetVolume,
                         onVolumeChangeFinished = onVolumeChangeFinished,
                         onToggleMute = onToggleMute
@@ -1060,7 +1113,7 @@ fun NowPlayingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = if (isLandscapeSplit) 0.dp else 4.dp),
+                            .padding(top = if (isLandscapeSplit || isCompactDocked) 0.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1089,9 +1142,11 @@ fun NowPlayingScreen(
 
                         Row(
                             modifier = Modifier
-                                .weight(1f, fill = false)
-                                .padding(horizontal = if (isDockedSidePane) 4.dp else 6.dp)
-                                .widthIn(min = if (isDockedSidePane) 146.dp else 0.dp, max = 192.dp)
+                                .weight(1f, fill = !isDockedSidePane)
+                                .padding(horizontal = if (isDockedSidePane) (containerWidth * 0.008f).coerceIn(2.dp, 6.dp) else 6.dp)
+                                .then(
+                                    if (isDockedSidePane) Modifier else Modifier.widthIn(max = 192.dp)
+                                )
                                 .height(48.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.14f))
@@ -1170,35 +1225,37 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    if (!(isCompactDocked && activeMode == NowPlayingMode.PLAYER)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = openAudioOutputSheet)
-                                .padding(vertical = if (isLandscapeSplit || isCompactDocked) 0.dp else 4.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (outputDevice.isBluetooth) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bluetooth,
-                                    contentDescription = "Bluetooth audio device",
-                                    tint = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .size(14.dp)
-                                )
-                            }
-                            Text(
-                                text = outputDevice.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.65f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("np_output_device_label")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = openAudioOutputSheet)
+                            .padding(vertical = if (isLandscapeSplit || isCompactDocked) 1.dp else 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (outputDevice.isBluetooth) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bluetooth,
+                                contentDescription = "Bluetooth audio device",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .size(14.dp)
                             )
                         }
+                        Text(
+                            text = outputDevice.name,
+                            style = if (isCompactDocked) {
+                                MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
+                            } else {
+                                MaterialTheme.typography.labelMedium
+                            },
+                            color = Color.White.copy(alpha = 0.70f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("np_output_device_label")
+                        )
                     }
                 }
             }
@@ -1254,13 +1311,17 @@ fun NowPlayingScreen(
                 }
             } else if (isCompactDocked && activeMode == NowPlayingMode.PLAYER) {
                 // Dedicated compact right-docked pane layout for short landscape phones:
-                // Full-width title/artist header, inline action + audio output row, and unclipped deck controls.
+                // Percentage/weight-based header, evenly spaced actions, unclipped controls,
+                // and centered device model label at the bottom matching portrait mode.
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
-                        .padding(top = 24.dp, bottom = 6.dp)
+                        .padding(
+                            top = 48.dp,
+                            bottom = (containerHeight * 0.008f).coerceAtLeast(2.dp)
+                        )
                         .testTag("now_playing_compact_docked_layout"),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1269,24 +1330,24 @@ fun NowPlayingScreen(
                             .fillMaxWidth()
                             .padding(horizontal = deckHPad)
                             .then(swipeDownModifier),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy((containerHeight * 0.004f).coerceAtLeast(1.dp))
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy((containerWidth * 0.028f).coerceAtLeast(6.dp))
                         ) {
                             ArtworkImage(
                                 url = heroArtworkUrl,
                                 contentDescription = displayTitle,
-                                modifier = Modifier.size(46.dp),
+                                modifier = Modifier.size(dockedArtSize),
                                 shape = ArtworkShape.ROUNDED,
                                 decodeSizePx = 220
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = displayTitle,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 19.sp),
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     maxLines = 1,
@@ -1297,7 +1358,7 @@ fun NowPlayingScreen(
                                 )
                                 Text(
                                     text = displayArtist,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                                     color = Color.White.copy(alpha = 0.78f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1309,9 +1370,9 @@ fun NowPlayingScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton(
                                     onClick = { onOpenAddToPlaylist(track) },
                                     modifier = Modifier.testTag("np_cover_add_playlist")
@@ -1323,6 +1384,8 @@ fun NowPlayingScreen(
                                         modifier = Modifier.size(21.dp)
                                     )
                                 }
+                            }
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton(
                                     onClick = { onToggleLike(track) },
                                     modifier = Modifier.testTag("np_cover_star_like")
@@ -1334,6 +1397,8 @@ fun NowPlayingScreen(
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
+                            }
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton(
                                     onClick = { onOpenTrackMenu(track) },
                                     modifier = Modifier.testTag("np_cover_more_button")
@@ -1346,32 +1411,6 @@ fun NowPlayingScreen(
                                     )
                                 }
                             }
-
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = openAudioOutputSheet)
-                                    .padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (outputDevice.isBluetooth) Icons.Rounded.Bluetooth else Icons.Rounded.Smartphone,
-                                    contentDescription = "Audio output",
-                                    tint = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = outputDevice.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("np_output_device_label")
-                                )
-                            }
                         }
                     }
 
@@ -1382,11 +1421,14 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 640.dp)
                         .fillMaxSize()
+                        .then(if (isDockedSidePane) Modifier.padding(top = 48.dp) else Modifier)
                         .navigationBarsPadding()
                 ) {
                     // Non-player modes pad below drag handle and show compact track header
                     if (activeMode != NowPlayingMode.PLAYER) {
-                        Spacer(modifier = Modifier.height(if (compactDeck) 24.dp else 28.dp))
+                        if (!isDockedSidePane) {
+                            Spacer(modifier = Modifier.height(if (compactDeck) 24.dp else 28.dp))
+                        }
                         Box(modifier = Modifier.fillMaxWidth().then(swipeDownModifier)) {
                             NowPlayingCompactHeader(
                                 artworkUrl = heroArtworkUrl,
@@ -1414,45 +1456,46 @@ fun NowPlayingScreen(
                     }
                 }
             }
-        }
-
-        // Floating Top Drag Handle Pill overlay (+ subtle close chevron when docked on the right in landscape)
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(
-                        if (isDockedSidePane) WindowInsetsSides.End else WindowInsetsSides.Horizontal
-                    )
-                )
-                .statusBarsPadding()
-                .then(swipeDownModifier)
-                .clickable(onClick = onBack)
-                .padding(top = if (isDockedSidePane) 4.dp else 8.dp, bottom = if (isDockedSidePane) 4.dp else 12.dp)
-                .testTag("now_playing_drag_handle"),
-            contentAlignment = Alignment.Center
-        ) {
+            // Floating Top Drag Handle Pill overlay: in landscape docked mode, the close arrow sits
+            // horizontally straight across from the pill on the right edge with zero overlap below it.
             Box(
                 modifier = Modifier
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.56f))
-            )
-            if (isDockedSidePane) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .testTag("now_playing_docked_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Close player",
-                        tint = Color.White.copy(alpha = 0.84f),
-                        modifier = Modifier.size(22.dp)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .then(swipeDownModifier)
+                    .clickable(onClick = onBack)
+                    .then(
+                        if (isDockedSidePane) {
+                            Modifier.height(48.dp)
+                        } else {
+                            Modifier.padding(top = 8.dp, bottom = 12.dp)
+                        }
                     )
+                    .testTag("now_playing_drag_handle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.56f))
+                        .testTag("now_playing_drag_handle_pill")
+                )
+                if (isDockedSidePane) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("now_playing_docked_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Close player",
+                            tint = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2777,6 +2820,7 @@ private fun AppleProgressDeck(
     sampleKhz: Int,
     isOffline: Boolean,
     isCached: Boolean = false,
+    compactSpacing: Boolean = false,
     onSeek: (Double) -> Unit,
     onClickQualityBadge: () -> Unit
 ) {
@@ -2841,7 +2885,7 @@ private fun AppleProgressDeck(
     val currentSec = targetFraction * duration
     val remainingSec = (duration - currentSec).coerceAtLeast(0.0)
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (compactSpacing) 3.dp else 8.dp)) {
         // Thick capsule progress bar (exact Screenshots 5 & 7!)
         Box(
             modifier = Modifier
@@ -2907,7 +2951,10 @@ private fun AppleProgressDeck(
             bitrateKbps >= 250 -> "HQ · $bitrateKbps kbps · $sampleKhz kHz"
             else -> "$bitrateKbps kbps · $sampleKhz kHz"
         }
-        val tabularLabelStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+        val tabularLabelStyle = MaterialTheme.typography.labelMedium.copy(
+            fontFeatureSettings = "tnum",
+            lineHeight = if (compactSpacing) 14.sp else MaterialTheme.typography.labelMedium.lineHeight
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2962,10 +3009,155 @@ private fun AppleProgressDeck(
     }
 }
 
+/**
+ * Single-line live synced lyric preview positioned immediately above the player progress bar.
+ * Features a smooth left-to-right feathered white fill synced to the active line's timestamp window
+ * and an upward vertical slide + fade transition when advancing to the next line.
+ */
+@Composable
+private fun InlineSyncedLyricTicker(
+    trackId: String,
+    syncedLines: List<SyncedLyricLine>,
+    lyricsOffsetMs: Long,
+    progressStateFlow: StateFlow<PlaybackProgressState>,
+    compactMode: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
+
+    val effectiveTimeMs = ((progress.currentTimeSec * 1000.0).toLong() + lyricsOffsetMs).coerceAtLeast(0L)
+    val durationMs = (progress.durationSec * 1000.0).toLong().coerceAtLeast(0L)
+
+    val activeIdx = remember(syncedLines, effectiveTimeMs) {
+        var found = -1
+        for (i in syncedLines.indices) {
+            if (syncedLines[i].timeMs <= effectiveTimeMs) found = i else break
+        }
+        found
+    }
+    val displayIdx = if (activeIdx >= 0) activeIdx else 0
+    val activeLine = syncedLines.getOrNull(displayIdx) ?: return
+    val displayText = activeLine.text.trim()
+    if (displayText.isEmpty()) return
+
+    val targetSweep = if (activeIdx < 0) {
+        0f
+    } else {
+        val lineStartMs = activeLine.timeMs
+        val nextStartMs = syncedLines.getOrNull(activeIdx + 1)?.timeMs
+            ?: durationMs.coerceAtLeast(lineStartMs + 3500L)
+        val windowMs = (nextStartMs - lineStartMs).coerceIn(800L, 12_000L)
+        ((effectiveTimeMs - lineStartMs).toFloat() / windowMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val sweepAnimatable = remember(trackId, displayIdx) { Animatable(targetSweep) }
+    LaunchedEffect(targetSweep, displayIdx, reducedMotion) {
+        val delta = kotlin.math.abs(targetSweep - sweepAnimatable.value)
+        if (reducedMotion || delta > 0.25f || targetSweep == 0f) {
+            sweepAnimatable.snapTo(targetSweep)
+        } else {
+            sweepAnimatable.animateTo(
+                targetValue = targetSweep,
+                animationSpec = tween(durationMillis = 190, easing = LinearEasing)
+            )
+        }
+    }
+
+    val fontSize = if (compactMode) 12.sp else 14.5.sp
+    val lineHeight = if (compactMode) 15.sp else 20.sp
+    val bottomPad = if (compactMode) 1.dp else 4.dp
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(bottom = bottomPad)
+            .clipToBounds()
+            .testTag("np_inline_lyric_ticker"),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        AnimatedContent(
+            targetState = displayIdx to displayText,
+            transitionSpec = {
+                val forward = targetState.first >= initialState.first
+                val spec = if (reducedMotion) {
+                    fadeIn(tween(120)) togetherWith fadeOut(tween(120))
+                } else if (forward) {
+                    (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { h -> h } +
+                        fadeIn(tween(230, easing = FastOutSlowInEasing))) togetherWith
+                        (slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { h -> -h } +
+                            fadeOut(tween(180, easing = FastOutSlowInEasing)))
+                } else {
+                    (slideInVertically(tween(240, easing = FastOutSlowInEasing)) { h -> -h } +
+                        fadeIn(tween(210, easing = FastOutSlowInEasing))) togetherWith
+                        (slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { h -> h } +
+                            fadeOut(tween(170, easing = FastOutSlowInEasing)))
+                }
+                spec using SizeTransform(clip = true)
+            },
+            label = "np_inline_lyric_line"
+        ) { (lineIdx, text) ->
+            var textWidthPx by remember(text) { mutableFloatStateOf(1f) }
+            val isCurrent = lineIdx == displayIdx
+            val currentSweep = if (isCurrent) sweepAnimatable.value.coerceIn(0f, 1f) else 1f
+
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.1).sp
+                ),
+                color = Color.White,
+                textAlign = TextAlign.Start,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { result ->
+                    textWidthPx = result.size.width.toFloat().coerceAtLeast(1f)
+                },
+                modifier = Modifier
+                    .wrapContentWidth(align = Alignment.Start)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        when {
+                            currentSweep <= 0.002f -> {
+                                drawRect(
+                                    color = Color.White.copy(alpha = 0.46f),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                            currentSweep < 0.998f -> {
+                                val startFade = currentSweep.coerceIn(0.001f, 0.997f)
+                                val endFade = (startFade + 0.14f * (1f - startFade)).coerceIn(startFade + 0.001f, 0.999f)
+                                val maskBrush = Brush.horizontalGradient(
+                                    0f to Color.White,
+                                    startFade to Color.White,
+                                    endFade to Color.White.copy(alpha = 0.46f),
+                                    1f to Color.White.copy(alpha = 0.46f),
+                                    startX = 0f,
+                                    endX = textWidthPx.coerceAtLeast(1f)
+                                )
+                                drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                            }
+                        }
+                    }
+                    .testTag("np_inline_lyric_text")
+            )
+        }
+    }
+}
+
 @Composable
 private fun AppleVolumeSliderRow(
     volume: Float,
     isMuted: Boolean,
+    compactSpacing: Boolean = false,
     onVolumeChange: (Float) -> Unit,
     onVolumeChangeFinished: () -> Unit,
     onToggleMute: () -> Unit
@@ -2976,7 +3168,7 @@ private fun AppleVolumeSliderRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compactSpacing) 6.dp else 12.dp)
     ) {
         Icon(
             imageVector = if (isMuted || clamped <= 0.01f) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeDown,
