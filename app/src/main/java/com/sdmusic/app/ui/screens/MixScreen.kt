@@ -136,7 +136,12 @@ fun MixScreen(
             calculateResponsiveSpec(maxWidth, maxHeight)
         }
         val hPad = responsive.screenPadding
-        val columnCount = if (maxWidth >= 600.dp) 4 else 3
+        val columnCount = when {
+            maxWidth >= 960.dp -> 5
+            maxWidth >= 600.dp -> 4
+            maxWidth < 340.dp -> 2
+            else -> 3
+        }
         val gridRows = remember(mixTiles, columnCount) { mixTiles.chunked(columnCount) }
 
         val useNavRail = LocalUseNavigationRail.current
@@ -257,13 +262,13 @@ fun MixScreen(
                         Text(
                             text = "© 2026 SD Music v${BuildConfig.VERSION_NAME}",
                             fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.42f),
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.56f),
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = "Personalized for your taste",
                             fontSize = 10.5.sp,
-                            color = Color.White.copy(alpha = 0.30f),
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.42f),
                             textAlign = TextAlign.Center
                         )
                     }
@@ -300,7 +305,7 @@ fun MixScreen(
                 )
 
                 GlossyGlassSurface(
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.height(48.dp),
                     shape = CircleShape,
                     shadowElevation = 10.dp,
                     frostedAlpha = glassFrostedAlpha(isDark),

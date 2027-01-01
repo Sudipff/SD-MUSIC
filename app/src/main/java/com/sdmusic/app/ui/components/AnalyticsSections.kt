@@ -255,45 +255,53 @@ internal fun MilestonesSection(
             color = Color.White
         )
         Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            milestones.forEach { milestone ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 122.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AnalyticsCardBg)
-                        .padding(horizontal = 11.dp, vertical = 12.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.SpaceBetween
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isNarrow = maxWidth < 320.dp
+            val cardHPad = if (isNarrow) 8.dp else 11.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 6.dp else 8.dp)
+            ) {
+                milestones.forEach { milestone ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 122.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AnalyticsCardBg)
+                            .padding(horizontal = cardHPad, vertical = 12.dp)
                     ) {
-                        Column {
-                            Text(
-                                text = milestone.displayedMilestone.toString(),
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = milestone.unitLabel,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                color = Color.White.copy(alpha = 0.72f)
-                            )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Column {
-                            Text(
-                                text = milestone.achievedDateLabel ?: "In progress",
-                                fontSize = 10.sp,
-                                color = Color.White.copy(alpha = 0.48f),
-                                maxLines = 1
-                            )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = milestone.displayedMilestone.toString(),
+                                    fontSize = if (isNarrow) 17.sp else 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = milestone.unitLabel,
+                                    fontSize = if (isNarrow) 10.sp else 11.sp,
+                                    lineHeight = 14.sp,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Column {
+                                Text(
+                                    text = milestone.achievedDateLabel ?: "In progress",
+                                    fontSize = 10.sp,
+                                    color = Color.White.copy(alpha = 0.48f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             Spacer(Modifier.height(5.dp))
                             Box(
                                 modifier = Modifier
@@ -315,11 +323,13 @@ internal fun MilestonesSection(
                                 text = "Next ${milestone.nextTarget}",
                                 fontSize = 10.sp,
                                 color = Color.White.copy(alpha = 0.52f),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -766,7 +776,7 @@ internal fun HorizontalDistributionSection(
                         color = Color.White.copy(alpha = 0.80f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(102.dp)
+                        modifier = Modifier.widthIn(min = 64.dp, max = 96.dp).fillMaxWidth(0.30f)
                     )
                     Box(
                         modifier = Modifier
@@ -836,7 +846,8 @@ internal fun DateRangeBarsSection(
                         fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
-                        modifier = Modifier.width(86.dp)
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(min = 58.dp, max = 86.dp).fillMaxWidth(0.28f)
                     )
                     Box(
                         modifier = Modifier

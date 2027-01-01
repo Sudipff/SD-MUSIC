@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.sdmusic.app.R
+import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.pressScale
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -219,9 +221,9 @@ fun LiquidBottomNavBar(
     ) {
         val isNarrow = maxWidth < 360.dp
         val barHeight = if (isNarrow) 58.dp else 64.dp
-        val searchButtonSize = if (isNarrow) 52.dp else 56.dp
-        val barHPad = if (isNarrow) 10.dp else 14.dp
-        val barGap = if (isNarrow) 8.dp else 10.dp
+        val searchButtonSize = if (isNarrow) 48.dp else 56.dp
+        val barHPad = if (isNarrow) 8.dp else 14.dp
+        val barGap = if (isNarrow) 6.dp else 10.dp
 
     Box(
         modifier = Modifier
@@ -657,7 +659,7 @@ private fun LiquidNavTabItem(
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(horizontal = if (compact) 2.dp else 4.dp),
+            .padding(horizontal = if (compact) 1.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -690,8 +692,9 @@ private fun LiquidNavTabItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = if (compact) 10.5.sp else 11.5.sp,
+                fontSize = if (compact) 9.8.sp else 11.5.sp,
                 lineHeight = 14.sp,
+                letterSpacing = if (compact) (-0.25).sp else 0.sp,
                 shadow = labelShadow
             ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -703,10 +706,95 @@ private fun LiquidNavTabItem(
     }
 }
 
+private data class NavRailThemePalette(
+    val accent: Color,
+    val gradientTop: Color,
+    val gradientMid: Color,
+    val gradientBottom: Color
+)
+
+private fun navRailPaletteFor(tab: BottomNavTab, isDark: Boolean): NavRailThemePalette = when (tab) {
+    BottomNavTab.HOME -> if (isDark) {
+        NavRailThemePalette(
+            accent = Color(0xFF7DD3FC),
+            gradientTop = Color(0xFF0A1D29),
+            gradientMid = Color(0xFF0D2330),
+            gradientBottom = Color(0xFF08131B)
+        )
+    } else {
+        NavRailThemePalette(
+            accent = Color(0xFF0369A1),
+            gradientTop = Color(0xFFE0F2FE),
+            gradientMid = Color(0xFFF0F9FF),
+            gradientBottom = Color(0xFFE6F2FB)
+        )
+    }
+    BottomNavTab.MIX -> if (isDark) {
+        NavRailThemePalette(
+            accent = Color(0xFFA5B4FC),
+            gradientTop = Color(0xFF14112B),
+            gradientMid = Color(0xFF1D173D),
+            gradientBottom = Color(0xFF0B0A17)
+        )
+    } else {
+        NavRailThemePalette(
+            accent = Color(0xFF4F46E5),
+            gradientTop = Color(0xFFE0E7FF),
+            gradientMid = Color(0xFFEEF2FF),
+            gradientBottom = Color(0xFFE7EAFC)
+        )
+    }
+    BottomNavTab.ANALYTICS -> if (isDark) {
+        NavRailThemePalette(
+            accent = Color(0xFF6EE7B7),
+            gradientTop = Color(0xFF09211E),
+            gradientMid = Color(0xFF0D2E29),
+            gradientBottom = Color(0xFF061412)
+        )
+    } else {
+        NavRailThemePalette(
+            accent = Color(0xFF047857),
+            gradientTop = Color(0xFFD1FAE5),
+            gradientMid = Color(0xFFECFDF5),
+            gradientBottom = Color(0xFFE1F6EC)
+        )
+    }
+    BottomNavTab.LIBRARY -> if (isDark) {
+        NavRailThemePalette(
+            accent = Color(0xFFF9A8D4),
+            gradientTop = Color(0xFF231120),
+            gradientMid = Color(0xFF2D1628),
+            gradientBottom = Color(0xFF120A12)
+        )
+    } else {
+        NavRailThemePalette(
+            accent = Color(0xFFBE185D),
+            gradientTop = Color(0xFFFCE7F3),
+            gradientMid = Color(0xFFFDF2F8),
+            gradientBottom = Color(0xFFF7E6EF)
+        )
+    }
+    BottomNavTab.SEARCH -> if (isDark) {
+        NavRailThemePalette(
+            accent = Color(0xFFFCD34D),
+            gradientTop = Color(0xFF22190D),
+            gradientMid = Color(0xFF2B2010),
+            gradientBottom = Color(0xFF120E09)
+        )
+    } else {
+        NavRailThemePalette(
+            accent = Color(0xFFB45309),
+            gradientTop = Color(0xFFFEF3C7),
+            gradientMid = Color(0xFFFFFBEB),
+            gradientBottom = Color(0xFFF9EED2)
+        )
+    }
+}
+
 /**
  * Adaptive vertical Left Navigation Rail used on landscape phones, foldables, and tablets.
- * Displays the app logo at top followed by Home, Mix, Library, and Search destinations
- * inside a safe-inset-aware, vertically scrollable sidebar so short screens never clip tabs.
+ * Displays the app logo at top followed by Home, Mix, Analytics, Library, and Search destinations
+ * over a soft, lightweight theme gradient that shifts smoothly with the selected tab color.
  */
 @Composable
 fun LiquidNavigationRail(
@@ -717,20 +805,96 @@ fun LiquidNavigationRail(
     onSelectSearch: () -> Unit,
     onSelectAnalytics: () -> Unit = {},
     backdropBlurState: BackdropBlurState? = null,
+    isLandscapeMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val isDark = isSdDarkTheme()
-    val accent = if (isDark) LIQUID_SKY_ACCENT else LIQUID_SKY_ACCENT_LIGHT
-    val inactiveColor = if (isDark) Color.White.copy(alpha = 0.84f) else Color(0xFF1E293B)
-    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFCBD5E1).copy(alpha = 0.7f)
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+    val colorAnimMs = if (reducedMotion) 0 else 420
+    val glowPosAnimMs = if (reducedMotion) 0 else 360
 
-    val railBg = if (isDark) Color(0xFF0A0F14) else Color(0xFFF1F5F9)
+    val targetPalette = remember(activeTab, isDark) { navRailPaletteFor(activeTab, isDark) }
+    val animatedAccent by animateColorAsState(
+        targetValue = targetPalette.accent,
+        animationSpec = tween(durationMillis = colorAnimMs, easing = FastOutSlowInEasing),
+        label = "rail_accent_color"
+    )
+    val accent = if (isLandscapeMode) {
+        animatedAccent
+    } else {
+        if (isDark) LIQUID_SKY_ACCENT else LIQUID_SKY_ACCENT_LIGHT
+    }
+    val bgTop by animateColorAsState(
+        targetValue = targetPalette.gradientTop,
+        animationSpec = tween(durationMillis = colorAnimMs, easing = FastOutSlowInEasing),
+        label = "rail_bg_top"
+    )
+    val bgMid by animateColorAsState(
+        targetValue = targetPalette.gradientMid,
+        animationSpec = tween(durationMillis = colorAnimMs, easing = FastOutSlowInEasing),
+        label = "rail_bg_mid"
+    )
+    val bgBottom by animateColorAsState(
+        targetValue = targetPalette.gradientBottom,
+        animationSpec = tween(durationMillis = colorAnimMs, easing = FastOutSlowInEasing),
+        label = "rail_bg_bottom"
+    )
+
+    val activeGlowFractionTarget = when (activeTab) {
+        BottomNavTab.HOME -> 0.24f
+        BottomNavTab.MIX -> 0.40f
+        BottomNavTab.ANALYTICS -> 0.56f
+        BottomNavTab.LIBRARY -> 0.72f
+        BottomNavTab.SEARCH -> 0.87f
+    }
+    val glowFraction by animateFloatAsState(
+        targetValue = activeGlowFractionTarget,
+        animationSpec = tween(durationMillis = glowPosAnimMs, easing = FastOutSlowInEasing),
+        label = "rail_glow_y_fraction"
+    )
+
+    val inactiveColor = if (isDark) Color.White.copy(alpha = 0.82f) else Color(0xFF1E293B)
+    val baseDividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFCBD5E1).copy(alpha = 0.65f)
+    val portraitRailBg = if (isDark) Color(0xFF0A0F14) else Color(0xFFF1F5F9)
     val haptic = LocalHapticFeedback.current
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
-            .background(railBg)
+            .then(
+                if (isLandscapeMode) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to bgTop,
+                                0.48f to bgMid,
+                                1.0f to bgBottom
+                            )
+                        )
+                        val glowCenter = Offset(
+                            x = size.width * 0.45f,
+                            y = size.height * glowFraction
+                        )
+                        val glowRadius = (size.width.coerceAtLeast(1f)) * 1.65f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = if (isDark) 0.20f else 0.18f),
+                                    accent.copy(alpha = if (isDark) 0.06f else 0.05f),
+                                    Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = glowRadius
+                            ),
+                            radius = glowRadius,
+                            center = glowCenter
+                        )
+                    }
+                } else {
+                    Modifier.background(portraitRailBg)
+                }
+            )
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Start + WindowInsetsSides.Top + WindowInsetsSides.Bottom
@@ -739,16 +903,17 @@ fun LiquidNavigationRail(
             .testTag("liquid_navigation_rail")
     ) {
         val isShort = maxHeight < 460.dp
+        val isVeryShort = maxHeight < 400.dp
         val railWidth = if (isShort) 78.dp else 88.dp
-        val logoSize = if (isShort) 42.dp else 48.dp
-        val itemGap = if (isShort) 4.dp else 10.dp
+        val logoSize = if (isVeryShort) 38.dp else if (isShort) 42.dp else 48.dp
+        val itemGap = if (isVeryShort) 2.dp else if (isShort) 4.dp else 10.dp
 
         Row(modifier = Modifier.fillMaxHeight()) {
             Column(
                 modifier = Modifier
                     .width(railWidth)
                     .fillMaxHeight()
-                    .padding(horizontal = 6.dp, vertical = if (isShort) 8.dp else 14.dp),
+                    .padding(horizontal = 6.dp, vertical = if (isVeryShort) 4.dp else if (isShort) 8.dp else 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
@@ -756,10 +921,24 @@ fun LiquidNavigationRail(
                         .minimumInteractiveComponentSize()
                         .size(logoSize)
                         .clip(CircleShape)
-                        .background(if (isDark) Color(0xFF141B24) else Color.White)
+                        .background(
+                            if (isLandscapeMode && isDark) {
+                                bgMid.copy(alpha = 0.92f)
+                            } else if (isDark) {
+                                Color(0xFF141B24)
+                            } else {
+                                Color.White
+                            }
+                        )
                         .border(
-                            width = 1.dp,
-                            color = if (isDark) Color.White.copy(alpha = 0.20f) else Color(0xFFCBD5E1),
+                            width = if (isLandscapeMode) 1.1.dp else 1.dp,
+                            color = if (isLandscapeMode) {
+                                accent.copy(alpha = if (isDark) 0.42f else 0.45f)
+                            } else if (isDark) {
+                                Color.White.copy(alpha = 0.20f)
+                            } else {
+                                Color(0xFFCBD5E1)
+                            },
                             shape = CircleShape
                         )
                         .clickable {
@@ -779,7 +958,7 @@ fun LiquidNavigationRail(
                     )
                 }
 
-                Spacer(Modifier.height(if (isShort) 8.dp else 16.dp))
+                Spacer(Modifier.height(if (isVeryShort) 4.dp else if (isShort) 8.dp else 16.dp))
 
                 Column(
                     modifier = Modifier
@@ -797,6 +976,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectHome()
@@ -811,6 +991,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectMix()
@@ -825,6 +1006,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectAnalytics()
@@ -839,6 +1021,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectLibrary()
@@ -853,6 +1036,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectSearch()
@@ -866,7 +1050,21 @@ fun LiquidNavigationRail(
                 modifier = Modifier
                     .width(0.8.dp)
                     .fillMaxHeight()
-                    .background(dividerColor)
+                    .then(
+                        if (isLandscapeMode) {
+                            Modifier.background(
+                                brush = Brush.verticalGradient(
+                                    0.0f to baseDividerColor,
+                                    (glowFraction - 0.14f).coerceIn(0f, 1f) to baseDividerColor,
+                                    glowFraction.coerceIn(0f, 1f) to accent.copy(alpha = if (isDark) 0.42f else 0.48f),
+                                    (glowFraction + 0.14f).coerceIn(0f, 1f) to baseDividerColor,
+                                    1.0f to baseDividerColor
+                                )
+                            )
+                        } else {
+                            Modifier.background(baseDividerColor)
+                        }
+                    )
             )
         }
     }
@@ -881,6 +1079,7 @@ private fun LiquidNavRailItem(
     inactiveColor: Color,
     isDark: Boolean,
     compact: Boolean,
+    glowEnabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -917,21 +1116,44 @@ private fun LiquidNavRailItem(
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(vertical = if (compact) 4.dp else 6.dp),
+            .padding(vertical = if (compact) 2.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .width(if (compact) 52.dp else 56.dp)
-                .height(if (compact) 28.dp else 32.dp)
+                .width(if (compact) 50.dp else 56.dp)
+                .height(if (compact) 26.dp else 32.dp)
+                .drawBehind {
+                    if (selected && glowEnabled) {
+                        val glowRadius = size.maxDimension * 0.85f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = if (isDark) 0.28f else 0.22f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = glowRadius
+                            ),
+                            radius = glowRadius,
+                            center = Offset(size.width / 2f, size.height / 2f)
+                        )
+                    }
+                }
                 .clip(CircleShape)
                 .background(pillBg)
                 .then(
                     if (selected) {
                         Modifier.border(
-                            width = 0.8.dp,
-                            color = accent.copy(alpha = if (isDark) 0.35f else 0.45f),
+                            width = if (glowEnabled) 0.9.dp else 0.8.dp,
+                            color = accent.copy(
+                                alpha = if (glowEnabled) {
+                                    if (isDark) 0.48f else 0.52f
+                                } else {
+                                    if (isDark) 0.35f else 0.45f
+                                }
+                            ),
                             shape = CircleShape
                         )
                     } else {
@@ -952,10 +1174,14 @@ private fun LiquidNavRailItem(
                     }
             )
         }
-        Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
+        Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 10.5.sp else 11.sp),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 9.8.sp else 11.sp,
+                lineHeight = if (compact) 12.sp else 14.sp,
+                letterSpacing = if (compact) (-0.2).sp else 0.sp
+            ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,

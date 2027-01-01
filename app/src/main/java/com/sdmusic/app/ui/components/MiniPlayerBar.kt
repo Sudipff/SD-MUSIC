@@ -166,8 +166,9 @@ fun MiniPlayerBar(
     ) {
         val isVeryNarrow = maxWidth < 340.dp
         val isNarrow = maxWidth < 360.dp
+        val showSkipButtons = isLandscape && maxWidth >= 420.dp
         val outerHPad = when {
-            isVeryNarrow -> 8.dp
+            isVeryNarrow -> 6.dp
             isNarrow -> 10.dp
             else -> 14.dp
         }
@@ -524,7 +525,7 @@ fun MiniPlayerBar(
                             }
                         }
 
-                        if (isLandscape) {
+                        if (showSkipButtons) {
                             val prevInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = onPrevious,
@@ -615,7 +616,7 @@ fun MiniPlayerBar(
                             }
                         }
 
-                        if (isLandscape) {
+                        if (showSkipButtons) {
                             val nextInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = onNext,

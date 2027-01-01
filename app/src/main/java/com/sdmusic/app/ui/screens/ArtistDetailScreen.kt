@@ -102,7 +102,7 @@ fun ArtistDetailScreen(
         val bottomPad = if (useNavRail) {
             navBottomPad + if (activeVideoId != null) 92.dp else 24.dp
         } else {
-            navBottomPad + if (activeVideoId != null) 96.dp else 24.dp
+            navBottomPad + if (activeVideoId != null) 152.dp else 88.dp
         }
 
         val stateKey = when {

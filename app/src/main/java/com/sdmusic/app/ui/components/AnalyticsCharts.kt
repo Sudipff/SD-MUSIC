@@ -123,12 +123,18 @@ fun ListeningCalendarHeatmap(
                 text = "Listening calendar",
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp),
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 8.dp)
             )
             Text(
                 text = "$totalPlays plays · $activeDays days",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                color = Color.White.copy(alpha = 0.68f)
+                color = Color.White.copy(alpha = 0.68f),
+                maxLines = 1
             )
         }
 
@@ -270,20 +276,25 @@ fun MusicRatioRingsCard(
             color = Color.White
         )
         Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .size(164.dp)
-                    .padding(4.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isNarrow = maxWidth < 330.dp
+            val chartSize = if (isNarrow) 128.dp else 164.dp
+            val strokeDp = if (isNarrow) 8.5.dp else 11.dp
+            val gapDp = if (isNarrow) 13.dp else 17.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 14.dp else 22.dp)
             ) {
-                val strokeWidth = 11.dp.toPx()
-                val ringGap = 17.dp.toPx()
-                val minDim = size.minDimension
-                val center = Offset(size.width / 2f, size.height / 2f)
+                Canvas(
+                    modifier = Modifier
+                        .size(chartSize)
+                        .padding(4.dp)
+                ) {
+                    val strokeWidth = strokeDp.toPx()
+                    val ringGap = gapDp.toPx()
+                    val minDim = size.minDimension
+                    val center = Offset(size.width / 2f, size.height / 2f)
 
                 fun drawRing(inset: Float, sweep: Float, color: Color) {
                     val diameter = (minDim - inset * 2f).coerceAtLeast(strokeWidth)
@@ -338,6 +349,7 @@ fun MusicRatioRingsCard(
                     value = ratio.artists,
                     previous = ratio.previousArtists
                 )
+            }
             }
         }
     }
@@ -401,16 +413,19 @@ fun ListeningFingerprintChart(
             color = Color.White
         )
         Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .size(168.dp)
-                    .padding(4.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isNarrow = maxWidth < 330.dp
+            val clockSize = if (isNarrow) 132.dp else 168.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 14.dp else 20.dp)
             ) {
+                Canvas(
+                    modifier = Modifier
+                        .size(clockSize)
+                        .padding(4.dp)
+                ) {
                 val outerR = size.minDimension / 2f
                 val innerR = outerR * 0.44f
                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -515,6 +530,7 @@ fun ListeningFingerprintChart(
                         color = Color.White
                     )
                 }
+            }
             }
         }
     }

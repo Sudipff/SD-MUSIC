@@ -396,7 +396,7 @@ fun MixTileCard(
                     lineHeight = 15.sp,
                     fontWeight = FontWeight.Bold
                 ),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -406,7 +406,7 @@ fun MixTileCard(
                     fontSize = 11.sp,
                     lineHeight = 13.5.sp
                 ),
-                color = Color.White.copy(alpha = 0.62f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -449,20 +449,24 @@ private fun BoxScope.CollageFanTileArtwork(data: MixTileCardData) {
         // Fan of 3 small rotated square album covers
         val art = data.collageArtworks
         if (art.isNotEmpty()) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val sideSize = (maxWidth * 0.42f).coerceIn(32.dp, 68.dp)
+                val centerSize = (maxWidth * 0.46f).coerceIn(36.dp, 74.dp)
+                val fanOffsetX = (maxWidth * 0.21f).coerceIn(14.dp, 34.dp)
+                val fanOffsetY = (maxWidth * 0.05f).coerceIn(3.dp, 8.dp)
                 if (art.size >= 3) {
                     AsyncImage(
                         model = art[2],
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .offset(x = 22.dp, y = (-6).dp)
-                            .size(44.dp)
+                            .offset(x = fanOffsetX, y = -fanOffsetY)
+                            .size(sideSize)
                             .rotate(10f)
                             .clip(RoundedCornerShape(5.dp))
                             .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(5.dp))
@@ -474,8 +478,8 @@ private fun BoxScope.CollageFanTileArtwork(data: MixTileCardData) {
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .offset(x = (-22).dp, y = 4.dp)
-                            .size(44.dp)
+                            .offset(x = -fanOffsetX, y = fanOffsetY)
+                            .size(sideSize)
                             .rotate(-12f)
                             .clip(RoundedCornerShape(5.dp))
                             .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(5.dp))
@@ -486,7 +490,7 @@ private fun BoxScope.CollageFanTileArtwork(data: MixTileCardData) {
                     contentDescription = data.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(centerSize)
                         .rotate(-2f)
                         .clip(RoundedCornerShape(6.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))

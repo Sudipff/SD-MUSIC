@@ -36,6 +36,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,11 +44,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -496,13 +500,21 @@ fun SdAnimatedAlertDialog(
             onDispose { }
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
                 .imePadding(),
             contentAlignment = Alignment.Center
         ) {
+            val dialogHPad = if (maxWidth < 360.dp) 16.dp else 24.dp
+            val dialogVPad = if (maxHeight < 480.dp) 10.dp else 16.dp
+            val dialogInnerPad = if (maxWidth < 360.dp || maxHeight < 480.dp) 18.dp else 24.dp
+            val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(220.dp)
+            val dialogMinWidth = minOf(280.dp, availableWidth)
+            val dialogMaxWidth = minOf(560.dp, availableWidth)
+            val dialogMaxHeight = (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
+
             AnimatedVisibility(
                 visibleState = visibilityState,
                 enter = fadeIn(
@@ -565,8 +577,9 @@ fun SdAnimatedAlertDialog(
                         tonalElevation = tonalElevation,
                         shadowElevation = 12.dp,
                         modifier = modifier
-                            .padding(horizontal = 24.dp, vertical = 16.dp)
-                            .widthIn(min = 280.dp, max = 560.dp)
+                            .padding(horizontal = dialogHPad, vertical = dialogVPad)
+                            .widthIn(min = dialogMinWidth, max = dialogMaxWidth)
+                            .heightIn(max = dialogMaxHeight)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -574,14 +587,14 @@ fun SdAnimatedAlertDialog(
                             )
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp)
+                            modifier = Modifier.padding(dialogInnerPad)
                         ) {
                             if (icon != null) {
                                 CompositionLocalProvider(LocalContentColor provides iconContentColor) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = 16.dp),
+                                            .padding(bottom = 12.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         icon()
@@ -594,7 +607,7 @@ fun SdAnimatedAlertDialog(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(bottom = if (text != null) 16.dp else 24.dp),
+                                                .padding(bottom = if (text != null) 12.dp else 20.dp),
                                             contentAlignment = if (icon != null) Alignment.Center else Alignment.CenterStart
                                         ) {
                                             title()
@@ -608,7 +621,8 @@ fun SdAnimatedAlertDialog(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
-                                                .padding(bottom = 24.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(bottom = 20.dp)
                                         ) {
                                             text()
                                         }

@@ -60,7 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -355,6 +357,13 @@ fun SdMusicApp(
                 calculateResponsiveSpec(maxWidth, maxHeight)
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
+            val isLandscapeDockedPlayer = responsive.isLandscape && responsive.maxWidth >= 560.dp
+            val dockedPlayerWidth = when {
+                maxWidth < 700.dp -> (maxWidth * 0.50f).coerceIn(304.dp, 356.dp)
+                maxWidth < 1000.dp -> (maxWidth * 0.41f).coerceIn(328.dp, 396.dp)
+                else -> (maxWidth * 0.36f).coerceIn(376.dp, 460.dp)
+            }
+            val dockedPanelWidthPx = with(density) { dockedPlayerWidth.toPx() }.coerceAtLeast(1f)
             val useNavRail = responsive.useNavigationRail && showBottomChrome
             val activeBottomTab = when (lastContentScreen) {
                 is MusicScreen.Mix -> BottomNavTab.MIX
@@ -403,7 +412,8 @@ fun SdMusicApp(
                             onSelectLibrary = viewModel::openLibraryTab,
                             onSelectSearch = viewModel::openSearchScreen,
                             onSelectAnalytics = viewModel::openAnalyticsTab,
-                            backdropBlurState = appBackdropBlurState
+                            backdropBlurState = appBackdropBlurState,
+                            isLandscapeMode = responsive.isLandscape
                         )
                     }
 
@@ -415,6 +425,15 @@ fun SdMusicApp(
                                 if (useNavRail) {
                                     Modifier.consumeWindowInsets(
                                         WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .then(
+                                if (isLandscapeDockedPlayer && isPlayerOverlayVisible) {
+                                    Modifier.consumeWindowInsets(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.End)
                                     )
                                 } else {
                                     Modifier
@@ -534,11 +553,66 @@ fun SdMusicApp(
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
+
+                    // Landscape right-docked Now Playing side pane (slides in cleanly beside browsing content)
+                    if (isLandscapeDockedPlayer && isPlayerOverlayVisible) {
+                        val dockedTapBlocker = remember { MutableInteractionSource() }
+                        val animatedPanelWidth = (dockedPlayerWidth * currentExpandProgress.coerceIn(0f, 1f))
+                            .coerceAtLeast(0.dp)
+                        val dockedShape = remember {
+                            RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(animatedPanelWidth)
+                                .fillMaxHeight()
+                                .clipToBounds()
+                                .testTag("landscape_docked_player_pane")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .requiredWidth(dockedPlayerWidth)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        val p = currentExpandProgress.coerceIn(0f, 1f)
+                                        translationX = (1f - p) * dockedPanelWidthPx
+                                        alpha = (p / 0.25f).coerceIn(0f, 1f)
+                                    }
+                                    .clip(dockedShape)
+                                    .background(Color(0xFF141318))
+                                    .drawWithContent {
+                                        drawContent()
+                                        // Subtle luminous glass rim along left seam separating browsing pane & player
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = 0.26f),
+                                                    Color.White.copy(alpha = 0.08f),
+                                                    Color.White.copy(alpha = 0.14f)
+                                                )
+                                            ),
+                                            topLeft = Offset.Zero,
+                                            size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height)
+                                        )
+                                    }
+                                    .clickable(
+                                        interactionSource = dockedTapBlocker,
+                                        indication = null,
+                                        onClick = {}
+                                    )
+                            ) {
+                                NowPlayingScreenRoute(
+                                    viewModel = viewModel,
+                                    isDockedSidePane = true
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Smooth expanding/collapsing full-screen player overlay above persistent app chrome
-            if (isPlayerOverlayVisible) {
+            // Smooth expanding/collapsing full-screen player overlay above persistent app chrome (portrait / narrow windows)
+            if (isPlayerOverlayVisible && !isLandscapeDockedPlayer) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1097,7 +1171,10 @@ private fun SearchResultsScreenRoute(
 }
 
 @Composable
-private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
+private fun NowPlayingScreenRoute(
+    viewModel: MusicViewModel,
+    isDockedSidePane: Boolean = false
+) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val likedIds by viewModel.libraryState.collectSliceWithLifecycle { it.likedIds }
@@ -1177,7 +1254,8 @@ private fun NowPlayingScreenRoute(viewModel: MusicViewModel) {
         onOpenAlbum = viewModel::openAlbum,
         onOpenListenTogether = viewModel::openListenTogether,
         onCyclePlaybackOrderMode = onCyclePlaybackOrderMode,
-        onOpenSourcePlaylist = viewModel::openPlayingTrackSourcePlaylist
+        onOpenSourcePlaylist = viewModel::openPlayingTrackSourcePlaylist,
+        isDockedSidePane = isDockedSidePane
     )
 }
 

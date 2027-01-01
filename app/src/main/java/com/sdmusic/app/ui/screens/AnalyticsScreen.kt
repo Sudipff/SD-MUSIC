@@ -53,10 +53,13 @@ import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
 import com.sdmusic.app.ui.theme.GlassContrastIcon
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
 import com.sdmusic.app.ui.theme.LiquidGlassTopHeaderBar
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.backdropBlurSource
+import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.theme.rememberBackdropBlurState
 import com.sdmusic.app.ui.theme.rememberGlassTextShadow
 import com.sdmusic.app.ui.theme.rememberHeaderScrollFraction
+import androidx.compose.ui.unit.Dp
 
 /**
  * Full Listening Analytics screen closely matching the user's reference screenshot:
@@ -109,7 +112,10 @@ fun AnalyticsScreen(
     val listState = rememberLazyListState()
     val headerScrollFraction = rememberHeaderScrollFraction(listState)
 
-    Box(
+    val useNavRail = LocalUseNavigationRail.current
+    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(
@@ -121,9 +127,20 @@ fun AnalyticsScreen(
             )
             .testTag("analytics_screen")
     ) {
+        val responsive = remember(maxWidth, maxHeight) {
+            calculateResponsiveSpec(maxWidth, maxHeight)
+        }
+        val heroHeight = when {
+            responsive.isLandscape && responsive.isShortScreen -> (maxHeight * 0.56f).coerceIn(188.dp, 248.dp)
+            responsive.isExpanded -> 340.dp
+            else -> 312.dp
+        }
+        val bottomClearance = navBottomPad + if (useNavRail) 96.dp else 176.dp
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .backdropBlurSource(headerBlurState, backgroundColor = screenBaseColor)
         ) {
             LazyColumn(
@@ -132,13 +149,14 @@ fun AnalyticsScreen(
                     .fillMaxSize()
                     .widthIn(max = 720.dp)
                     .align(Alignment.TopCenter),
-                contentPadding = PaddingValues(bottom = 176.dp)
+                contentPadding = PaddingValues(bottom = bottomClearance)
             ) {
                 // 1. Edge-to-edge Top Song Poster extending underneath the top header
                 item(key = "hero") {
                     AnalyticsHeroPoster(
                         snapshot = snapshot,
                         tintColor = midTintColor,
+                        heroHeight = heroHeight,
                         onHeroHoldPlay = {
                             snapshot.topTrack?.track?.let(onPlayTrack)
                         }
@@ -533,15 +551,23 @@ private fun AnalyticsTopHeaderBar(
         modifier = modifier.testTag("analytics_top_header")
     ) {
         val headerTextShadow = rememberGlassTextShadow(isDark = true)
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.Center)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            val isNarrow = maxWidth < 360.dp
+            val headerHPad = if (isNarrow) 10.dp else 14.dp
+            val headerGap = if (isNarrow) 6.dp else 10.dp
+            val rangeHPad = if (isNarrow) 10.dp else 14.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = headerHPad, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(headerGap)
         ) {
             GlossyGlassSurface(
                 shape = CircleShape,
@@ -571,7 +597,10 @@ private fun AnalyticsTopHeaderBar(
 
             Text(
                 text = "Analytics",
-                style = MaterialTheme.typography.titleLarge.copy(shadow = headerTextShadow),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = if (isNarrow) 18.sp else 22.sp,
+                    shadow = headerTextShadow
+                ),
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
                 maxLines = 1,
@@ -622,19 +651,20 @@ private fun AnalyticsTopHeaderBar(
                         modifier = Modifier
                             .fillMaxHeight()
                             .clickable { onToggleRangeMenu(true) }
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = rangeHPad),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 2.dp else 4.dp)
                     ) {
                         Text(
                             text = snapshot.range.label,
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.sp,
+                                fontSize = if (isNarrow) 12.sp else 13.sp,
                                 shadow = headerTextShadow
                             ),
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         GlassContrastIcon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -667,6 +697,7 @@ private fun AnalyticsTopHeaderBar(
                 }
             }
         }
+        }
     }
 }
 
@@ -674,6 +705,7 @@ private fun AnalyticsTopHeaderBar(
 private fun AnalyticsHeroPoster(
     snapshot: ListeningAnalyticsSnapshot,
     tintColor: Color,
+    heroHeight: Dp = 312.dp,
     onHeroHoldPlay: () -> Unit
 ) {
     val top = snapshot.topTrack
@@ -684,7 +716,7 @@ private fun AnalyticsHeroPoster(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(312.dp)
+            .height(heroHeight)
             .pressAndHoldToPlay(
                 enabled = top != null,
                 onProgressChanged = { holdProgress = it },

@@ -1260,8 +1260,22 @@ private fun HomeFloatingLiquidHeader(
         )
     }
 
+    BoxWithConstraints(modifier = modifier) {
+    val isNarrowHeader = maxWidth < 330.dp
+    val effectiveGap = when {
+        isCompactLandscape -> 7.dp
+        isNarrowHeader -> 4.dp
+        else -> headerGap
+    }
+    val effectivePillHPad = when {
+        isCompactLandscape -> 11.dp
+        isNarrowHeader -> 9.dp
+        else -> 14.dp
+    }
     Row(
-        modifier = modifier.testTag("home_liquid_top_header"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_liquid_top_header"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Left circular User Avatar with anchored floating Profile Popup Menu
@@ -1319,7 +1333,7 @@ private fun HomeFloatingLiquidHeader(
             )
         }
 
-        Spacer(modifier = Modifier.width(headerGap))
+        Spacer(modifier = Modifier.width(effectiveGap))
 
         // "All" filter pill with single-layer translucent tinted fill and crisp border when selected
         Box(
@@ -1344,7 +1358,7 @@ private fun HomeFloatingLiquidHeader(
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
+                        .padding(horizontal = effectivePillHPad),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -1359,7 +1373,7 @@ private fun HomeFloatingLiquidHeader(
             }
         }
 
-        Spacer(modifier = Modifier.width(headerGap))
+        Spacer(modifier = Modifier.width(effectiveGap))
 
         // Stationary "Mood" trigger button + smooth side slide-in/slide-out sub-category chips rail.
         // The main Mood button stays anchored in place while sub-category chips slide open/closed beside it.
@@ -1429,7 +1443,7 @@ private fun HomeFloatingLiquidHeader(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .padding(horizontal = if (isCompactLandscape) 11.dp else 14.dp),
+                            .padding(horizontal = effectivePillHPad),
                         contentAlignment = Alignment.Center
                     ) {
                         AnimatedContent(
@@ -1578,7 +1592,7 @@ private fun HomeFloatingLiquidHeader(
             val actionCapsuleHeight = if (isCompactLandscape) 38.dp else 48.dp
             val actionButtonSize = if (isCompactLandscape) 36.dp else 44.dp
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(modifier = Modifier.width(headerGap))
+                Spacer(modifier = Modifier.width(effectiveGap))
                 GlossyGlassSurface(
                     modifier = Modifier
                         .height(actionCapsuleHeight)
@@ -1641,6 +1655,7 @@ private fun HomeFloatingLiquidHeader(
                 }
             }
         }
+    }
     }
 }
 
