@@ -1405,6 +1405,15 @@ class MusicViewModel(
         pushScreen(MusicScreen.ListenTogether)
     }
 
+    fun closeNowPlaying() {
+        _uiState.update { st ->
+            if (st.navStack.none { it is MusicScreen.NowPlaying }) return@update st
+            val remaining = st.navStack.filterNot { it is MusicScreen.NowPlaying }
+                .ifEmpty { listOf(MusicScreen.Home) }
+            st.copy(navStack = remaining)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // YouTube / YouTube Music Library (Official OAuth youtube.readonly)
     // -------------------------------------------------------------------------

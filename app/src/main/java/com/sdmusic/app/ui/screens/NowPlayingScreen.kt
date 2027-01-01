@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -758,12 +759,12 @@ fun NowPlayingScreen(
                 else -> 22.dp
             }
             val deckGap = when {
-                isCompactDocked -> (containerHeight * 0.005f).coerceAtLeast(1.dp)
+                isCompactDocked -> (containerHeight * 0.002f).coerceAtLeast(0.dp)
                 isLandscapeSplit -> 4.dp
                 compactDeck -> 8.dp
                 else -> 12.dp
             }
-            val dockedArtSize = minOf(containerWidth * 0.165f, containerHeight * 0.125f)
+            val dockedArtSize = minOf(containerWidth * 0.145f, containerHeight * 0.11f).coerceAtLeast(36.dp)
             val transportSideBtn = if (isCompactDocked || compactDeck) 48.dp else 56.dp
             val transportSideIcon = when {
                 isCompactDocked -> minOf(containerWidth * 0.105f, containerHeight * 0.082f)
@@ -874,6 +875,7 @@ fun NowPlayingScreen(
                                 AppleUpNextQueueStage(
                                     playerState = playerState,
                                     displayTitle = displayTitle,
+                                    compactMode = isCompactDocked,
                                     onOpenInfo = { activeModeName = NowPlayingMode.INFO.name },
                                     onAddToPlaylist = { onOpenAddToPlaylist(track) },
                                     onToggleShuffle = onToggleShuffle,
@@ -944,7 +946,176 @@ fun NowPlayingScreen(
                 }
             }
 
-            val playerDeckContent: @Composable () -> Unit = {
+            val bottomModeBarContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isLandscapeSplit || isCompactDocked) 0.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    val lyricsSelected = activeMode == NowPlayingMode.LYRICS
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (lyricsSelected) ACTIVE_PASTEL_PILL
+                                else Color.Transparent
+                            )
+                            .clickable {
+                                activeModeName = if (lyricsSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.LYRICS.name
+                            }
+                            .testTag("np_mode_lyrics"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = "Lyrics",
+                            tint = if (lyricsSelected) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = !isDockedSidePane)
+                            .padding(horizontal = if (isDockedSidePane) (containerWidth * 0.008f).coerceIn(2.dp, 6.dp) else 6.dp)
+                            .then(
+                                if (isDockedSidePane) Modifier else Modifier.widthIn(max = 192.dp)
+                            )
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SegmentIconButton(
+                            icon = Icons.Rounded.Groups,
+                            contentDescription = "Listen Together",
+                            selected = false,
+                            tag = "np_mode_listen_together",
+                            onClick = onOpenListenTogether,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(0.8.dp)
+                                .height(22.dp)
+                                .background(Color.White.copy(alpha = 0.18f))
+                        )
+                        SegmentIconButton(
+                            icon = Icons.Rounded.Headphones,
+                            contentDescription = "Player",
+                            selected = activeMode == NowPlayingMode.PLAYER,
+                            tag = "np_mode_player",
+                            onClick = { activeModeName = NowPlayingMode.PLAYER.name },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(0.8.dp)
+                                .height(22.dp)
+                                .background(Color.White.copy(alpha = 0.18f))
+                        )
+                        val queueSelected = activeMode == NowPlayingMode.QUEUE
+                        SegmentIconButton(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "Up Next",
+                            selected = queueSelected,
+                            tag = "np_mode_queue",
+                            onClick = {
+                                activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    val playbackOrderMode = remember(playerState.repeatMode, playerState.shuffleEnabled) {
+                        PlaybackOrderMode.resolve(playerState.repeatMode, playerState.shuffleEnabled)
+                    }
+                    val orderActive = playbackOrderMode != PlaybackOrderMode.NONE
+                    val orderIcon = when (playbackOrderMode) {
+                        PlaybackOrderMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
+                        PlaybackOrderMode.REPEAT_ALL -> Icons.Rounded.Repeat
+                        PlaybackOrderMode.SHUFFLE -> Icons.Rounded.Shuffle
+                        PlaybackOrderMode.NONE -> Icons.Rounded.Repeat
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (orderActive) ACTIVE_PASTEL_PILL
+                                else Color.Transparent
+                            )
+                            .clickable(onClick = onCyclePlaybackOrderMode)
+                            .testTag("np_mode_playback_order"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = orderIcon,
+                            contentDescription = playbackOrderMode.label(),
+                            tint = if (orderActive) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                }
+            }
+
+            val outputDeviceRowContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = openAudioOutputSheet)
+                        .padding(vertical = if (isLandscapeSplit || isCompactDocked) 1.dp else 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (outputDevice.isBluetooth) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bluetooth,
+                            contentDescription = "Bluetooth audio device",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .size(14.dp)
+                        )
+                    }
+                    Text(
+                        text = outputDevice.name,
+                        style = if (isCompactDocked) {
+                            MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
+                        } else {
+                            MaterialTheme.typography.labelMedium
+                        },
+                        color = Color.White.copy(alpha = 0.70f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("np_output_device_label")
+                    )
+                }
+            }
+
+            val dockedBottomFooterContent: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = deckHPad)
+                        .padding(
+                            top = if (isCompactDocked) 1.dp else 4.dp,
+                            bottom = if (isCompactDocked) 2.dp else 6.dp
+                        )
+                        .testTag("now_playing_docked_bottom_footer"),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactDocked) 0.dp else 2.dp)
+                ) {
+                    bottomModeBarContent()
+                    outputDeviceRowContent()
+                }
+            }
+
+            val playerDeckContent: @Composable (Boolean) -> Unit = { includeBottomFooter ->
                 val dockedCardPad = if (isDockedSidePane) (maxWidth * 0.014f).coerceAtLeast(3.dp) else 0.dp
                 val deckContainerModifier = when (activeStyle) {
                     NowPlayingStyle.CLASSIC -> Modifier
@@ -971,8 +1142,8 @@ fun NowPlayingScreen(
                         .then(swipeDownModifier)
                         .padding(horizontal = deckHPad)
                         .padding(
-                            top = if (isLandscapeSplit || isCompactDocked) 2.dp else if (compactDeck) 6.dp else 10.dp,
-                            bottom = if (isLandscapeSplit || isCompactDocked) 2.dp else if (compactDeck) 6.dp else 10.dp
+                            top = if (isLandscapeSplit || isCompactDocked) 0.dp else if (compactDeck) 6.dp else 10.dp,
+                            bottom = if (isLandscapeSplit || isCompactDocked) 0.dp else if (compactDeck) 6.dp else 10.dp
                         ),
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
@@ -1095,6 +1266,7 @@ fun NowPlayingScreen(
                             isLoading = playerState.streamLoading || playerState.isBuffering,
                             compactDeck = compactDeck,
                             isLandscapeSplit = isLandscapeSplit,
+                            isCompactDocked = isCompactDocked,
                             onPrevious = onPrevious,
                             onTogglePlayPause = onTogglePlayPause,
                             onNext = onNext
@@ -1110,152 +1282,9 @@ fun NowPlayingScreen(
                         onToggleMute = onToggleMute
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = if (isLandscapeSplit || isCompactDocked) 0.dp else 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        val lyricsSelected = activeMode == NowPlayingMode.LYRICS
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (lyricsSelected) ACTIVE_PASTEL_PILL
-                                    else Color.Transparent
-                                )
-                                .clickable {
-                                    activeModeName = if (lyricsSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.LYRICS.name
-                                }
-                                .testTag("np_mode_lyrics"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lyrics,
-                                contentDescription = "Lyrics",
-                                tint = if (lyricsSelected) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(23.dp)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = !isDockedSidePane)
-                                .padding(horizontal = if (isDockedSidePane) (containerWidth * 0.008f).coerceIn(2.dp, 6.dp) else 6.dp)
-                                .then(
-                                    if (isDockedSidePane) Modifier else Modifier.widthIn(max = 192.dp)
-                                )
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SegmentIconButton(
-                                icon = Icons.Rounded.Groups,
-                                contentDescription = "Listen Together",
-                                selected = false,
-                                tag = "np_mode_listen_together",
-                                onClick = onOpenListenTogether,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(0.8.dp)
-                                    .height(22.dp)
-                                    .background(Color.White.copy(alpha = 0.18f))
-                            )
-                            SegmentIconButton(
-                                icon = Icons.Rounded.Headphones,
-                                contentDescription = "Player",
-                                selected = activeMode == NowPlayingMode.PLAYER,
-                                tag = "np_mode_player",
-                                onClick = { activeModeName = NowPlayingMode.PLAYER.name },
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(0.8.dp)
-                                    .height(22.dp)
-                                    .background(Color.White.copy(alpha = 0.18f))
-                            )
-                            val queueSelected = activeMode == NowPlayingMode.QUEUE
-                            SegmentIconButton(
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = "Up Next",
-                                selected = queueSelected,
-                                tag = "np_mode_queue",
-                                onClick = {
-                                    activeModeName = if (queueSelected) NowPlayingMode.PLAYER.name else NowPlayingMode.QUEUE.name
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        val playbackOrderMode = remember(playerState.repeatMode, playerState.shuffleEnabled) {
-                            PlaybackOrderMode.resolve(playerState.repeatMode, playerState.shuffleEnabled)
-                        }
-                        val orderActive = playbackOrderMode != PlaybackOrderMode.NONE
-                        val orderIcon = when (playbackOrderMode) {
-                            PlaybackOrderMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
-                            PlaybackOrderMode.REPEAT_ALL -> Icons.Rounded.Repeat
-                            PlaybackOrderMode.SHUFFLE -> Icons.Rounded.Shuffle
-                            PlaybackOrderMode.NONE -> Icons.Rounded.Repeat
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (orderActive) ACTIVE_PASTEL_PILL
-                                    else Color.Transparent
-                                )
-                                .clickable(onClick = onCyclePlaybackOrderMode)
-                                .testTag("np_mode_playback_order"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = orderIcon,
-                                contentDescription = playbackOrderMode.label(),
-                                tint = if (orderActive) ACTIVE_PASTEL_ICON else Color.White.copy(alpha = 0.55f),
-                                modifier = Modifier.size(23.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = openAudioOutputSheet)
-                            .padding(vertical = if (isLandscapeSplit || isCompactDocked) 1.dp else 4.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (outputDevice.isBluetooth) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bluetooth,
-                                contentDescription = "Bluetooth audio device",
-                                tint = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = outputDevice.name,
-                            style = if (isCompactDocked) {
-                                MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
-                            } else {
-                                MaterialTheme.typography.labelMedium
-                            },
-                            color = Color.White.copy(alpha = 0.70f),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("np_output_device_label")
-                        )
+                    if (includeBottomFooter) {
+                        bottomModeBarContent()
+                        outputDeviceRowContent()
                     }
                 }
             }
@@ -1306,7 +1335,7 @@ fun NowPlayingScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        playerDeckContent()
+                        playerDeckContent(true)
                     }
                 }
             } else if (isCompactDocked && activeMode == NowPlayingMode.PLAYER) {
@@ -1317,21 +1346,23 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            top = 48.dp,
-                            bottom = (containerHeight * 0.008f).coerceAtLeast(2.dp)
-                        )
-                        .testTag("now_playing_compact_docked_layout"),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .padding(top = 48.dp)
+                        .testTag("now_playing_compact_docked_layout")
                 ) {
                     Column(
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = deckHPad)
-                            .then(swipeDownModifier),
-                        verticalArrangement = Arrangement.spacedBy((containerHeight * 0.004f).coerceAtLeast(1.dp))
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = deckHPad)
+                                .then(swipeDownModifier),
+                            verticalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1414,9 +1445,14 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    playerDeckContent()
+                        playerDeckContent(false)
+                    }
+
+                    dockedBottomFooterContent()
                 }
             } else {
+                val hideUpperForDockedQueueOrLyrics =
+                    isDockedSidePane && (activeMode == NowPlayingMode.QUEUE || activeMode == NowPlayingMode.LYRICS)
                 Column(
                     modifier = Modifier
                         .widthIn(max = if (isLandscapeSplit) responsive.contentMaxWidth else 640.dp)
@@ -1425,7 +1461,8 @@ fun NowPlayingScreen(
                         .navigationBarsPadding()
                 ) {
                     // Non-player modes pad below drag handle and show compact track header
-                    if (activeMode != NowPlayingMode.PLAYER) {
+                    // (hidden for Queue & Lyrics in landscape docked mode so the full pane displays content)
+                    if (activeMode != NowPlayingMode.PLAYER && !hideUpperForDockedQueueOrLyrics) {
                         if (!isDockedSidePane) {
                             Spacer(modifier = Modifier.height(if (compactDeck) 24.dp else 28.dp))
                         }
@@ -1450,9 +1487,17 @@ fun NowPlayingScreen(
                             .fillMaxWidth()
                     )
 
-                    // PERSISTENT BOTTOM PLAYER DECK (hidden only during Fullscreen Lyrics mode!)
-                    AnimatedVisibility(visible = !isFullscreenLyrics) {
-                        playerDeckContent()
+                    if (isDockedSidePane) {
+                        if (!hideUpperForDockedQueueOrLyrics) {
+                            playerDeckContent(false)
+                        }
+                        // Bottom control bar & device model label stay always visible in landscape docked mode
+                        dockedBottomFooterContent()
+                    } else {
+                        // PERSISTENT BOTTOM PLAYER DECK (hidden only during Fullscreen Lyrics mode!)
+                        AnimatedVisibility(visible = !isFullscreenLyrics) {
+                            playerDeckContent(true)
+                        }
                     }
                 }
             }
@@ -1500,7 +1545,28 @@ fun NowPlayingScreen(
             }
         }
 
-        if (showAudioOutputSheet) {
+        if (isDockedSidePane) {
+            DockedAudioOutputOverlay(
+                visible = showAudioOutputSheet,
+                options = audioOutputOptions,
+                activeOptionKey = outputDevice.activeOptionKey,
+                volume = if (playerState.isMuted) 0f else playerState.volume,
+                isMuted = playerState.isMuted,
+                onSelectOption = { option ->
+                    SdMusicPlaybackService.setPreferredAudioOutputDevice(option.deviceInfo, option.key)
+                    outputDevice = OutputDeviceDisplay(
+                        name = option.label,
+                        isBluetooth = option.kind == AudioOutputOptionKind.BLUETOOTH,
+                        activeOptionKey = option.key
+                    )
+                    showAudioOutputSheet = false
+                },
+                onVolumeChange = onSetVolume,
+                onVolumeChangeFinished = onVolumeChangeFinished,
+                onToggleMute = onToggleMute,
+                onDismiss = { showAudioOutputSheet = false }
+            )
+        } else if (showAudioOutputSheet) {
             AudioOutputBottomSheet(
                 options = audioOutputOptions,
                 activeOptionKey = outputDevice.activeOptionKey,
@@ -1565,123 +1631,252 @@ private fun AudioOutputBottomSheet(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentAlignment = Alignment.TopCenter
         ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(bottom = 20.dp)
-                .testTag("audio_output_bottom_sheet")
+            AudioOutputSheetContent(
+                options = options,
+                activeOptionKey = activeOptionKey,
+                volume = volume,
+                isMuted = isMuted,
+                compactMode = false,
+                onSelectOption = onSelectOption,
+                onVolumeChange = onVolumeChange,
+                onVolumeChangeFinished = onVolumeChangeFinished,
+                onToggleMute = onToggleMute
+            )
+        }
+    }
+}
+
+@Composable
+private fun DockedAudioOutputOverlay(
+    visible: Boolean,
+    options: List<AudioOutputOption>,
+    activeOptionKey: String,
+    volume: Float,
+    isMuted: Boolean,
+    onSelectOption: (AudioOutputOption) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeChangeFinished: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+
+    BackHandler(enabled = visible, onBack = onDismiss)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxSheetHeight = (maxHeight * 0.86f).coerceAtLeast(180.dp)
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (reducedMotion) fadeIn(tween(120)) else fadeIn(tween(180)),
+            exit = if (reducedMotion) fadeOut(tween(100)) else fadeOut(tween(160)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Text(
-                text = stringResource(R.string.audio_output_title),
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                fontWeight = FontWeight.Bold,
-                color = primaryText,
-                modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .padding(top = 2.dp, bottom = 10.dp)
-                    .testTag("audio_output_sheet_title")
-            )
-
-            options.forEach { option ->
-                val isSelected = option.key == activeOptionKey
-                val iconVector = when (option.kind) {
-                    AudioOutputOptionKind.BLUETOOTH -> Icons.Rounded.Bluetooth
-                    AudioOutputOptionKind.WIRED_HEADSET -> Icons.Rounded.Headphones
-                    AudioOutputOptionKind.PHONE_SPEAKER -> Icons.Rounded.Smartphone
-                }
-                val fallbackSubtitle = when (option.kind) {
-                    AudioOutputOptionKind.PHONE_SPEAKER -> stringResource(R.string.audio_output_phone_speaker)
-                    AudioOutputOptionKind.WIRED_HEADSET -> stringResource(R.string.audio_output_wired)
-                    AudioOutputOptionKind.BLUETOOTH -> if (option.subtitle.contains("LE")) {
-                        stringResource(R.string.audio_output_ble)
-                    } else {
-                        stringResource(R.string.audio_output_bluetooth)
-                    }
-                }
-                val subtitleText = if (isSelected) {
-                    stringResource(R.string.audio_output_playing_here)
-                } else {
-                    fallbackSubtitle
-                }
-                val contentAlpha = if (isSelected) 1f else 0.78f
-
-                Surface(
-                    onClick = { onSelectOption(option) },
-                    color = Color.Transparent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 58.dp)
-                        .testTag("audio_output_option_${option.key}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp)
-                    ) {
-                        Icon(
-                            imageVector = iconVector,
-                            contentDescription = fallbackSubtitle,
-                            tint = primaryText.copy(alpha = contentAlpha),
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = primaryText.copy(alpha = contentAlpha),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = subtitleText,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                color = secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("audio_output_subtitle_${option.key}")
-                            )
-                        }
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected audio output",
-                                tint = primaryText,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .testTag("audio_output_selected_${option.key}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                thickness = 1.dp,
-                color = Color.White.copy(alpha = 0.12f)
-            )
-
             Box(
                 modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .clickable(onClick = onDismiss)
+                    .testTag("audio_output_bottom_sheet_scrim")
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (reducedMotion) {
+                fadeIn(tween(120))
+            } else {
+                slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(100))
+            } else {
+                slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140))
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            val tapBlocker = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            Column(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 6.dp)
-                    .testTag("audio_output_volume_row")
+                    .heightIn(max = maxSheetHeight)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Color(0xFF212327))
+                    .clickable(
+                        interactionSource = tapBlocker,
+                        indication = null,
+                        onClick = {}
+                    )
+                    .testTag("audio_output_docked_sheet"),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AppleVolumeSliderRow(
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onDismiss)
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.28f))
+                    )
+                }
+
+                AudioOutputSheetContent(
+                    options = options,
+                    activeOptionKey = activeOptionKey,
                     volume = volume,
                     isMuted = isMuted,
+                    compactMode = true,
+                    onSelectOption = onSelectOption,
                     onVolumeChange = onVolumeChange,
                     onVolumeChangeFinished = onVolumeChangeFinished,
                     onToggleMute = onToggleMute
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AudioOutputSheetContent(
+    options: List<AudioOutputOption>,
+    activeOptionKey: String,
+    volume: Float,
+    isMuted: Boolean,
+    compactMode: Boolean,
+    onSelectOption: (AudioOutputOption) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeChangeFinished: () -> Unit,
+    onToggleMute: () -> Unit
+) {
+    val primaryText = Color.White
+    val secondaryText = Color.White.copy(alpha = 0.62f)
+    val hPad = if (compactMode) 16.dp else 24.dp
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = if (compactMode) 12.dp else 20.dp)
+            .testTag("audio_output_bottom_sheet")
+    ) {
+        Text(
+            text = stringResource(R.string.audio_output_title),
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = if (compactMode) 18.sp else 20.sp),
+            fontWeight = FontWeight.Bold,
+            color = primaryText,
+            modifier = Modifier
+                .padding(horizontal = hPad)
+                .padding(top = if (compactMode) 0.dp else 2.dp, bottom = if (compactMode) 6.dp else 10.dp)
+                .testTag("audio_output_sheet_title")
+        )
+
+        options.forEach { option ->
+            val isSelected = option.key == activeOptionKey
+            val iconVector = when (option.kind) {
+                AudioOutputOptionKind.BLUETOOTH -> Icons.Rounded.Bluetooth
+                AudioOutputOptionKind.WIRED_HEADSET -> Icons.Rounded.Headphones
+                AudioOutputOptionKind.PHONE_SPEAKER -> Icons.Rounded.Smartphone
+            }
+            val fallbackSubtitle = when (option.kind) {
+                AudioOutputOptionKind.PHONE_SPEAKER -> stringResource(R.string.audio_output_phone_speaker)
+                AudioOutputOptionKind.WIRED_HEADSET -> stringResource(R.string.audio_output_wired)
+                AudioOutputOptionKind.BLUETOOTH -> if (option.subtitle.contains("LE")) {
+                    stringResource(R.string.audio_output_ble)
+                } else {
+                    stringResource(R.string.audio_output_bluetooth)
+                }
+            }
+            val subtitleText = if (isSelected) {
+                stringResource(R.string.audio_output_playing_here)
+            } else {
+                fallbackSubtitle
+            }
+            val contentAlpha = if (isSelected) 1f else 0.78f
+
+            Surface(
+                onClick = { onSelectOption(option) },
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = if (compactMode) 50.dp else 58.dp)
+                    .testTag("audio_output_option_${option.key}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad, vertical = if (compactMode) 8.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactMode) 12.dp else 18.dp)
+                ) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = fallbackSubtitle,
+                        tint = primaryText.copy(alpha = contentAlpha),
+                        modifier = Modifier.size(if (compactMode) 22.dp else 24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = if (compactMode) 14.5.sp else 16.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryText.copy(alpha = contentAlpha),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = if (compactMode) 12.sp else 13.sp),
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("audio_output_subtitle_${option.key}")
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected audio output",
+                            tint = primaryText,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .testTag("audio_output_selected_${option.key}")
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = hPad, vertical = if (compactMode) 8.dp else 12.dp),
+            thickness = 1.dp,
+            color = Color.White.copy(alpha = 0.12f)
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = hPad, vertical = if (compactMode) 2.dp else 6.dp)
+                .testTag("audio_output_volume_row")
+        ) {
+            AppleVolumeSliderRow(
+                volume = volume,
+                isMuted = isMuted,
+                compactSpacing = compactMode,
+                onVolumeChange = onVolumeChange,
+                onVolumeChangeFinished = onVolumeChangeFinished,
+                onToggleMute = onToggleMute
+            )
         }
     }
 }
@@ -2075,6 +2270,7 @@ private fun ApplePlayerCoverStage(
 private fun AppleUpNextQueueStage(
     playerState: MusicPlayerUiState,
     displayTitle: String,
+    compactMode: Boolean = false,
     onOpenInfo: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleShuffle: () -> Unit,
@@ -2094,15 +2290,15 @@ private fun AppleUpNextQueueStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(top = if (compactMode) 2.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactMode) 8.dp else 14.dp)
     ) {
         // 4 Equal Frosted Pill Buttons Row (exact Screenshot 5!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = if (compactMode) 12.dp else 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactMode) 8.dp else 10.dp)
         ) {
             QueueActionPill(
                 icon = Icons.Rounded.Info,
@@ -2138,19 +2334,21 @@ private fun AppleUpNextQueueStage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = if (compactMode) 12.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = if (compactMode) 6.dp else 10.dp)) {
                 Text(
                     text = "Now Playing",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f)
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "\"$displayTitle\"",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (compactMode) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
                     maxLines = 1,
@@ -2159,11 +2357,11 @@ private fun AppleUpNextQueueStage(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp)
             ) {
                 Text(
                     text = "Endless queue",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = if (compactMode) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
                     softWrap = false,
@@ -2200,8 +2398,12 @@ private fun AppleUpNextQueueStage(
                     drawContent()
                     drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
                 },
-            contentPadding = PaddingValues(start = 20.dp, end = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(
+                start = if (compactMode) 12.dp else 20.dp,
+                end = if (compactMode) 8.dp else 12.dp,
+                bottom = if (compactMode) 12.dp else 28.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (compactMode) 6.dp else 10.dp)
         ) {
             itemsIndexed(
                 items = upcomingIndexed,
@@ -2885,12 +3087,12 @@ private fun AppleProgressDeck(
     val currentSec = targetFraction * duration
     val remainingSec = (duration - currentSec).coerceAtLeast(0.0)
 
-    Column(verticalArrangement = Arrangement.spacedBy(if (compactSpacing) 3.dp else 8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (compactSpacing) 1.dp else 8.dp)) {
         // Thick capsule progress bar (exact Screenshots 5 & 7!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
+                .height(if (compactSpacing) 20.dp else 22.dp)
                 .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(trackId, duration) {
                     detectTapGestures { offset ->

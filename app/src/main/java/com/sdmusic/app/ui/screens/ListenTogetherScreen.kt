@@ -187,7 +187,7 @@ fun ListenTogetherScreen(
             val responsive = remember(maxWidth, maxHeight) {
                 calculateResponsiveSpec(maxWidth, maxHeight)
             }
-            val useTwoColumn = responsive.isLandscape || responsive.isMediumOrExpanded
+            val useTwoColumn = (responsive.isLandscape && maxWidth >= 600.dp) || responsive.isMediumOrExpanded
             val outerHPad = responsive.horizontalMargin
             val cardPad = if (responsive.isNarrow) 12.dp else 14.dp
             val maxContentW = if (useTwoColumn) {

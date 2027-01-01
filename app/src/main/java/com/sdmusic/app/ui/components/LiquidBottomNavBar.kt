@@ -981,16 +981,17 @@ fun LiquidNavigationRail(
     ) {
         val isShort = maxHeight < 460.dp
         val isVeryShort = maxHeight < 400.dp
+        val isUltraShort = maxHeight < 360.dp
         val railWidth = if (isShort) 78.dp else 88.dp
-        val logoSize = if (isVeryShort) 38.dp else if (isShort) 42.dp else 48.dp
-        val itemGap = if (isVeryShort) 2.dp else if (isShort) 4.dp else 10.dp
+        val logoSize = if (isUltraShort) 36.dp else if (isVeryShort) 38.dp else if (isShort) 42.dp else 48.dp
+        val itemGap = if (isUltraShort) 0.dp else if (isVeryShort) 2.dp else if (isShort) 4.dp else 10.dp
 
         Row(modifier = Modifier.fillMaxHeight()) {
             Column(
                 modifier = Modifier
                     .width(railWidth)
                     .fillMaxHeight()
-                    .padding(horizontal = 6.dp, vertical = if (isVeryShort) 4.dp else if (isShort) 8.dp else 14.dp),
+                    .padding(horizontal = 6.dp, vertical = if (isUltraShort) 2.dp else if (isVeryShort) 4.dp else if (isShort) 8.dp else 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
@@ -1035,7 +1036,7 @@ fun LiquidNavigationRail(
                     )
                 }
 
-                Spacer(Modifier.height(if (isVeryShort) 4.dp else if (isShort) 8.dp else 16.dp))
+                Spacer(Modifier.height(if (isUltraShort) 2.dp else if (isVeryShort) 4.dp else if (isShort) 8.dp else 16.dp))
 
                 Column(
                     modifier = Modifier
@@ -1053,6 +1054,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        ultraCompact = isUltraShort,
                         glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1068,6 +1070,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        ultraCompact = isUltraShort,
                         glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1083,6 +1086,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        ultraCompact = isUltraShort,
                         glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1098,6 +1102,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        ultraCompact = isUltraShort,
                         glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1113,6 +1118,7 @@ fun LiquidNavigationRail(
                         inactiveColor = inactiveColor,
                         isDark = isDark,
                         compact = isShort,
+                        ultraCompact = isUltraShort,
                         glowEnabled = isLandscapeMode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1156,6 +1162,7 @@ private fun LiquidNavRailItem(
     inactiveColor: Color,
     isDark: Boolean,
     compact: Boolean,
+    ultraCompact: Boolean = false,
     glowEnabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1193,14 +1200,14 @@ private fun LiquidNavRailItem(
                 role = Role.Tab,
                 onClick = onClick
             )
-            .padding(vertical = if (compact) 2.dp else 6.dp),
+            .padding(vertical = if (ultraCompact) 0.dp else if (compact) 2.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
                 .width(if (compact) 50.dp else 56.dp)
-                .height(if (compact) 26.dp else 32.dp)
+                .height(if (ultraCompact) 24.dp else if (compact) 26.dp else 32.dp)
                 .drawBehind {
                     if (selected && glowEnabled) {
                         val glowRadius = size.maxDimension * 0.85f

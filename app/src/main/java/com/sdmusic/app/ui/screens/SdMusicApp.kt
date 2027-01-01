@@ -140,6 +140,9 @@ private data class NavTransitionState(
 private data class NavRouterSlice(
     val navDepth: Int,
     val currentScreen: MusicScreen,
+    val topNonPlayerScreen: MusicScreen,
+    val topNonPlayerDepth: Int,
+    val hasNowPlayingInStack: Boolean,
     val canNavigateBack: Boolean,
     val navStackKeys: Set<String>
 )
@@ -178,9 +181,13 @@ fun SdMusicApp(
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
 
     val navSlice by viewModel.uiState.collectSliceWithLifecycle { st ->
+        val nonPlayerStack = st.navStack.filterNot { it is MusicScreen.NowPlaying }
         NavRouterSlice(
             navDepth = st.navStack.size,
             currentScreen = st.currentScreen,
+            topNonPlayerScreen = nonPlayerStack.lastOrNull() ?: MusicScreen.Home,
+            topNonPlayerDepth = nonPlayerStack.size.coerceAtLeast(1),
+            hasNowPlayingInStack = st.navStack.any { it is MusicScreen.NowPlaying },
             canNavigateBack = st.navStack.size > 1 ||
                 st.currentScreen !is MusicScreen.Home ||
                 st.submittedQuery.isNotBlank() ||
@@ -275,22 +282,12 @@ fun SdMusicApp(
     LaunchedEffect(currentScreen) {
         isPlaylistSearchActive = false
     }
-    val isNowPlayingOpen = currentScreen is MusicScreen.NowPlaying && hasActiveTrack
-    var lastContentScreen by remember {
-        mutableStateOf(if (currentScreen is MusicScreen.NowPlaying) MusicScreen.Home else currentScreen)
-    }
-    var lastContentDepth by remember {
-        mutableIntStateOf(if (currentScreen is MusicScreen.NowPlaying) 0 else navSlice.navDepth)
-    }
-    SideEffect {
-        if (currentScreen !is MusicScreen.NowPlaying) {
-            lastContentScreen = currentScreen
-            lastContentDepth = navSlice.navDepth
-        }
-    }
+    val isTopNowPlayingOpen = currentScreen is MusicScreen.NowPlaying && hasActiveTrack
+    val lastContentScreen = navSlice.topNonPlayerScreen
+    val lastContentDepth = navSlice.topNonPlayerDepth
     val showBottomChrome = lastContentScreen !is MusicScreen.ListenTogether &&
         !isPlaylistSearchActive
-    val showMiniPlayer = hasActiveTrack && showBottomChrome && !isNowPlayingOpen
+    val showMiniPlayer = hasActiveTrack && showBottomChrome && !isTopNowPlayingOpen
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
     val navTransitionState = remember(lastContentDepth, lastContentScreen) {
@@ -320,7 +317,7 @@ fun SdMusicApp(
         }
     }
 
-    val allowScrollDock = showBottomChrome && !isNowPlayingOpen
+    val allowScrollDock = showBottomChrome && !isTopNowPlayingOpen
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
     LaunchedEffect(lastContentScreen, allowScrollDock) {
         isBottomNavHiddenByScroll = false
@@ -362,6 +359,11 @@ fun SdMusicApp(
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
             val isLandscapeDockedPlayer = responsive.isLandscape && responsive.maxWidth >= 560.dp
+            val isDockedListenTogetherOpen = isLandscapeDockedPlayer &&
+                hasActiveTrack &&
+                currentScreen is MusicScreen.ListenTogether &&
+                navSlice.hasNowPlayingInStack
+            val isNowPlayingOpen = isTopNowPlayingOpen || isDockedListenTogetherOpen
             val dockedPlayerWidthFraction = when {
                 maxWidth < 700.dp -> 0.42f
                 maxWidth < 1000.dp -> 0.34f
@@ -369,7 +371,8 @@ fun SdMusicApp(
             }
             val dockedPlayerWidth = (maxWidth * dockedPlayerWidthFraction).coerceAtLeast(264.dp)
             val dockedPanelWidthPx = with(density) { dockedPlayerWidth.toPx() }.coerceAtLeast(1f)
-            val useNavRail = responsive.useNavigationRail && showBottomChrome
+            val useNavRail = responsive.useNavigationRail &&
+                (showBottomChrome || (responsive.isLandscape && lastContentScreen is MusicScreen.ListenTogether && !isPlaylistSearchActive))
             val activeBottomTab = when (lastContentScreen) {
                 is MusicScreen.Mix -> BottomNavTab.MIX
                 is MusicScreen.Analytics -> BottomNavTab.ANALYTICS
@@ -1194,7 +1197,7 @@ private fun NowPlayingScreenRoute(
     val excludedVideoIds = remember(failedIds, offlineIds) { failedIds - offlineIds }
     val activeVideoId = playerState.activeTrack?.videoId
 
-    val onBack: () -> Unit = remember(viewModel) { { viewModel.navigateBack() } }
+    val onBack: () -> Unit = remember(viewModel) { { viewModel.closeNowPlaying() } }
     val onNext = remember(viewModel) { { viewModel.playerController.playNextTrack() } }
     val onToggleShuffle = remember(viewModel) {
         {

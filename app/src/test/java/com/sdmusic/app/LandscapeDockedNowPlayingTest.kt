@@ -170,15 +170,14 @@ class LandscapeDockedNowPlayingTest {
             "Expected device model label top (${outputBounds.top}) below mode bar bottom (${modeBounds.bottom})",
             outputBounds.top >= modeBounds.bottom - 2.dp
         )
-        // Robolectric's headless fallback font renders every 1-line Text ~35dp tall (~18dp taller than real Android).
-        // With the dedicated 48dp top handle+close bar, verify real-height layout fits inside paneHeight cleanly.
+        // Pinned bottom footer keeps mode bar and device model label strictly inside paneHeight on real & Robolectric layouts.
         assertTrue(
-            "Expected mode bar bottom (${modeBounds.bottom}) within Robolectric font allowance of $paneHeight",
-            modeBounds.bottom <= paneHeight + 36.dp
+            "Expected mode bar bottom (${modeBounds.bottom}) strictly inside $paneHeight",
+            modeBounds.bottom <= paneHeight
         )
         assertTrue(
-            "Expected device model label bottom (${outputBounds.bottom}) within Robolectric font allowance of $paneHeight",
-            outputBounds.bottom <= paneHeight + 70.dp
+            "Expected device model label bottom (${outputBounds.bottom}) strictly inside $paneHeight",
+            outputBounds.bottom <= paneHeight + 2.dp
         )
         val outputCenterX = (outputBounds.left + outputBounds.right) / 2f
         val paneCenterX = (paneLeft + paneRight) / 2f
@@ -362,6 +361,182 @@ class LandscapeDockedNowPlayingTest {
         assertTrue(
             "Expected inline lyric ticker to hide after entering full Lyrics mode",
             composeRule.onAllNodesWithTag("np_inline_lyric_ticker").fetchSemanticsNodes().isEmpty()
+        )
+    }
+
+    @Test
+    fun dockedPlayer_queueAndLyricsTabs_hideUpperSection_keepBottomBarVisible() {
+        val queueTracks = (1..6).map { idx ->
+            QueueTrack(
+                videoId = "q_trk_$idx",
+                title = "Queue Song $idx",
+                artist = "Artist $idx",
+                thumbnail = "",
+                duration = "3:00",
+                durationSeconds = 180
+            )
+        }
+        val syncedLyrics = com.sdmusic.app.data.model.MusicLyricsResponse(
+            title = queueTracks.first().title,
+            artist = queueTracks.first().artist,
+            synced = true,
+            source = com.sdmusic.app.data.model.LyricsSource.LRCLIB,
+            lines = listOf(
+                com.sdmusic.app.data.model.SyncedLyricLine(0L, 0.0, "Line one of the song"),
+                com.sdmusic.app.data.model.SyncedLyricLine(5_000L, 5.0, "Line two of the song"),
+                com.sdmusic.app.data.model.SyncedLyricLine(10_000L, 10.0, "Line three of the song")
+            )
+        )
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 2.0, durationSec = 180.0))
+        val paneWidth = 287.dp
+        val paneHeight = 390.dp
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(paneWidth, paneHeight)) {
+                    NowPlayingScreen(
+                        playerState = MusicPlayerUiState(
+                            activeTrack = queueTracks.first(),
+                            queue = queueTracks,
+                            currentTrackIndex = 0,
+                            isPlaying = true,
+                            lyricsData = syncedLyrics
+                        ),
+                        progressStateFlow = progressFlow,
+                        prefs = MusicUserPreferences(nowPlayingStyle = NowPlayingStyle.APPLE_MUSIC),
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenTrackMenu = {},
+                        onOpenAddToPlaylist = {},
+                        onBack = {},
+                        onSeek = {},
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        onToggleShuffle = {},
+                        onCycleRepeat = {},
+                        onToggleEndlessQueue = {},
+                        onSetVolume = {},
+                        onToggleMute = {},
+                        onRetry = {},
+                        onPlayQueueIndex = {},
+                        onPlayMetadataTrack = { _, _ -> },
+                        onQueueMetadataTrack = {},
+                        onOpenArtist = { _, _ -> },
+                        onOpenAlbum = { _, _ -> },
+                        isDockedSidePane = true
+                    )
+                }
+            }
+        }
+
+        // Start on Player view
+        composeRule.onNodeWithTag("now_playing_compact_docked_layout").assertIsDisplayed()
+        composeRule.onNodeWithTag("now_playing_progress_bar", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap Queue icon -> hides upper header & playback deck, Queue fills top area, bottom bar & device model stay visible
+        composeRule.onNodeWithTag("np_mode_queue", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("now_playing_compact_docked_layout").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("now_playing_progress_bar", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("now_playing_play_pause_button", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        val queueTopPill = composeRule.onNodeWithTag("queue_pill_info", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Expected queue pills right below top 48dp bar (actual top=${queueTopPill.top})", queueTopPill.top <= 64.dp)
+        val queueModeBottom = composeRule.onNodeWithTag("np_mode_queue", useUnmergedTree = true).getUnclippedBoundsInRoot().bottom
+        val queueOutputBottom = composeRule.onNodeWithTag("np_output_device_label", useUnmergedTree = true).getUnclippedBoundsInRoot().bottom
+        assertTrue("Expected bottom mode bar visible in Queue mode ($queueModeBottom <= $paneHeight)", queueModeBottom <= paneHeight)
+        assertTrue("Expected device model visible in Queue mode ($queueOutputBottom <= $paneHeight)", queueOutputBottom <= paneHeight + 2.dp)
+
+        // Tap Lyrics icon -> hides upper header & playback deck, Lyrics fills pane, bottom bar & device model stay visible
+        composeRule.onNodeWithTag("np_mode_lyrics", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("now_playing_progress_bar", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("now_playing_play_pause_button", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        val lyricsModeBottom = composeRule.onNodeWithTag("np_mode_lyrics", useUnmergedTree = true).getUnclippedBoundsInRoot().bottom
+        val lyricsOutputBottom = composeRule.onNodeWithTag("np_output_device_label", useUnmergedTree = true).getUnclippedBoundsInRoot().bottom
+        assertTrue("Expected bottom mode bar visible in Lyrics mode ($lyricsModeBottom <= $paneHeight)", lyricsModeBottom <= paneHeight)
+        assertTrue("Expected device model visible in Lyrics mode ($lyricsOutputBottom <= $paneHeight)", lyricsOutputBottom <= paneHeight + 2.dp)
+
+        // Tap Headphones/Player icon -> restores full compact docked Player controls
+        composeRule.onNodeWithTag("np_mode_player", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("now_playing_compact_docked_layout").assertIsDisplayed()
+        composeRule.onNodeWithTag("now_playing_progress_bar", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun dockedPlayer_audioOutputSheet_staysConfinedInsidePlayerPane() {
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0))
+        val paneWidth = 287.dp
+        val fullWidth = 844.dp
+        val fullHeight = 390.dp
+        val paneLeft = fullWidth - paneWidth
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Row(modifier = Modifier.size(fullWidth, fullHeight)) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight())
+                    Box(modifier = Modifier.width(paneWidth).fillMaxHeight()) {
+                        NowPlayingScreen(
+                            playerState = MusicPlayerUiState(
+                                activeTrack = track,
+                                queue = listOf(track),
+                                currentTrackIndex = 0,
+                                isPlaying = true
+                            ),
+                            progressStateFlow = progressFlow,
+                            prefs = MusicUserPreferences(nowPlayingStyle = NowPlayingStyle.APPLE_MUSIC),
+                            isLiked = false,
+                            onToggleLike = {},
+                            onOpenTrackMenu = {},
+                            onOpenAddToPlaylist = {},
+                            onBack = {},
+                            onSeek = {},
+                            onTogglePlayPause = {},
+                            onNext = {},
+                            onPrevious = {},
+                            onToggleShuffle = {},
+                            onCycleRepeat = {},
+                            onToggleEndlessQueue = {},
+                            onSetVolume = {},
+                            onToggleMute = {},
+                            onRetry = {},
+                            onPlayQueueIndex = {},
+                            onPlayMetadataTrack = { _, _ -> },
+                            onQueueMetadataTrack = {},
+                            onOpenArtist = { _, _ -> },
+                            onOpenAlbum = { _, _ -> },
+                            isDockedSidePane = true
+                        )
+                    }
+                }
+            }
+        }
+
+        // Open audio output popup from the bottom device label
+        composeRule.onNodeWithTag("np_output_device_label", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+
+        val sheetBounds = composeRule.onNodeWithTag("audio_output_docked_sheet", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected docked audio output sheet left (${sheetBounds.left}) >= player pane left ($paneLeft)",
+            sheetBounds.left >= paneLeft - 1.dp
+        )
+        assertTrue(
+            "Expected docked audio output sheet right (${sheetBounds.right}) <= fullWidth ($fullWidth)",
+            sheetBounds.right <= fullWidth + 1.dp
+        )
+        assertTrue(
+            "Expected docked audio output sheet bottom (${sheetBounds.bottom}) <= fullHeight ($fullHeight)",
+            sheetBounds.bottom <= fullHeight + 1.dp
+        )
+
+        // Tap the scrim inside the player pane to dismiss
+        composeRule.onNodeWithTag("audio_output_bottom_sheet_scrim", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            "Expected docked audio output sheet to close after tapping scrim",
+            composeRule.onAllNodesWithTag("audio_output_docked_sheet", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
         )
     }
 }

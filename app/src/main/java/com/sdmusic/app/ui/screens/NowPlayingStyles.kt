@@ -1427,13 +1427,14 @@ internal fun StyledTransportControls(
     isLoading: Boolean,
     compactDeck: Boolean,
     isLandscapeSplit: Boolean,
+    isCompactDocked: Boolean = false,
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit
 ) {
     val sideBtnSize = if (compactDeck) 48.dp else 56.dp
-    val sideIconSize: Dp = if (isLandscapeSplit) 30.dp else if (compactDeck) 32.dp else 36.dp
-    val playBtnHeight = if (isLandscapeSplit) 56.dp else if (compactDeck) 60.dp else 66.dp
+    val sideIconSize: Dp = if (isCompactDocked) 26.dp else if (isLandscapeSplit) 30.dp else if (compactDeck) 32.dp else 36.dp
+    val playBtnHeight = if (isCompactDocked) 48.dp else if (isLandscapeSplit) 56.dp else if (compactDeck) 60.dp else 66.dp
 
     Row(
         modifier = Modifier

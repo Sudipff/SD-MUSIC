@@ -645,6 +645,7 @@ private fun AnalyticsTopHeaderBar(
                     blurRadius = GLASS_BLUR_RADIUS,
                     modifier = Modifier
                         .height(48.dp)
+                        .widthIn(max = if (isNarrow) 136.dp else 188.dp)
                         .testTag("analytics_range_dropdown")
                 ) {
                     Row(
@@ -664,7 +665,9 @@ private fun AnalyticsTopHeaderBar(
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         GlassContrastIcon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
