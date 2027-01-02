@@ -105,6 +105,9 @@
     <string name="confirm_remove_download_body">Remove \"%1$s\" from offline downloads on this device?</string>
     <string name="confirm_clear_cache_title">Clear %1$s?</string>
     <string name="confirm_clear_cache_body">This clears %1$s (%2$s). Your offline downloads, playlists, likes, and settings stay safe.</string>
+    <string name="confirm_refresh_discovery_cache_title">Refresh discovery cache?</string>
+    <string name="confirm_refresh_discovery_cache_body">This will reload your home mixes, moods, and recommendations from the server. Your downloads, playlists, and likes stay safe.</string>
+    <string name="confirm_refresh_action">Refresh</string>
     <string name="listen_together_remove_participant_title">Remove listener?</string>
     <string name="listen_together_remove_participant_body">Remove %1$s from this Listen Together room?</string>
     <string name="listen_together_leave_room_title">Leave room?</string>

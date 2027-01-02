@@ -77,14 +77,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.sdmusic.app.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
 import com.sdmusic.app.data.library.DeviceAudioScanner
 import com.sdmusic.app.data.model.ActiveSourceKeys
@@ -271,11 +274,9 @@ fun SdMusicApp(
     }
 
     val currentScreen = navSlice.currentScreen
-    LaunchedEffect(currentScreen, hasActiveTrack) {
-        if (currentScreen is MusicScreen.NowPlaying && !hasActiveTrack) {
-            if (!viewModel.navigateBack()) {
-                viewModel.openHomeTab()
-            }
+    LaunchedEffect(navSlice.hasNowPlayingInStack, hasActiveTrack) {
+        if (navSlice.hasNowPlayingInStack && !hasActiveTrack) {
+            viewModel.closeNowPlaying()
         }
     }
     var isPlaylistSearchActive by remember { mutableStateOf(false) }
@@ -359,11 +360,11 @@ fun SdMusicApp(
             }
             val isLandscapeCompact = responsive.isLandscapeCompactPhone
             val isLandscapeDockedPlayer = responsive.isLandscape && responsive.maxWidth >= 560.dp
-            val isDockedListenTogetherOpen = isLandscapeDockedPlayer &&
+            val isDockedPlayerPersistent = isLandscapeDockedPlayer &&
                 hasActiveTrack &&
-                currentScreen is MusicScreen.ListenTogether &&
                 navSlice.hasNowPlayingInStack
-            val isNowPlayingOpen = isTopNowPlayingOpen || isDockedListenTogetherOpen
+            val isNowPlayingOpen = isTopNowPlayingOpen || isDockedPlayerPersistent
+            val effectiveShowMiniPlayer = showMiniPlayer && !isNowPlayingOpen
             val dockedPlayerWidthFraction = when {
                 maxWidth < 700.dp -> 0.42f
                 maxWidth < 1000.dp -> 0.34f
@@ -406,6 +407,7 @@ fun SdMusicApp(
             val autoOpenPlayer = !responsive.isLandscape
             SideEffect {
                 viewModel.autoOpenPlayerOnPlay = autoOpenPlayer
+                viewModel.preserveNowPlayingInStack = isLandscapeDockedPlayer
             }
 
             CompositionLocalProvider(
@@ -545,9 +547,9 @@ fun SdMusicApp(
                                         viewModel = viewModel,
                                         onSearchModeChanged = { isPlaylistSearchActive = it }
                                     )
-                                    is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = effectiveShowMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
-                                    is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = showMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = effectiveShowMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Gaana -> HomeScreenRoute(viewModel = viewModel)
                                 }
                             }
@@ -1674,7 +1676,7 @@ private fun BottomOverlayHost(
     var navBarHeightPx by remember { mutableFloatStateOf(with(density) { 78.dp.toPx() }) }
     val restingBottomAlignOffsetPx = with(density) { 11.dp.toPx() }
     val keepSearchOnScrollDock = currentScreen is MusicScreen.Home
-    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll && (showBottomNav || useNavRail)
+    val effectiveNavHiddenByScroll = isBottomNavHiddenByScroll && showBottomNav
     val navHideProgress by animateFloatAsState(
         targetValue = if (effectiveNavHiddenByScroll) 1f else 0f,
         animationSpec = spring(
@@ -1867,11 +1869,15 @@ private fun BottomOverlayHost(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
+                        .zIndex(2f)
                         .padding(bottom = if (showBottomNav) navReservedBottomDp else 0.dp)
-                        .graphicsLayer {
-                            if (showBottomNav && dockVerticalProgress > 0.001f) {
-                                translationY = dockVerticalProgress * (navBarHeightPx - restingBottomAlignOffsetPx).coerceAtLeast(0f)
+                        .offset {
+                            val y = if (showBottomNav && dockVerticalProgress > 0.001f) {
+                                (dockVerticalProgress * (navBarHeightPx - restingBottomAlignOffsetPx).coerceAtLeast(0f)).roundToInt()
+                            } else {
+                                0
                             }
+                            IntOffset(0, y)
                         }
                         .animateContentSize(animationSpec = SdMotion.intSizeSpring()),
                     horizontalAlignment = Alignment.CenterHorizontally

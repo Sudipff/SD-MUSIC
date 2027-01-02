@@ -36,7 +36,7 @@ object MediaCacheProvider {
 
     private const val TAG = "SdMusicMediaCache"
     private const val CACHE_DIR_NAME = "sd_media_cache"
-    internal const val MAX_CACHE_BYTES: Long = 256L * 1024L * 1024L
+    internal const val MAX_CACHE_BYTES: Long = 500L * 1024L * 1024L
     internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_READ_TIMEOUT_SECONDS = 30L
     internal const val MEDIA_WRITE_TIMEOUT_SECONDS = 30L
@@ -579,6 +579,43 @@ object MediaCacheProvider {
         var removed = 0
         for (key in keys) {
             if (!protectedCacheKey.isNullOrBlank() && key == protectedCacheKey) continue
+            if (runCatching { cache.removeResource(key) }.isSuccess) {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Removes oldest cached SimpleCache entries (by earliest span lastTouchTimestamp)
+     * until total audio cache size is at or below [maxBytes], skipping [protectedCacheKey].
+     */
+    fun evictOldestAudioCacheToFit(
+        context: Context,
+        maxBytes: Long,
+        protectedCacheKey: String? = null
+    ): Int {
+        val safeMax = maxBytes.coerceAtLeast(0L)
+        val cache = getCache(context)
+        val currentBytes = runCatching { cache.cacheSpace.coerceAtLeast(0L) }.getOrDefault(0L)
+        if (currentBytes <= safeMax) return 0
+
+        val candidates = runCatching { cache.keys.toList() }
+            .getOrDefault(emptyList())
+            .asSequence()
+            .filter { key -> protectedCacheKey.isNullOrBlank() || key != protectedCacheKey }
+            .map { key ->
+                val spans = runCatching { cache.getCachedSpans(key) }.getOrDefault(emptySet())
+                val oldestTouchMs = spans.minOfOrNull { it.lastTouchTimestamp } ?: Long.MAX_VALUE
+                key to oldestTouchMs
+            }
+            .sortedBy { it.second }
+            .toList()
+
+        var removed = 0
+        for ((key, _) in candidates) {
+            val spaceNow = runCatching { cache.cacheSpace.coerceAtLeast(0L) }.getOrDefault(0L)
+            if (spaceNow <= safeMax) break
             if (runCatching { cache.removeResource(key) }.isSuccess) {
                 removed += 1
             }

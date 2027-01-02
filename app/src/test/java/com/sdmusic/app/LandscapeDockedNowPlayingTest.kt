@@ -11,12 +11,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.model.NowPlayingStyle
@@ -30,6 +32,7 @@ import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.screens.NowPlayingScreen
 import com.sdmusic.app.ui.theme.SdMusicTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -537,6 +540,84 @@ class LandscapeDockedNowPlayingTest {
         assertTrue(
             "Expected docked audio output sheet to close after tapping scrim",
             composeRule.onAllNodesWithTag("audio_output_docked_sheet", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        )
+    }
+
+    @Test
+    fun miniPlayerBar_landscapeTapWithThumbWobble_stillOpensNowPlaying() {
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0))
+        var openCount = 0
+        var nextCount = 0
+        var prevCount = 0
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.width(460.dp)) {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(activeTrack = track, isPlaying = true),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = { openCount++ },
+                        onTogglePlayPause = {},
+                        onNext = { nextCount++ },
+                        onPrevious = { prevCount++ },
+                        isLandscape = true
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val miniBar = composeRule.onNodeWithTag("mini_player_glass_bar")
+        miniBar.performTouchInput {
+            val wobblePx = 12.dp.toPx()
+            val start = Offset(width * 0.25f, centerY)
+            down(start)
+            moveBy(Offset(wobblePx, 2f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals("Expected tap with 12dp thumb wobble to open Now Playing", 1, openCount)
+        assertEquals(0, nextCount)
+        assertEquals(0, prevCount)
+    }
+
+    @Test
+    fun miniPlayerBar_landscape460dp_hidesSkipButtonsForWideTapTarget() {
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0))
+
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.width(460.dp)) {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(activeTrack = track, isPlaying = true),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        isLandscape = true
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mini_player_glass_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_like_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_close_button").assertIsDisplayed()
+        assertTrue(
+            "Expected skip-prev button hidden at 460dp so title/artwork tap target stays wide",
+            composeRule.onAllNodesWithTag("mini_player_prev_button").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Expected skip-next button hidden at 460dp so title/artwork tap target stays wide",
+            composeRule.onAllNodesWithTag("mini_player_next_button").fetchSemanticsNodes().isEmpty()
         )
     }
 }

@@ -24,6 +24,7 @@ data class StorageCacheSnapshot(
     val networkMaxBytes: Long = StorageCacheManager.NETWORK_CACHE_MAX_BYTES,
     val offlineDownloadsBytes: Long = 0L,
     val offlineTrackCount: Int = 0,
+    val totalMaxBytes: Long = StorageCacheManager.TOTAL_APP_CACHE_MAX_BYTES,
     val isLoading: Boolean = false
 ) {
     val totalCacheBytes: Long
@@ -36,6 +37,7 @@ data class StorageCacheSnapshot(
  */
 object StorageCacheManager {
 
+    const val TOTAL_APP_CACHE_MAX_BYTES: Long = 500L * 1024L * 1024L
     const val IMAGE_CACHE_MAX_BYTES: Long = 64L * 1024L * 1024L
     const val NETWORK_CACHE_MAX_BYTES: Long = 16L * 1024L * 1024L
     private const val IMAGE_CACHE_DIR_NAME = "coil_image_cache"
@@ -124,6 +126,101 @@ object StorageCacheManager {
         clearImageCache(context)
         clearDiscoveryCache(repository)
         clearNetworkCache(context, repository)
+    }
+
+    /**
+     * Enforces the combined app cache limit ([maxTotalBytes], default 500 MB) by deleting
+     * the oldest cached files across discovery, image, network, and non-protected audio caches.
+     * Never touches `offline_tracks`, `sd_auto_saved_audio`, likes, playlists, or settings.
+     */
+    @OptIn(UnstableApi::class)
+    suspend fun enforceTotalCacheLimit(
+        context: Context,
+        repository: MusicRepository,
+        protectedAudioCacheKey: String? = null,
+        maxTotalBytes: Long = TOTAL_APP_CACHE_MAX_BYTES
+    ): Long = withContext(Dispatchers.IO) {
+        val safeMax = maxTotalBytes.coerceAtLeast(0L)
+        val appContext = context.applicationContext
+        val imageDir = File(appContext.cacheDir, IMAGE_CACHE_DIR_NAME)
+        val networkDir = File(appContext.cacheDir, NETWORK_CACHE_DIR_NAME)
+
+        fun currentTotalBytes(): Long {
+            val audio = runCatching { MediaCacheProvider.getAudioCacheStats(appContext).totalBytes }.getOrDefault(0L)
+            val image = dirSizeBytes(imageDir)
+            val discovery = runCatching { repository.discoveryCacheSizeBytes() }.getOrDefault(0L)
+            val network = dirSizeBytes(networkDir)
+            return (audio + image + discovery + network).coerceAtLeast(0L)
+        }
+
+        val initialTotal = currentTotalBytes()
+        if (initialTotal <= safeMax) return@withContext 0L
+
+        var bytesToFree = initialTotal - safeMax
+        var totalFreed = 0L
+
+        // Sort evictable files across discovery, image, and network caches globally by oldest first.
+        val discoveryEntries = runCatching { repository.discoveryEvictableFiles() }
+            .getOrDefault(emptyList())
+            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = true) }
+        val imageEntries = listEvictableFilesInDir(imageDir)
+            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = false) }
+        val networkEntries = listEvictableFilesInDir(networkDir)
+            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = false) }
+
+        val sortedCandidates = (discoveryEntries + imageEntries + networkEntries)
+            .sortedWith(compareBy<EvictableCacheEntry>({ it.lastModifiedMs }, { it.file.name }))
+
+        val discoveryToDelete = linkedSetOf<File>()
+        var plannedFree = 0L
+        for (entry in sortedCandidates) {
+            if (plannedFree >= bytesToFree) break
+            if (entry.isDiscovery) {
+                discoveryToDelete.add(entry.file)
+                plannedFree += entry.lengthBytes
+            } else if (runCatching { entry.file.delete() }.getOrDefault(false)) {
+                totalFreed += entry.lengthBytes
+                plannedFree += entry.lengthBytes
+            }
+        }
+        if (discoveryToDelete.isNotEmpty()) {
+            totalFreed += runCatching { repository.deleteEvictedDiscoveryFiles(discoveryToDelete) }
+                .getOrDefault(0L)
+        }
+        bytesToFree = (initialTotal - totalFreed - safeMax).coerceAtLeast(0L)
+
+        if (bytesToFree > 0L) {
+            val audioNow = runCatching { MediaCacheProvider.getAudioCacheStats(appContext).totalBytes }.getOrDefault(0L)
+            val targetAudioMax = (audioNow - bytesToFree).coerceAtLeast(0L)
+            runCatching {
+                MediaCacheProvider.evictOldestAudioCacheToFit(
+                    context = appContext,
+                    maxBytes = targetAudioMax,
+                    protectedCacheKey = protectedAudioCacheKey
+                )
+            }
+            val audioAfter = runCatching { MediaCacheProvider.getAudioCacheStats(appContext).totalBytes }.getOrDefault(0L)
+            totalFreed += (audioNow - audioAfter).coerceAtLeast(0L)
+        }
+
+        totalFreed
+    }
+
+    private data class EvictableCacheEntry(
+        val file: File,
+        val lastModifiedMs: Long,
+        val lengthBytes: Long,
+        val isDiscovery: Boolean
+    )
+
+    private fun listEvictableFilesInDir(dir: File): List<Pair<File, Long>> {
+        if (!dir.exists()) return emptyList()
+        return runCatching {
+            dir.walkTopDown()
+                .filter { it.isFile && it.name != "journal" && it.name != "journal.tmp" }
+                .map { it to it.lastModified() }
+                .toList()
+        }.getOrDefault(emptyList())
     }
 
     fun dirSizeBytes(dir: File): Long {

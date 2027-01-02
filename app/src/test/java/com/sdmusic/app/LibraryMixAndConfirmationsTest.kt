@@ -2,6 +2,7 @@ package com.sdmusic.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -125,6 +127,62 @@ class LibraryMixAndConfirmationsTest {
         composeRule.onNodeWithTag("library_cloud_usage_value", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("library_sync_card").performClick()
         assertTrue(syncClicked)
+    }
+
+    @Test
+    fun settingsScreen_refreshDiscoveryCache_requiresConfirmation() {
+        var refreshCount = 0
+        composeRule.setContent {
+            SdMusicTheme {
+                SettingsScreen(
+                    prefs = MusicUserPreferences(),
+                    authState = AuthUiState(isRestoring = false),
+                    libraryState = UserLibraryState(),
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenAccount = {},
+                    onSignOut = {},
+                    onUpdateDisplayName = {},
+                    onSyncLibraryNow = {},
+                    onSelectSearchSource = {},
+                    onToggleLanguage = {},
+                    onResetLanguages = {},
+                    onSelectThemeMode = {},
+                    onSelectNowPlayingStyle = {},
+                    onSelectAppIconStyle = {},
+                    onSelectLyricsStyle = {},
+                    onSetAnimatedLyricsBackground = {},
+                    onSetPulseToTheBeat = {},
+                    onSetEndlessQueue = {},
+                    onSelectAudioQuality = {},
+                    onSelectLyricsProvider = {},
+                    onRefreshFeed = { refreshCount++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("settings_search_field").performTextInput("Refresh discovery")
+        composeRule.waitForIdle()
+
+        // Tapping the row opens the confirmation dialog and does NOT trigger refresh immediately
+        composeRule.onNodeWithTag("settings_refresh_feed_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_refresh_feed_confirm_dialog").assertIsDisplayed()
+        assertEquals(0, refreshCount)
+
+        // Cancel closes dialog without refreshing
+        composeRule.onNodeWithTag("settings_refresh_feed_cancel_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("settings_refresh_feed_confirm_dialog").fetchSemanticsNodes().isEmpty())
+        assertEquals(0, refreshCount)
+
+        // Re-open and confirm -> triggers refresh once
+        composeRule.onNodeWithTag("settings_refresh_feed_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_refresh_feed_confirm_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("settings_refresh_feed_confirm_dialog").fetchSemanticsNodes().isEmpty())
+        assertEquals(1, refreshCount)
     }
 
     @Test

@@ -239,6 +239,7 @@ fun SettingsScreen(
     var showLyricsProviderDialog by remember { mutableStateOf(false) }
     var showStorageCacheDialog by remember { mutableStateOf(false) }
     var showClearAllCacheConfirm by remember { mutableStateOf(false) }
+    var showRefreshDiscoveryConfirmDialog by remember { mutableStateOf(false) }
     var pendingCacheClear by remember { mutableStateOf<Triple<String, Long, () -> Unit>?>(null) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
@@ -883,7 +884,7 @@ fun SettingsScreen(
                                     title = "Refresh discovery cache",
                                     subtitle = "Fetch fresh song mixes, moods and recommendations",
                                     colors = colors,
-                                    onClick = onRefreshFeed,
+                                    onClick = { showRefreshDiscoveryConfirmDialog = true },
                                     testTag = "settings_refresh_feed_row"
                                 )
                                 added = true
@@ -1614,6 +1615,59 @@ fun SettingsScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("cache_cancel_clear_single_btn")
+                ) {
+                    Text(stringResource(R.string.confirm_cancel_action), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRefreshDiscoveryConfirmDialog) {
+        SdAnimatedAlertDialog(
+            onDismissRequest = { showRefreshDiscoveryConfirmDialog = false },
+            containerColor = colors.cardBg,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("settings_refresh_feed_confirm_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.confirm_refresh_discovery_cache_title),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.confirm_refresh_discovery_cache_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRefreshDiscoveryConfirmDialog = false
+                        onRefreshFeed()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_refresh_feed_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.confirm_refresh_action),
+                        color = colors.skyAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
+                TextButton(
+                    onClick = {
+                        requestDismiss?.invoke() ?: run { showRefreshDiscoveryConfirmDialog = false }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_refresh_feed_cancel_btn")
                 ) {
                     Text(stringResource(R.string.confirm_cancel_action), color = colors.textSecondary)
                 }
@@ -3326,9 +3380,9 @@ private fun StorageCacheDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val audioCountLabel = when (snapshot.audioCachedTrackCount) {
-                        0 -> "Max 256 MB"
-                        1 -> "1 full song · Max 256 MB"
-                        else -> "${snapshot.audioCachedTrackCount} full songs · Max 256 MB"
+                        0 -> "Max 500 MB"
+                        1 -> "1 full song · Max 500 MB"
+                        else -> "${snapshot.audioCachedTrackCount} full songs · Max 500 MB"
                     }
                     CacheBucketRow(
                         title = "Audio stream cache",

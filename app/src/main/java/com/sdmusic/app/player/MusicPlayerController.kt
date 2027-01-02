@@ -3476,30 +3476,48 @@ class MusicPlayerController(
         val st = _state.value
         if (st.isPlayingOffline) return
         val track = activeTrackCachedItem ?: st.activeTrack ?: return
-        val cacheKey = activeTrackCachedKey ?: return
-        if (!st.isActiveTrackCached) return
+        val cacheKey = activeTrackCachedKey
+        val trackKey = cacheKey ?: "direct:${track.videoId}"
         if (track.videoId != st.activeTrack?.videoId) return
-        if (activeTrackAutoSaveDispatchedKey == cacheKey) return
+        if (activeTrackAutoSaveDispatchedKey == trackKey) return
+        val isFullyCached = st.isActiveTrackCached && !cacheKey.isNullOrBlank()
         if (autoSaveSongsMode == AutoSaveSongsMode.AFTER_30_SECONDS && !forceListened) {
             val listened = if (activeTrackListenedVideoId == track.videoId) activeTrackListenedMs else 0L
             if (listened < AUTO_SAVE_MIN_LISTEN_MS) return
+        } else if (!isFullyCached) {
+            return
         }
         val optionSnapshot = activeTrackCachedOption
-        activeTrackAutoSaveDispatchedKey = cacheKey
+        activeTrackAutoSaveDispatchedKey = trackKey
         autoSaveJob = scope.launch(Dispatchers.IO) {
-            runCatching {
-                downloader.saveCachedTrackToAutoSave(
+            if (isFullyCached) {
+                val exported = runCatching {
+                    downloader.saveCachedTrackToAutoSave(
+                        track = track,
+                        cacheKey = cacheKey,
+                        option = optionSnapshot
+                    )
+                }.getOrNull()
+                if (exported?.isSuccess == true) return@launch
+            }
+            // Fallback: if a cleaner cleared cacheDir or the stream is not cached,
+            // download straight into app-private internal storage (filesDir/sd_auto_saved_audio).
+            val preferred = optionSnapshot?.let(::listOf).orEmpty()
+            val direct = runCatching {
+                downloader.downloadTrackToAutoSave(
                     track = track,
-                    cacheKey = cacheKey,
-                    option = optionSnapshot
+                    preferredStreams = preferred
                 )
+            }.getOrNull()
+            if (direct?.isSuccess != true && activeTrackAutoSaveDispatchedKey == trackKey) {
+                activeTrackAutoSaveDispatchedKey = null
             }
         }
     }
 
     /**
      * After the active online track plays steadily (or immediately in Option 1),
-     * quietly caches the full progressive audio file into the shared 256 MB LRU SimpleCache using
+     * quietly caches the full progressive audio file into the shared 500 MB LRU SimpleCache using
      * the stable videoId-based cache key so link expiry and mid-song server stalls cannot interrupt playback.
      */
     private fun scheduleActiveTrackFullCache(

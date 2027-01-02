@@ -135,6 +135,147 @@ class AutoSaveSongsTest {
         assertTrue(libraryRepository.state.value.offlineIds.contains("trackB"))
     }
 
+    @Test
+    fun internalStorage_hasNoMediaMarkersAndExcludesThemFromSizeAndEviction() = runBlocking {
+        val manualDir = File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME)
+        val autoDir = File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME)
+
+        val cache = MediaCacheProvider.getCache(context)
+        writeCacheEntry(cache, "sdmusic:nomediaA:itag_140", ByteArray(20_000) { 3 })
+        writeCacheEntry(cache, "sdmusic:nomediaB:itag_140", ByteArray(20_000) { 4 })
+
+        val trackA = QueueTrack(videoId = "nomediaA", title = "Song A", artist = "Artist A", thumbnail = "")
+        val trackB = QueueTrack(videoId = "nomediaB", title = "Song B", artist = "Artist B", thumbnail = "")
+
+        val savedA = downloadManager.saveCachedTrackToAutoSave(
+            track = trackA,
+            cacheKey = "sdmusic:nomediaA:itag_140",
+            maxBytes = 25_000L
+        )
+        assertTrue(savedA.isSuccess)
+        val savedPath = savedA.getOrThrow().localPath
+        assertTrue(
+            "Expected auto-saved file in filesDir, got $savedPath",
+            File(savedPath).canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator)
+        )
+        assertFalse(
+            "Auto-saved file must NOT be inside cacheDir",
+            File(savedPath).canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator)
+        )
+        assertTrue(File(manualDir, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
+        assertTrue(File(autoDir, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
+        assertEquals(20_000L, downloadManager.autoSaveCacheSizeBytes())
+
+        // Trigger eviction and verify .nomedia survives
+        File(savedPath).setLastModified(1_000L)
+        val savedB = downloadManager.saveCachedTrackToAutoSave(
+            track = trackB,
+            cacheKey = "sdmusic:nomediaB:itag_140",
+            maxBytes = 25_000L
+        )
+        assertTrue(savedB.isSuccess)
+        assertTrue(File(autoDir, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
+        assertEquals(20_000L, downloadManager.autoSaveCacheSizeBytes())
+    }
+
+    @Test
+    fun legacyCacheAndOfflineDirs_areMigratedToPrivateInternalStorage() = runBlocking {
+        // Ensure the setUp() instance finishes its initial migration before seeding legacy fixtures.
+        downloadManager.migrateLegacyDownloadsToInternalStorage()
+        val legacyManualCacheDir = File(context.cacheDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME).apply { mkdirs() }
+        val legacyAutoCacheDir = File(context.cacheDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME).apply { mkdirs() }
+        val legacyManualFile = File(legacyManualCacheDir, "legacyManual.m4a").apply {
+            writeBytes(ByteArray(20_000) { 5 })
+        }
+        val legacyAutoFile = File(legacyAutoCacheDir, "legacyAuto.m4a").apply {
+            writeBytes(ByteArray(18_000) { 6 })
+        }
+
+        val trackManual = QueueTrack(videoId = "legacyManual", title = "Legacy Manual", artist = "Artist", thumbnail = "")
+        val trackAuto = QueueTrack(videoId = "legacyAuto", title = "Legacy Auto", artist = "Artist", thumbnail = "")
+        libraryRepository.saveOfflineTrack(
+            com.sdmusic.app.data.model.OfflineTrack(
+                track = trackManual,
+                localPath = legacyManualFile.absolutePath,
+                sizeBytes = legacyManualFile.length()
+            )
+        )
+        libraryRepository.saveOfflineTrack(
+            com.sdmusic.app.data.model.OfflineTrack(
+                track = trackAuto,
+                localPath = legacyAutoFile.absolutePath,
+                sizeBytes = legacyAutoFile.length()
+            )
+        )
+
+        val migratingManager = OfflineDownloadManager(
+            context = context,
+            httpClient = OkHttpClient(),
+            musicRepository = repository,
+            libraryRepository = libraryRepository
+        )
+        migratingManager.migrateLegacyDownloadsToInternalStorage()
+
+        val newManualFile = File(File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME), "legacyManual.m4a")
+        val newAutoFile = File(File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME), "legacyAuto.m4a")
+        assertTrue(newManualFile.exists())
+        assertTrue(newAutoFile.exists())
+        assertFalse(legacyManualFile.exists())
+        assertFalse(legacyAutoFile.exists())
+        assertEquals(
+            newManualFile.absolutePath,
+            libraryRepository.state.value.offlineTracks.first { it.track.videoId == "legacyManual" }.localPath
+        )
+        assertEquals(
+            newAutoFile.absolutePath,
+            libraryRepository.state.value.offlineTracks.first { it.track.videoId == "legacyAuto" }.localPath
+        )
+        legacyManualCacheDir.deleteRecursively()
+        legacyAutoCacheDir.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun downloadTrackToAutoSave_savesDirectlyIntoPrivateAutoSaveDirWithoutCache() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val payload = ByteArray(24_000) { 9 }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "audio/mp4")
+                    .body(okhttp3.ResponseBody.create(null, payload))
+                    .build()
+            }
+            .build()
+        val mgr = OfflineDownloadManager(
+            context = context,
+            httpClient = mockClient,
+            musicRepository = repository,
+            libraryRepository = libraryRepository
+        )
+        val track = QueueTrack(videoId = "directAuto1", title = "Direct Auto", artist = "Artist", thumbnail = "")
+        val stream = com.sdmusic.app.data.model.MusicAudioStreamOption(
+            url = "https://example.com/audio/directAuto1.m4a",
+            mimeType = "audio/mp4",
+            bitrate = 128_000,
+            audioQuality = "Standard",
+            source = com.sdmusic.app.data.model.StreamSourceType.SAAVN
+        )
+
+        val result = mgr.downloadTrackToAutoSave(track = track, preferredStreams = listOf(stream))
+        assertTrue("Expected direct auto-save download success: ${result.exceptionOrNull()}", result.isSuccess)
+        val savedFile = File(result.getOrThrow().localPath)
+        assertTrue(savedFile.exists())
+        assertTrue(mgr.isInAutoSaveDir(savedFile))
+        assertTrue(savedFile.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator))
+        assertFalse(savedFile.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator))
+        assertTrue(File(savedFile.parentFile, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
+        assertTrue(mgr.downloadProgress.value.isEmpty())
+    }
+
     private fun writeCacheEntry(cache: SimpleCache, key: String, payload: ByteArray) {
         val len = payload.size.toLong()
         val span = cache.startReadWrite(key, 0L, len)

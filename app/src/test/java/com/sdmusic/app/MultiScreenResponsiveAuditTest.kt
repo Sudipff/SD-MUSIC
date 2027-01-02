@@ -6,12 +6,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.data.analytics.ListeningAnalyticsEngine
@@ -47,6 +50,7 @@ import com.sdmusic.app.ui.theme.SdMusicTheme
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.MusicBrowserUiState
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -499,5 +503,76 @@ class MultiScreenResponsiveAuditTest {
         val foldable = calculateResponsiveSpec(w, h)
         assertTrue(foldable.useNavigationRail)
         assertTrue(foldable.contentMaxWidth <= 1080.dp)
+    }
+
+    @Test
+    fun miniPlayerBar_portraitDocked360dp_hidesLikeAndOpensOnCenterTap() {
+        val w = 360.dp
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 15.0, durationSec = 200.0))
+        var openCount = 0
+        var likeCount = 0
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(w, 120.dp)) {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(activeTrack = sampleTrack, queue = listOf(sampleTrack)),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = { likeCount++ },
+                        onOpenNowPlaying = { openCount++ },
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        dockedEndPadding = 66.dp,
+                        isLandscape = false
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Expected Like button hidden on docked 360dp portrait MiniPlayer so center stays tappable",
+            composeRule.onAllNodesWithTag("mini_player_like_button").fetchSemanticsNodes().isEmpty()
+        )
+        composeRule.onNodeWithTag("mini_player_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_close_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("mini_player_glass_bar").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Center tap on docked portrait MiniPlayer must open Now Playing", 1, openCount)
+        assertEquals(0, likeCount)
+    }
+
+    @Test
+    fun miniPlayerBar_portrait_opensWithThumbWobbleTap() {
+        val progressFlow = MutableStateFlow(PlaybackProgressState(currentTimeSec = 10.0, durationSec = 180.0))
+        var openCount = 0
+        composeRule.setContent {
+            SdMusicTheme {
+                Box(modifier = Modifier.size(392.dp, 120.dp)) {
+                    MiniPlayerBar(
+                        playerState = MusicPlayerUiState(activeTrack = sampleTrack, queue = listOf(sampleTrack)),
+                        progressStateFlow = progressFlow,
+                        isLiked = false,
+                        onToggleLike = {},
+                        onOpenNowPlaying = { openCount++ },
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onPrevious = {},
+                        isLandscape = false
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mini_player_glass_bar").performTouchInput {
+            val wobblePx = 12.dp.toPx()
+            val start = Offset(width * 0.25f, centerY)
+            down(start)
+            moveBy(Offset(wobblePx, 2f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Portrait tap with 12dp thumb wobble must open Now Playing", 1, openCount)
     }
 }

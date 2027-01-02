@@ -105,6 +105,39 @@ class DiscoveryDiskCacheStore(
             .sumOf { it.length() }
     }
 
+    fun evictableFiles(): List<Pair<File, Long>> {
+        if (!cacheRootDir.exists()) return emptyList()
+        return runCatching {
+            cacheRootDir.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".json") }
+                .map { it to it.lastModified() }
+                .toList()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun deleteEvictedFiles(targets: Set<File>): Long = withContext(Dispatchers.IO) {
+        if (targets.isEmpty() || !cacheRootDir.exists()) return@withContext 0L
+        homeMutex.withLock {
+            metadataMutex.withLock {
+                albumMutex.withLock {
+                    artistMutex.withLock {
+                        playlistMutex.withLock {
+                            var freed = 0L
+                            for (file in targets) {
+                                if (!file.isFile) continue
+                                val len = file.length()
+                                if (runCatching { file.delete() }.getOrDefault(false)) {
+                                    freed += len
+                                }
+                            }
+                            freed
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         homeMutex.withLock {
             metadataMutex.withLock {

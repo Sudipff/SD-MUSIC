@@ -103,6 +103,61 @@ class StorageCacheManagerTest {
         assertEquals("1.00 GB", StorageCacheManager.formatSize(1024L * 1024L * 1024L))
     }
 
+    @Test
+    fun maxCacheLimit_is500Mb() {
+        val expected = 500L * 1024L * 1024L
+        assertEquals(expected, MediaCacheProvider.MAX_CACHE_BYTES)
+        assertEquals(expected, StorageCacheManager.TOTAL_APP_CACHE_MAX_BYTES)
+    }
+
+    @Test
+    fun enforceTotalCacheLimit_evictsOldestFilesAndProtectsActiveAndOffline(): Unit = runBlocking {
+        val homeDir = File(discoveryDir, "home_feeds").apply { mkdirs() }
+        val oldDiscovery = File(homeDir, "old.json").apply {
+            writeBytes(ByteArray(3000))
+            setLastModified(1_000L)
+        }
+        val newDiscovery = File(homeDir, "new.json").apply {
+            writeBytes(ByteArray(1000))
+            setLastModified(9_000L)
+        }
+
+        val imageDir = File(context.cacheDir, "coil_image_cache").apply { mkdirs() }
+        val oldImage = File(imageDir, "old_img.bin").apply {
+            writeBytes(ByteArray(2500))
+            setLastModified(2_000L)
+        }
+        val newImage = File(imageDir, "new_img.bin").apply {
+            writeBytes(ByteArray(1000))
+            setLastModified(8_000L)
+        }
+
+        val offlineFile = File(File(context.filesDir, "offline_tracks").apply { mkdirs() }, "saved.m4a").apply {
+            writeBytes(ByteArray(4096))
+        }
+
+        val cache = MediaCacheProvider.getCache(context)
+        val activeKey = "sdmusic:active_keep:itag_140"
+        writeCacheEntry(cache, activeKey, ByteArray(1500))
+
+        // Cap at 4000 bytes: should delete oldDiscovery (3000) and oldImage (2500),
+        // keeping newDiscovery (1000) + newImage (1000) + activeKey (1500) = 3500 <= 4000,
+        // and never touching offlineFile.
+        StorageCacheManager.enforceTotalCacheLimit(
+            context = context,
+            repository = repository,
+            protectedAudioCacheKey = activeKey,
+            maxTotalBytes = 4000L
+        )
+
+        assertTrue("Oldest discovery cache file should be evicted", !oldDiscovery.exists())
+        assertTrue("Oldest image cache file should be evicted", !oldImage.exists())
+        assertTrue("Newer discovery cache file should remain", newDiscovery.exists())
+        assertTrue("Newer image cache file should remain", newImage.exists())
+        assertTrue("Offline download must never be evicted", offlineFile.exists())
+        assertEquals(1, MediaCacheProvider.getAudioCacheStats(context).cachedKeyCount)
+    }
+
     private fun writeCacheEntry(
         cache: androidx.media3.datasource.cache.SimpleCache,
         key: String,

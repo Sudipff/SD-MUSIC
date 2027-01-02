@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MusicRepository(
     private val api: MusicApiClient = MusicApiClient(),
@@ -264,6 +265,12 @@ class MusicRepository(
     }
 
     fun discoveryCacheSizeBytes(): Long = diskCacheStore?.totalSizeBytes() ?: 0L
+
+    fun discoveryEvictableFiles(): List<Pair<File, Long>> =
+        diskCacheStore?.evictableFiles().orEmpty()
+
+    suspend fun deleteEvictedDiscoveryFiles(targets: Set<File>): Long =
+        diskCacheStore?.deleteEvictedFiles(targets) ?: 0L
 
     suspend fun clearDiscoveryAndSearchCaches() {
         api.clearInMemoryCaches()

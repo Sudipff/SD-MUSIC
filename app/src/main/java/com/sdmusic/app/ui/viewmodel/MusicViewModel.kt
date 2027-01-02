@@ -1391,9 +1391,23 @@ class MusicViewModel(
     @Volatile
     var autoOpenPlayerOnPlay: Boolean = true
 
+    /**
+     * When true (landscape docked side-pane mode), switching tabs or opening destinations
+     * keeps NowPlaying in the nav stack so the right-docked player stays open until closed.
+     */
+    @Volatile
+    var preserveNowPlayingInStack: Boolean = false
+
     fun openNowPlaying() {
         if (playerState.value.activeTrack == null) return
-        pushScreen(MusicScreen.NowPlaying)
+        _uiState.update { st ->
+            if (st.navStack.lastOrNull() == MusicScreen.NowPlaying) return@update st
+            val withoutPlayer = st.navStack.filterNot { it is MusicScreen.NowPlaying }
+            st.copy(
+                navStack = withoutPlayer + MusicScreen.NowPlaying,
+                showSuggestions = false
+            )
+        }
     }
 
     fun openSettings() {
@@ -2698,11 +2712,25 @@ class MusicViewModel(
         val stack = current.navStack
         if (stack.size > 1) {
             val popped = stack.last()
-            val remaining = stack.dropLast(1)
+            val rawRemaining = stack.dropLast(1)
             val leavingSearch = (popped is MusicScreen.Search || popped is MusicScreen.SearchResults) &&
-                remaining.none { it is MusicScreen.Search || it is MusicScreen.SearchResults }
+                rawRemaining.none { it is MusicScreen.Search || it is MusicScreen.SearchResults }
             if (leavingSearch) {
                 closeSearch()
+            }
+            val remaining = if (
+                preserveNowPlayingInStack &&
+                popped !is MusicScreen.NowPlaying &&
+                rawRemaining.all { it is MusicScreen.NowPlaying }
+            ) {
+                if (popped is MusicScreen.Home) {
+                    // Pressing Back on Home closes the docked player instead of leaving an empty center pane.
+                    listOf(MusicScreen.Home)
+                } else {
+                    rawRemaining + MusicScreen.Home
+                }
+            } else {
+                rawRemaining
             }
             _uiState.update { it.copy(navStack = remaining) }
             return true
@@ -2845,6 +2873,12 @@ class MusicViewModel(
         viewModelScope.launch(vmErrorHandler) {
             _storageCacheState.update { it.copy(isLoading = true) }
             try {
+                val protectedKey = playerController.currentActiveCacheKey()
+                StorageCacheManager.enforceTotalCacheLimit(
+                    context = context,
+                    repository = repository,
+                    protectedAudioCacheKey = protectedKey
+                )
                 val offlineCount = userLibraryRepository.state.value.offlineTracks.size
                 val snapshot = StorageCacheManager.computeSnapshot(
                     context = context,
@@ -5269,16 +5303,35 @@ class MusicViewModel(
         }
     }
 
+    private fun selectRootTab(tab: MusicScreen) {
+        _uiState.update { st ->
+            val nextStack = if (preserveNowPlayingInStack && st.navStack.any { it is MusicScreen.NowPlaying }) {
+                listOf(MusicScreen.NowPlaying, tab)
+            } else {
+                listOf(tab)
+            }
+            if (st.navStack == nextStack) st else st.copy(navStack = nextStack)
+        }
+    }
+
+    private fun withPreservedNowPlaying(
+        stack: List<MusicScreen>,
+        keepPlayer: Boolean
+    ): List<MusicScreen> {
+        val clean = stack.filterNot { it is MusicScreen.NowPlaying }.ifEmpty { listOf(MusicScreen.Home) }
+        return if (keepPlayer) listOf(MusicScreen.NowPlaying) + clean else clean
+    }
+
     fun openHomeTab() {
-        _uiState.update { it.copy(navStack = listOf(MusicScreen.Home)) }
+        selectRootTab(MusicScreen.Home)
     }
 
     fun openMixTab() {
-        _uiState.update { it.copy(navStack = listOf(MusicScreen.Mix)) }
+        selectRootTab(MusicScreen.Mix)
     }
 
     fun openAnalyticsTab() {
-        _uiState.update { it.copy(navStack = listOf(MusicScreen.Analytics)) }
+        selectRootTab(MusicScreen.Analytics)
     }
 
     fun setAnalyticsRange(range: AnalyticsTimeRange) {
@@ -5314,11 +5367,11 @@ class MusicViewModel(
     val libraryFocusTarget: StateFlow<LibraryFocusTarget> = _libraryFocusTarget.asStateFlow()
 
     fun openLibraryTab() {
-        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
+        selectRootTab(MusicScreen.Library)
     }
 
     fun openDownloadsSection() {
-        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library)) }
+        selectRootTab(MusicScreen.Library)
         _openDownloadsToken.update { it + 1 }
     }
 
@@ -5328,13 +5381,15 @@ class MusicViewModel(
         val parentId = pState.activeParentId?.trim()
         val parentTitle = pState.activeParentTitle
 
+        val keepPlayer = preserveNowPlayingInStack &&
+            _uiState.value.navStack.any { it is MusicScreen.NowPlaying }
         val baseStack = _uiState.value.navStack
-            .dropLastWhile { it is MusicScreen.NowPlaying }
+            .filterNot { it is MusicScreen.NowPlaying }
             .ifEmpty { listOf(MusicScreen.Home) }
         val nextLibraryToken = maxOf(_libraryFocusTarget.value.token, _openDownloadsToken.value) + 1
 
         if (parentId.isNullOrBlank()) {
-            fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+            fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
             return
         }
 
@@ -5342,12 +5397,12 @@ class MusicViewModel(
             parentId.startsWith("pl:") -> {
                 val cleanId = parentId.removePrefix("pl:").removePrefix("VL").trim()
                 if (cleanId.isBlank()) {
-                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     return
                 }
                 val isCurated = MoodActivityPlaylists.ALL.any { it.id == cleanId }
                 if (!isCurated && !MusicApiClient.isValidPlaylistId(cleanId)) {
-                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     return
                 }
                 val existingIdx = baseStack.indexOfLast {
@@ -5358,18 +5413,28 @@ class MusicViewModel(
                     val cachedPlaylist = _uiState.value.playlistDetails
                     val isSameCached = cachedPlaylist?.playlistId?.removePrefix("VL")?.trim() == cleanId
                     if (isSameCached && cachedPlaylist.tracks.isNotEmpty()) {
-                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(trimmedStack, keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                     } else {
                         _uiState.update {
                             it.copy(
-                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                navStack = withPreservedNowPlaying(trimmedStack.dropLast(1), keepPlayer),
                                 showSuggestions = false
                             )
                         }
                         openPlaylist(cleanId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
-                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    _uiState.update {
+                        it.copy(
+                            navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                            showSuggestions = false
+                        )
+                    }
                     openPlaylist(cleanId, parentTitle)
                 }
                 _scrollToActiveTrackToken.update { it + 1 }
@@ -5381,7 +5446,12 @@ class MusicViewModel(
                     libraryState.value.playlists.any { it.id == uplId } ||
                         (uplId.isNotBlank() && libraryState.value.playlists.isEmpty()) -> {
                         // Also keep target playlist open when playlists are still syncing after refresh/restart.
-                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                         _libraryFocusTarget.value = LibraryFocusTarget(
                             filter = LibraryFilter.PLAYLISTS,
                             userPlaylistId = uplId,
@@ -5390,7 +5460,7 @@ class MusicViewModel(
                         )
                     }
                     else -> {
-                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     }
                 }
             }
@@ -5413,7 +5483,12 @@ class MusicViewModel(
                         if (needsReload) {
                             openYouTubePlaylist(ytPlaylist)
                         }
-                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                         _libraryFocusTarget.value = LibraryFocusTarget(
                             filter = LibraryFilter.PLAYLISTS,
                             keepYouTubePlaylistOpen = true,
@@ -5427,7 +5502,12 @@ class MusicViewModel(
                             title = parentTitle?.takeIf(String::isNotBlank) ?: "Liked Music"
                         )
                         openYouTubePlaylist(likedSummary)
-                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                         _libraryFocusTarget.value = LibraryFocusTarget(
                             filter = LibraryFilter.PLAYLISTS,
                             keepYouTubePlaylistOpen = true,
@@ -5441,7 +5521,12 @@ class MusicViewModel(
                             title = parentTitle?.takeIf(String::isNotBlank) ?: "Playlist"
                         )
                         openYouTubePlaylist(summary)
-                        _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                         _libraryFocusTarget.value = LibraryFocusTarget(
                             filter = LibraryFilter.PLAYLISTS,
                             keepYouTubePlaylistOpen = true,
@@ -5450,12 +5535,17 @@ class MusicViewModel(
                         )
                     }
                     targetYtId != "LM" && MusicApiClient.isValidPlaylistId(targetYtId) -> {
-                        _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                         openPlaylist(targetYtId, parentTitle)
                         _scrollToActiveTrackToken.update { it + 1 }
                     }
                     else -> {
-                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                        fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     }
                 }
             }
@@ -5463,7 +5553,7 @@ class MusicViewModel(
             parentId.startsWith("alb:") -> {
                 val browseId = parentId.removePrefix("alb:").trim()
                 if (!MusicApiClient.isValidBrowseId(browseId)) {
-                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     return
                 }
                 val existingIdx = baseStack.indexOfLast { it is MusicScreen.Album && it.browseId == browseId }
@@ -5472,18 +5562,28 @@ class MusicViewModel(
                     val cachedAlbum = _uiState.value.albumDetails
                     val isSameCached = cachedAlbum?.browseId == browseId
                     if (isSameCached && cachedAlbum.tracks.isNotEmpty()) {
-                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(trimmedStack, keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                     } else {
                         _uiState.update {
                             it.copy(
-                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                navStack = withPreservedNowPlaying(trimmedStack.dropLast(1), keepPlayer),
                                 showSuggestions = false
                             )
                         }
                         openAlbum(browseId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
-                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    _uiState.update {
+                        it.copy(
+                            navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                            showSuggestions = false
+                        )
+                    }
                     openAlbum(browseId, parentTitle)
                 }
                 _scrollToActiveTrackToken.update { it + 1 }
@@ -5492,7 +5592,7 @@ class MusicViewModel(
             parentId.startsWith("art:") -> {
                 val browseId = parentId.removePrefix("art:").trim()
                 if (!MusicApiClient.isValidBrowseId(browseId)) {
-                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                    fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
                     return
                 }
                 val existingIdx = baseStack.indexOfLast { it is MusicScreen.Artist && it.browseId == browseId }
@@ -5501,25 +5601,40 @@ class MusicViewModel(
                     val cachedArtist = _uiState.value.artistDetails
                     val isSameCached = cachedArtist?.browseId == browseId
                     if (isSameCached && cachedArtist.topSongs.isNotEmpty()) {
-                        _uiState.update { it.copy(navStack = trimmedStack, showSuggestions = false) }
+                        _uiState.update {
+                            it.copy(
+                                navStack = withPreservedNowPlaying(trimmedStack, keepPlayer),
+                                showSuggestions = false
+                            )
+                        }
                     } else {
                         _uiState.update {
                             it.copy(
-                                navStack = trimmedStack.dropLast(1).ifEmpty { listOf(MusicScreen.Home) },
+                                navStack = withPreservedNowPlaying(trimmedStack.dropLast(1), keepPlayer),
                                 showSuggestions = false
                             )
                         }
                         openArtist(browseId, parentTitle, forceRefresh = isSameCached)
                     }
                 } else {
-                    _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                    _uiState.update {
+                        it.copy(
+                            navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                            showSuggestions = false
+                        )
+                    }
                     openArtist(browseId, parentTitle)
                 }
                 _scrollToActiveTrackToken.update { it + 1 }
             }
 
             parentId == ActiveSourceKeys.LIKED -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.LIKED,
                     targetVideoId = track.videoId,
@@ -5528,7 +5643,12 @@ class MusicViewModel(
             }
 
             parentId == ActiveSourceKeys.DOWNLOADS -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.DOWNLOADS,
                     targetVideoId = track.videoId,
@@ -5537,7 +5657,12 @@ class MusicViewModel(
             }
 
             parentId == ActiveSourceKeys.HISTORY -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.HISTORY,
                     targetVideoId = track.videoId,
@@ -5552,12 +5677,17 @@ class MusicViewModel(
                         selectMood(moodId)
                     }
                 }
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Home), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Home), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _scrollToActiveTrackToken.update { it + 1 }
             }
 
             else -> {
-                fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken)
+                fallbackOpenPlayingTrackSource(track, pState, baseStack, nextLibraryToken, keepPlayer)
             }
         }
     }
@@ -5566,7 +5696,8 @@ class MusicViewModel(
         track: QueueTrack,
         pState: MusicPlayerUiState,
         baseStack: List<MusicScreen>,
-        nextLibraryToken: Int
+        nextLibraryToken: Int,
+        keepPlayer: Boolean
     ) {
         val albumBrowseId = pState.songDetails?.album?.browseId?.trim()
         val albumTitle = pState.songDetails?.album?.name
@@ -5581,12 +5712,22 @@ class MusicViewModel(
 
         when {
             !albumBrowseId.isNullOrBlank() && MusicApiClient.isValidBrowseId(albumBrowseId) -> {
-                _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 openAlbum(albumBrowseId, albumTitle)
                 _scrollToActiveTrackToken.update { it + 1 }
             }
             containingUserPlaylist != null -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.PLAYLISTS,
                     userPlaylistId = containingUserPlaylist.id,
@@ -5595,7 +5736,12 @@ class MusicViewModel(
                 )
             }
             track.videoId in libraryState.value.likedIds -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.LIKED,
                     targetVideoId = track.videoId,
@@ -5603,7 +5749,12 @@ class MusicViewModel(
                 )
             }
             track.videoId in libraryState.value.offlineIds -> {
-                _uiState.update { it.copy(navStack = listOf(MusicScreen.Library), showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(listOf(MusicScreen.Library), keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 _libraryFocusTarget.value = LibraryFocusTarget(
                     filter = LibraryFilter.DOWNLOADS,
                     targetVideoId = track.videoId,
@@ -5611,7 +5762,12 @@ class MusicViewModel(
                 )
             }
             !artistBrowseId.isNullOrBlank() -> {
-                _uiState.update { it.copy(navStack = baseStack, showSuggestions = false) }
+                _uiState.update {
+                    it.copy(
+                        navStack = withPreservedNowPlaying(baseStack, keepPlayer),
+                        showSuggestions = false
+                    )
+                }
                 openArtist(artistBrowseId, artistRef?.name ?: track.artist)
                 _scrollToActiveTrackToken.update { it + 1 }
             }

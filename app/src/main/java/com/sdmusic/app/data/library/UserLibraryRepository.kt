@@ -949,10 +949,16 @@ class UserLibraryRepository(
                 runCatching { File(offline.localPath).delete() }
             }
             val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val offlineDir = existing?.let { File(it.localPath).parentFile }
-                ?: File(context.filesDir, "sd_offline_audio")
-            runCatching { File(offlineDir, "$safeId.jpg").delete() }
-            runCatching { File(offlineDir, "$safeId.part").delete() }
+            val cleanupDirs = buildSet {
+                existing?.let { File(it.localPath).parentFile?.let(::add) }
+                add(File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME))
+                add(File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME))
+                add(File(context.filesDir, OfflineDownloadManager.LEGACY_OFFLINE_DIR_NAME))
+            }
+            for (dir in cleanupDirs) {
+                runCatching { File(dir, "$safeId.jpg").delete() }
+                runCatching { File(dir, "$safeId.part").delete() }
+            }
         }
         val updated = _state.updateAndGet { cur ->
             val next = cur.offlineTracks.filterNot { it.track.videoId == videoId }
