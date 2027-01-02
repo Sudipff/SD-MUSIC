@@ -1035,8 +1035,11 @@ fun LibraryScreen(
                     .testTag("library_top_header")
             ) {
                 val actionsCapsule: @Composable () -> Unit = {
+                    val isCompactLandscape = responsive.isLandscapeCompactPhone
+                    val actionCapsuleHeight = if (isCompactLandscape) 40.dp else 48.dp
+                    val actionButtonSize = if (isCompactLandscape) 40.dp else 44.dp
                     GlossyGlassSurface(
-                        modifier = Modifier.height(if (responsive.isLandscapeCompactPhone) 40.dp else 44.dp),
+                        modifier = Modifier.height(actionCapsuleHeight),
                         shape = CircleShape,
                         shadowElevation = 10.dp,
                         frostedAlpha = glassFrostedAlpha(isDark),
@@ -1049,12 +1052,12 @@ fun LibraryScreen(
                                 .fillMaxHeight()
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 2.dp else 0.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(40.dp)
+                                    .size(actionButtonSize)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) { showCreateDialog = true },
                                 contentAlignment = Alignment.Center
@@ -1064,13 +1067,13 @@ fun LibraryScreen(
                                     contentDescription = "Create playlist",
                                     tint = glassPrimaryTextColor(isDark),
                                     isDark = isDark,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(if (isCompactLandscape) 22.dp else 24.dp)
                                 )
                             }
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(40.dp)
+                                    .size(actionButtonSize)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button, onClick = onOpenSettings),
                                 contentAlignment = Alignment.Center
@@ -1080,7 +1083,7 @@ fun LibraryScreen(
                                     contentDescription = "Settings",
                                     tint = glassPrimaryTextColor(isDark),
                                     isDark = isDark,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(if (isCompactLandscape) 21.dp else 23.dp)
                                 )
                             }
                         }

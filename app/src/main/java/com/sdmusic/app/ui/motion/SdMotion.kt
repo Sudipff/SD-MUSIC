@@ -42,11 +42,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -432,6 +435,14 @@ fun Modifier.springTouchScale(
         }
 }
 
+data class SdDialogPaneBounds(
+    val startInset: Dp,
+    val endInset: Dp,
+    val topInset: Dp = 0.dp,
+    val bottomInset: Dp = 0.dp
+)
+
+val LocalSdDialogPaneBounds = staticCompositionLocalOf<SdDialogPaneBounds?> { null }
 val LocalSdDialogRequestDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
@@ -458,6 +469,7 @@ fun SdAnimatedAlertDialog(
     properties: DialogProperties = DialogProperties()
 ) {
     val context = LocalContext.current
+    val paneBounds = LocalSdDialogPaneBounds.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
     val visibilityState = remember { MutableTransitionState(false) }
     var isClosing by remember { mutableStateOf(false) }
@@ -505,39 +517,80 @@ fun SdAnimatedAlertDialog(
             onDispose { }
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (paneBounds != null) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = properties.dismissOnClickOutside,
+                            onClick = requestDismiss
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
-                .imePadding(),
+                .then(
+                    if (paneBounds != null) {
+                        Modifier
+                            .padding(
+                                start = paneBounds.startInset,
+                                end = paneBounds.endInset,
+                                top = paneBounds.topInset,
+                                bottom = paneBounds.bottomInset
+                            )
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
+                            .imePadding()
+                    } else {
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .imePadding()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             val isLandscape = maxWidth > maxHeight
-            val isCompactLandscape = isLandscape && maxHeight < 480.dp
-            val dialogHPad = if (maxWidth < 360.dp) 16.dp else 24.dp
+            val isScopedPane = paneBounds != null
+            val isCompactLandscape = (isLandscape || isScopedPane) && maxHeight < 480.dp
+            val dialogHPad = when {
+                isScopedPane && maxWidth < 360.dp -> 12.dp
+                isScopedPane -> 16.dp
+                maxWidth < 360.dp -> 16.dp
+                else -> 24.dp
+            }
             val dialogVPad = when {
+                isScopedPane && maxHeight < 480.dp -> 12.dp
+                isScopedPane -> 18.dp
                 isLandscape && maxHeight < 480.dp -> 20.dp
                 isLandscape -> 28.dp
                 maxHeight < 480.dp -> 10.dp
                 else -> 16.dp
             }
             val dialogInnerPad = when {
+                isScopedPane && (maxWidth < 360.dp || maxHeight < 480.dp) -> 14.dp
+                isScopedPane -> 18.dp
                 isCompactLandscape -> 16.dp
                 isLandscape -> 22.dp
                 maxWidth < 360.dp || maxHeight < 480.dp -> 18.dp
                 else -> 24.dp
             }
-            val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(220.dp)
-            val dialogMinWidth = minOf(280.dp, availableWidth)
-            val dialogMaxWidth = if (isLandscape) {
-                minOf(420.dp, (maxWidth * 0.62f).coerceAtLeast(dialogMinWidth), availableWidth)
-            } else {
-                minOf(560.dp, availableWidth)
+            val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(200.dp)
+            val dialogMinWidth = minOf(if (isScopedPane) 240.dp else 280.dp, availableWidth)
+            val dialogMaxWidth = when {
+                isScopedPane -> minOf(420.dp, availableWidth)
+                isLandscape -> minOf(420.dp, (maxWidth * 0.62f).coerceAtLeast(dialogMinWidth), availableWidth)
+                else -> minOf(560.dp, availableWidth)
             }
-            val dialogMaxHeight = if (isLandscape) {
-                minOf(maxHeight - dialogVPad * 2, maxHeight * 0.80f).coerceAtLeast(180.dp)
-            } else {
-                (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
+            val dialogMaxHeight = when {
+                isScopedPane -> (maxHeight - dialogVPad * 2).coerceAtLeast(160.dp)
+                isLandscape -> minOf(maxHeight - dialogVPad * 2, maxHeight * 0.80f).coerceAtLeast(180.dp)
+                else -> (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
             }
 
             AnimatedVisibility(
@@ -678,6 +731,7 @@ fun SdAnimatedAlertDialog(
                     }
                 }
             }
+        }
         }
     }
 }

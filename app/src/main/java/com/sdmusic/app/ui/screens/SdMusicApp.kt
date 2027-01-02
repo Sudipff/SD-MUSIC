@@ -71,7 +71,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,8 +112,10 @@ import com.sdmusic.app.ui.components.LiquidNavigationRail
 import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
+import com.sdmusic.app.ui.motion.LocalSdDialogPaneBounds
 import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
 import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.motion.SdDialogPaneBounds
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -337,7 +341,7 @@ fun SdMusicApp(
 
     val hideThresholdPx = with(density) { 10.dp.toPx() }
     val showThresholdPx = with(density) { 8.dp.toPx() }
-    val bottomChromeScrollConnection = remember(currentScreen, allowScrollDock, hideThresholdPx, showThresholdPx) {
+    val bottomChromeScrollConnection = remember(lastContentScreen, allowScrollDock, hideThresholdPx, showThresholdPx) {
         var accumulatedDy = 0f
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -428,6 +432,9 @@ fun SdMusicApp(
                 viewModel.preserveNowPlayingInStack = isLandscapeDockedPlayer
             }
 
+            val rootWidthPx = with(density) { maxWidth.toPx() }
+            val rootHeightPx = with(density) { maxHeight.toPx() }
+
             CompositionLocalProvider(
                 LocalUseNavigationRail provides useNavRail,
                 LocalHapticFeedback provides appHapticFeedback
@@ -451,10 +458,27 @@ fun SdMusicApp(
                         )
                     }
 
+                    var middlePaneBounds by remember { mutableStateOf<SdDialogPaneBounds?>(null) }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                val sz = coords.size
+                                if (sz.width > 0 && sz.height > 0) {
+                                    val next = SdDialogPaneBounds(
+                                        startInset = with(density) { pos.x.coerceAtLeast(0f).toDp() },
+                                        endInset = with(density) { (rootWidthPx - (pos.x + sz.width)).coerceAtLeast(0f).toDp() },
+                                        topInset = with(density) { pos.y.coerceAtLeast(0f).toDp() },
+                                        bottomInset = with(density) { (rootHeightPx - (pos.y + sz.height)).coerceAtLeast(0f).toDp() }
+                                    )
+                                    if (middlePaneBounds != next) {
+                                        middlePaneBounds = next
+                                    }
+                                }
+                            }
                             .then(
                                 if (useNavRail) {
                                     Modifier.consumeWindowInsets(
@@ -566,7 +590,16 @@ fun SdMusicApp(
                                         viewModel = viewModel,
                                         onSearchModeChanged = { isPlaylistSearchActive = it }
                                     )
-                                    is MusicScreen.Settings -> SettingsScreenRoute(showMiniPlayer = effectiveShowMiniPlayer, viewModel = viewModel)
+                                    is MusicScreen.Settings -> {
+                                        val scopedBounds = if (isLandscapeDockedPlayer && isPlayerOverlayVisible) {
+                                            middlePaneBounds
+                                        } else {
+                                            null
+                                        }
+                                        CompositionLocalProvider(LocalSdDialogPaneBounds provides scopedBounds) {
+                                            SettingsScreenRoute(showMiniPlayer = effectiveShowMiniPlayer, viewModel = viewModel)
+                                        }
+                                    }
                                     is MusicScreen.ListenTogether -> ListenTogetherScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Notifications -> NotificationScreenRoute(showMiniPlayer = effectiveShowMiniPlayer, viewModel = viewModel)
                                     is MusicScreen.Gaana -> HomeScreenRoute(viewModel = viewModel)
@@ -638,7 +671,8 @@ fun SdMusicApp(
                             ) {
                                 NowPlayingScreenRoute(
                                     viewModel = viewModel,
-                                    isDockedSidePane = true
+                                    isDockedSidePane = true,
+                                    isListenTogetherOpen = lastContentScreen is MusicScreen.ListenTogether
                                 )
                             }
                         }
@@ -1243,7 +1277,8 @@ private fun SearchResultsScreenRoute(
 @Composable
 private fun NowPlayingScreenRoute(
     viewModel: MusicViewModel,
-    isDockedSidePane: Boolean = false
+    isDockedSidePane: Boolean = false,
+    isListenTogetherOpen: Boolean = false
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -1325,7 +1360,8 @@ private fun NowPlayingScreenRoute(
         onOpenListenTogether = viewModel::openListenTogether,
         onCyclePlaybackOrderMode = onCyclePlaybackOrderMode,
         onOpenSourcePlaylist = viewModel::openPlayingTrackSourcePlaylist,
-        isDockedSidePane = isDockedSidePane
+        isDockedSidePane = isDockedSidePane,
+        isListenTogetherOpen = isListenTogetherOpen
     )
 }
 
@@ -1793,7 +1829,7 @@ private fun BottomOverlayHost(
                 }
 
                 AnimatedVisibility(
-                    visible = showMiniPlayer && !effectiveNavHiddenByScroll,
+                    visible = showMiniPlayer && !isBottomNavHiddenByScroll,
                     enter = slideInVertically(
                         animationSpec = tween(durationMillis = 320, easing = SdMotion.EmphasizedDecelerate)
                     ) { it / 2 } +

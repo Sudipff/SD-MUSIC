@@ -477,6 +477,7 @@ fun AnalyticsScreen(
                 onSelectRange(range)
             },
             onHeightChanged = {},
+            isCompactLandscape = responsive.isLandscape,
             modifier = Modifier.align(Alignment.TopCenter)
         )
         if (showReceiptDialog) {
@@ -549,6 +550,7 @@ private fun AnalyticsTopHeaderBar(
     onOpenReceipt: () -> Unit,
     onSelectRange: (AnalyticsTimeRange) -> Unit,
     onHeightChanged: (Int) -> Unit,
+    isCompactLandscape: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LiquidGlassTopHeaderBar(
@@ -571,6 +573,10 @@ private fun AnalyticsTopHeaderBar(
             val headerHPad = if (isNarrow) 10.dp else 14.dp
             val headerGap = if (isNarrow) 6.dp else 10.dp
             val rangeHPad = if (isNarrow) 10.dp else 14.dp
+            val controlHeight = if (isCompactLandscape) 38.dp else 48.dp
+            val backIconSize = if (isCompactLandscape) 21.dp else 26.dp
+            val receiptIconSize = if (isCompactLandscape) 20.dp else 21.dp
+            val dropdownIconSize = if (isCompactLandscape) 16.dp else 18.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -586,11 +592,12 @@ private fun AnalyticsTopHeaderBar(
                 forceDarkGlass = true,
                 backdropBlurState = headerBlurState,
                 blurRadius = GLASS_BLUR_RADIUS,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(controlHeight)
             ) {
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .fillMaxSize()
                         .testTag("analytics_back_button")
                 ) {
@@ -599,7 +606,7 @@ private fun AnalyticsTopHeaderBar(
                         contentDescription = "Back",
                         tint = Color.White,
                         isDark = true,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(backIconSize)
                     )
                 }
             }
@@ -625,11 +632,12 @@ private fun AnalyticsTopHeaderBar(
                 forceDarkGlass = true,
                 backdropBlurState = headerBlurState,
                 blurRadius = GLASS_BLUR_RADIUS,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(controlHeight)
             ) {
                 IconButton(
                     onClick = onOpenReceipt,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .fillMaxSize()
                         .testTag("analytics_header_receipt_button")
                 ) {
@@ -638,7 +646,7 @@ private fun AnalyticsTopHeaderBar(
                         contentDescription = "Listening receipt",
                         tint = Color.White,
                         isDark = true,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(receiptIconSize)
                     )
                 }
             }
@@ -653,7 +661,7 @@ private fun AnalyticsTopHeaderBar(
                     backdropBlurState = headerBlurState,
                     blurRadius = GLASS_BLUR_RADIUS,
                     modifier = Modifier
-                        .height(48.dp)
+                        .height(controlHeight)
                         .widthIn(max = if (isNarrow) 136.dp else 188.dp)
                         .testTag("analytics_range_dropdown")
                 ) {
@@ -683,7 +691,7 @@ private fun AnalyticsTopHeaderBar(
                             contentDescription = "Select time range",
                             tint = Color.White,
                             isDark = true,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(dropdownIconSize)
                         )
                     }
                 }

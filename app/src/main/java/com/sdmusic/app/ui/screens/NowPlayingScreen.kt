@@ -385,7 +385,8 @@ fun NowPlayingScreen(
     onOpenListenTogether: () -> Unit = {},
     onCyclePlaybackOrderMode: () -> Unit = {},
     onOpenSourcePlaylist: () -> Unit = {},
-    isDockedSidePane: Boolean = false
+    isDockedSidePane: Boolean = false,
+    isListenTogetherOpen: Boolean = false
 ) {
     val track = playerState.activeTrack ?: return
     val context = LocalContext.current
@@ -998,10 +999,11 @@ fun NowPlayingScreen(
                             .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val listenTogetherSelected = isDockedSidePane && isListenTogetherOpen
                         SegmentIconButton(
                             icon = Icons.Rounded.Groups,
                             contentDescription = "Listen Together",
-                            selected = false,
+                            selected = listenTogetherSelected,
                             tag = "np_mode_listen_together",
                             onClick = onOpenListenTogether,
                             modifier = Modifier.weight(1f)
@@ -1015,7 +1017,7 @@ fun NowPlayingScreen(
                         SegmentIconButton(
                             icon = Icons.Rounded.Headphones,
                             contentDescription = "Player",
-                            selected = activeMode == NowPlayingMode.PLAYER,
+                            selected = activeMode == NowPlayingMode.PLAYER && !listenTogetherSelected,
                             tag = "np_mode_player",
                             onClick = { activeModeName = NowPlayingMode.PLAYER.name },
                             modifier = Modifier.weight(1f)

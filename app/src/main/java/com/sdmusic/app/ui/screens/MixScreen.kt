@@ -304,8 +304,12 @@ fun MixScreen(
                     modifier = Modifier.weight(1f, fill = false)
                 )
 
+                val isCompactLandscape = responsive.isLandscape
+                val actionCapsuleHeight = if (isCompactLandscape) 38.dp else 48.dp
+                val actionButtonSize = if (isCompactLandscape) 36.dp else 40.dp
+                val actionSpacing = if (isCompactLandscape) 0.dp else 2.dp
                 GlossyGlassSurface(
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.height(actionCapsuleHeight),
                     shape = CircleShape,
                     shadowElevation = 10.dp,
                     frostedAlpha = glassFrostedAlpha(isDark),
@@ -318,12 +322,12 @@ fun MixScreen(
                             .fillMaxHeight()
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(actionSpacing)
                     ) {
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(40.dp)
+                                .size(actionButtonSize)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClick = onCreatePlaylist),
                             contentAlignment = Alignment.Center
@@ -333,13 +337,13 @@ fun MixScreen(
                                 contentDescription = "Create playlist",
                                 tint = glassPrimaryTextColor(isDark),
                                 isDark = isDark,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(if (isCompactLandscape) 21.dp else 22.dp)
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(40.dp)
+                                .size(actionButtonSize)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClick = onOpenSettings),
                             contentAlignment = Alignment.Center
@@ -349,7 +353,7 @@ fun MixScreen(
                                 contentDescription = "Settings",
                                 tint = glassPrimaryTextColor(isDark),
                                 isDark = isDark,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(if (isCompactLandscape) 20.dp else 21.dp)
                             )
                         }
                     }
