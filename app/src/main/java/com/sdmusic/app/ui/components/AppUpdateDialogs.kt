@@ -23,7 +23,6 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +45,7 @@ import com.sdmusic.app.R
 import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.data.update.AppVersionManifest
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -64,7 +64,7 @@ fun AppUpdatePromptHost(
     val available = updateState.status as? AppUpdateStatus.Available
     if (updateState.showUpdateDialog && available != null) {
         val manifest = available.manifest
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = {
                 if (!manifest.mandatory) onDismissUpdate()
             },
@@ -197,7 +197,7 @@ fun AppUpdatePromptHost(
     if (updateState.showDownloadDialog && downloading != null) {
         val manifest = downloading.manifest
         val hasKnownTotal = downloading.totalBytes > 0L
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = onMoveToBackground,
             properties = DialogProperties(
                 dismissOnBackPress = true,
@@ -310,7 +310,7 @@ fun AppUpdatePromptHost(
     val readyToInstall = updateState.status as? AppUpdateStatus.ReadyToInstall
     if (updateState.showReadyToInstallDialog && readyToInstall != null) {
         val manifest = readyToInstall.manifest
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = {
                 if (!manifest.mandatory) onDismissReadyToInstall()
             },
@@ -415,7 +415,7 @@ fun AppUpdatePromptHost(
     val readyToRestart = updateState.status as? AppUpdateStatus.ReadyToRestart
     if (updateState.showRestartDialog && readyToRestart != null) {
         val manifest = readyToRestart.manifest
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = {
                 if (!manifest.mandatory) onDismissRestart()
             },

@@ -21,6 +21,7 @@ import com.sdmusic.app.data.firestore.ListenTogetherRepository
 import com.sdmusic.app.data.firestore.ListenTogetherSessionStore
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.library.UserLibraryRepository
+import com.sdmusic.app.data.library.local.OfflineDownloadsDatabase
 import com.sdmusic.app.data.network.MusicApiClient
 import com.sdmusic.app.data.prefs.MusicPreferencesRepository
 import com.sdmusic.app.data.repository.MusicRepository
@@ -111,8 +112,16 @@ class SdMusicApplication : Application(), ImageLoaderFactory {
         )
     }
 
+    val offlineDownloadsDatabase: OfflineDownloadsDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        OfflineDownloadsDatabase.getInstance(this)
+    }
+
     val userLibraryRepository: UserLibraryRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        UserLibraryRepository(this, sharedHttpClient)
+        UserLibraryRepository(
+            context = this,
+            httpClient = sharedHttpClient,
+            offlineTrackDao = offlineDownloadsDatabase.offlineTrackDao()
+        )
     }
 
     val analyticsDatabase: AnalyticsDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

@@ -36,6 +36,7 @@ import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
 import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.motion.SdResponsiveModalSheet
 import com.sdmusic.app.ui.theme.isSdDarkTheme
 import kotlin.math.roundToInt
 
@@ -93,10 +94,8 @@ fun TrackOptionsBottomSheet(
     var showConfirmRemoveDownload by remember { mutableStateOf(false) }
     var showConfirmDeleteLyrics by remember { mutableStateOf(false) }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    SdResponsiveModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = sheetBg,
         contentColor = primaryText,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -110,13 +109,13 @@ fun TrackOptionsBottomSheet(
                     .background(if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f))
             )
         }
-    ) {
+    ) { isLandscapePopup ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .then(if (!isLandscapePopup) Modifier.navigationBarsPadding() else Modifier)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 18.dp)
+                .padding(bottom = if (isLandscapePopup) 12.dp else 18.dp)
         ) {
             // Track header row
             Row(
@@ -782,20 +781,25 @@ fun AddToPlaylistBottomSheet(
     val sheetBg = if (isDark) Color(0xFF14171B) else Color(0xFFF8FAFC)
     var showCreate by remember { mutableStateOf(false) }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    SdResponsiveModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         modifier = Modifier.testTag("add_to_playlist_sheet")
-    ) {
+    ) { isLandscapePopup ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .then(
+                    if (!isLandscapePopup) {
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .navigationBarsPadding()
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 20.dp, vertical = if (isLandscapePopup) 14.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(

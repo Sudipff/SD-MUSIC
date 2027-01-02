@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -51,12 +52,16 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -507,13 +512,33 @@ fun SdAnimatedAlertDialog(
                 .imePadding(),
             contentAlignment = Alignment.Center
         ) {
+            val isLandscape = maxWidth > maxHeight
+            val isCompactLandscape = isLandscape && maxHeight < 480.dp
             val dialogHPad = if (maxWidth < 360.dp) 16.dp else 24.dp
-            val dialogVPad = if (maxHeight < 480.dp) 10.dp else 16.dp
-            val dialogInnerPad = if (maxWidth < 360.dp || maxHeight < 480.dp) 18.dp else 24.dp
+            val dialogVPad = when {
+                isLandscape && maxHeight < 480.dp -> 20.dp
+                isLandscape -> 28.dp
+                maxHeight < 480.dp -> 10.dp
+                else -> 16.dp
+            }
+            val dialogInnerPad = when {
+                isCompactLandscape -> 16.dp
+                isLandscape -> 22.dp
+                maxWidth < 360.dp || maxHeight < 480.dp -> 18.dp
+                else -> 24.dp
+            }
             val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(220.dp)
             val dialogMinWidth = minOf(280.dp, availableWidth)
-            val dialogMaxWidth = minOf(560.dp, availableWidth)
-            val dialogMaxHeight = (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
+            val dialogMaxWidth = if (isLandscape) {
+                minOf(420.dp, (maxWidth * 0.62f).coerceAtLeast(dialogMinWidth), availableWidth)
+            } else {
+                minOf(560.dp, availableWidth)
+            }
+            val dialogMaxHeight = if (isLandscape) {
+                minOf(maxHeight - dialogVPad * 2, maxHeight * 0.80f).coerceAtLeast(180.dp)
+            } else {
+                (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
+            }
 
             AnimatedVisibility(
                 visibleState = visibilityState,
@@ -594,7 +619,7 @@ fun SdAnimatedAlertDialog(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = 12.dp),
+                                            .padding(bottom = if (isCompactLandscape) 8.dp else 12.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         icon()
@@ -607,7 +632,14 @@ fun SdAnimatedAlertDialog(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(bottom = if (text != null) 12.dp else 20.dp),
+                                                .padding(
+                                                    bottom = when {
+                                                        text != null && isCompactLandscape -> 8.dp
+                                                        text != null -> 12.dp
+                                                        isCompactLandscape -> 12.dp
+                                                        else -> 20.dp
+                                                    }
+                                                ),
                                             contentAlignment = if (icon != null) Alignment.Center else Alignment.CenterStart
                                         ) {
                                             title()
@@ -622,7 +654,7 @@ fun SdAnimatedAlertDialog(
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
                                                 .verticalScroll(rememberScrollState())
-                                                .padding(bottom = 20.dp)
+                                                .padding(bottom = if (isCompactLandscape) 12.dp else 20.dp)
                                         ) {
                                             text()
                                         }
@@ -641,6 +673,170 @@ fun SdAnimatedAlertDialog(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Adaptive modal sheet: keeps the standard [ModalBottomSheet] in portrait windows,
+ * and presents a compact centered floating popup card in landscape windows so sheets
+ * never stretch into a full-page overlay on short landscape screens.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SdResponsiveModalSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    shape: Shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    dragHandle: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.(isLandscapePopup: Boolean) -> Unit
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        if (!isLandscape) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = onDismissRequest,
+                sheetState = sheetState,
+                modifier = modifier,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                shape = shape,
+                dragHandle = dragHandle,
+                content = { content(false) }
+            )
+        } else {
+            val context = LocalContext.current
+            val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
+            val visibilityState = remember { MutableTransitionState(false) }
+            var isClosing by remember { mutableStateOf(false) }
+
+            LaunchedEffect(Unit) {
+                visibilityState.targetState = true
+            }
+
+            val requestDismiss: () -> Unit = {
+                if (!isClosing) {
+                    isClosing = true
+                    visibilityState.targetState = false
+                }
+            }
+
+            LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
+                if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
+                    onDismissRequest()
+                }
+            }
+
+            LaunchedEffect(isClosing) {
+                if (isClosing) {
+                    kotlinx.coroutines.delay(450L)
+                    onDismissRequest()
+                }
+            }
+
+            Dialog(
+                onDismissRequest = requestDismiss,
+                properties = DialogProperties(
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = false,
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                val view = LocalView.current
+                val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+                DisposableEffect(dialogWindow, view) {
+                    dialogWindow?.let { win ->
+                        win.setWindowAnimations(0)
+                        win.setLayout(
+                            WindowManager.LayoutParams.MATCH_PARENT,
+                            WindowManager.LayoutParams.MATCH_PARENT
+                        )
+                        win.setBackgroundDrawableResource(android.R.color.transparent)
+                        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                        WindowCompat.setDecorFitsSystemWindows(win, false)
+                    }
+                    onDispose { }
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                        .imePadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val hPad = 24.dp
+                    val vPad = if (maxHeight < 480.dp) 20.dp else 28.dp
+                    val availableWidth = (maxWidth - hPad * 2).coerceAtLeast(220.dp)
+                    val cardMinWidth = minOf(280.dp, availableWidth)
+                    val cardMaxWidth = minOf(420.dp, (maxWidth * 0.62f).coerceAtLeast(cardMinWidth), availableWidth)
+                    val cardMaxHeight = minOf(maxHeight - vPad * 2, maxHeight * 0.80f).coerceAtLeast(180.dp)
+
+                    AnimatedVisibility(
+                        visibleState = visibilityState,
+                        enter = fadeIn(tween(if (reducedMotion) 100 else 200, easing = SdMotion.StandardEasing)),
+                        exit = fadeOut(tween(if (reducedMotion) 90 else 160, easing = SdMotion.EmphasizedAccelerate)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = requestDismiss
+                                )
+                        )
+                    }
+
+                    val cardEnter = if (reducedMotion) {
+                        fadeIn(tween(110))
+                    } else {
+                        scaleIn(tween(240, easing = SdMotion.EmphasizedDecelerate), initialScale = 0.90f) +
+                            fadeIn(tween(180, easing = SdMotion.StandardEasing))
+                    }
+                    val cardExit = if (reducedMotion) {
+                        fadeOut(tween(90))
+                    } else {
+                        scaleOut(tween(170, easing = SdMotion.EmphasizedAccelerate), targetScale = 0.92f) +
+                            fadeOut(tween(130, easing = SdMotion.EmphasizedAccelerate))
+                    }
+
+                    AnimatedVisibility(
+                        visibleState = visibilityState,
+                        enter = cardEnter,
+                        exit = cardExit
+                    ) {
+                        CompositionLocalProvider(LocalSdDialogRequestDismiss provides requestDismiss) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = containerColor,
+                                contentColor = contentColor,
+                                shadowElevation = 12.dp,
+                                modifier = modifier
+                                    .padding(horizontal = hPad, vertical = vPad)
+                                    .widthIn(min = cardMinWidth, max = cardMaxWidth)
+                                    .heightIn(max = cardMaxHeight)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {}
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    content = { content(true) }
+                                )
                             }
                         }
                     }

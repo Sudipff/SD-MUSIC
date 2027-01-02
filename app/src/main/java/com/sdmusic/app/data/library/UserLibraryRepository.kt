@@ -5,6 +5,10 @@ import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.sdmusic.app.core.security.LocalDataCipher
 import com.sdmusic.app.data.auth.AuthSession
+import com.sdmusic.app.data.library.local.OfflineDownloadsDatabase
+import com.sdmusic.app.data.library.local.OfflineTrackDao
+import com.sdmusic.app.data.library.local.toEntity
+import com.sdmusic.app.data.library.local.toOfflineTrack
 import com.sdmusic.app.data.model.HistoryEntry
 import com.sdmusic.app.data.model.ListeningEvent
 import com.sdmusic.app.data.model.MusicAlbumRef
@@ -13,6 +17,7 @@ import com.sdmusic.app.data.model.OfflineTrack
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,12 +81,23 @@ data class PlaylistTrackAddition(
 @Suppress("UNUSED_PARAMETER")
 class UserLibraryRepository(
     private val context: Context,
-    httpClient: OkHttpClient = OkHttpClient()
+    httpClient: OkHttpClient = OkHttpClient(),
+    offlineTrackDao: OfflineTrackDao? = null
 ) {
     private val storageMutex = Mutex()
     private val libraryDir: File by lazy { File(context.filesDir, "sd_library").apply { mkdirs() } }
     private val libraryFile: File by lazy { File(libraryDir, "library_v1.json") }
     private val analyticsEventsFile: File by lazy { File(libraryDir, "analytics_events_v1.json") }
+    private val offlineDao: OfflineTrackDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        offlineTrackDao ?: OfflineDownloadsDatabase.getInstance(context).offlineTrackDao()
+    }
+    val offlineTracksFlow: Flow<List<OfflineTrack>> by lazy {
+        kotlinx.coroutines.flow.flow {
+            offlineDao.observeAll().collect { entities ->
+                emit(entities.mapNotNull { resolveProtectedOfflineEntry(it.toOfflineTrack()) })
+            }
+        }
+    }
     @Volatile
     private var cloudOwnerUid: String = ""
     @Volatile
@@ -312,9 +328,19 @@ class UserLibraryRepository(
     suspend fun loadFromDisk() = withContext(Dispatchers.IO) {
         storageMutex.withLock {
             val dedicatedAnalytics = readAnalyticsEventsFileLocked()
+            val dbOfflineEntries = runCatching {
+                offlineDao.getAll().map { it.toOfflineTrack() }
+            }.getOrDefault(emptyList())
             if (!libraryFile.exists()) {
-                if (dedicatedAnalytics.isNotEmpty()) {
-                    _state.update { it.copy(listeningEvents = dedicatedAnalytics) }
+                val resolvedOffline = resolveAndHealOfflineEntriesLocked(dbOfflineEntries, emptyList())
+                if (dedicatedAnalytics.isNotEmpty() || resolvedOffline.isNotEmpty()) {
+                    _state.update { cur ->
+                        cur.copy(
+                            listeningEvents = if (dedicatedAnalytics.isNotEmpty()) dedicatedAnalytics else cur.listeningEvents,
+                            offlineTracks = resolvedOffline,
+                            offlineIds = resolvedOffline.mapTo(HashSet()) { it.track.videoId }
+                        )
+                    }
                 }
                 return@withLock
             }
@@ -322,8 +348,15 @@ class UserLibraryRepository(
                 val storedText = libraryFile.readText()
                 val rawText = LocalDataCipher.decryptOrLegacyPlaintext(storedText)
                     ?: run {
-                        if (dedicatedAnalytics.isNotEmpty()) {
-                            _state.update { it.copy(listeningEvents = dedicatedAnalytics) }
+                        val resolvedOffline = resolveAndHealOfflineEntriesLocked(dbOfflineEntries, emptyList())
+                        if (dedicatedAnalytics.isNotEmpty() || resolvedOffline.isNotEmpty()) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    listeningEvents = if (dedicatedAnalytics.isNotEmpty()) dedicatedAnalytics else cur.listeningEvents,
+                                    offlineTracks = resolvedOffline,
+                                    offlineIds = resolvedOffline.mapTo(HashSet()) { it.track.videoId }
+                                )
+                            }
                         }
                         return@withLock
                     }
@@ -338,14 +371,8 @@ class UserLibraryRepository(
                 if (listeningEvents.isNotEmpty() && !analyticsEventsFile.exists()) {
                     writeAnalyticsEventsFileLocked(listeningEvents)
                 }
-                val offline = parseOfflineTracks(root.optJSONArray("offlineTracks"))
-                    .filter { entry ->
-                        if (MediaStoreVault.isContentUri(entry.localPath)) {
-                            MediaStoreVault.contentUriExists(context, entry.localPath)
-                        } else {
-                            File(entry.localPath).exists()
-                        }
-                    }
+                val jsonOfflineEntries = parseOfflineTracks(root.optJSONArray("offlineTracks"))
+                val offline = resolveAndHealOfflineEntriesLocked(dbOfflineEntries, jsonOfflineEntries)
                 val deletedLyrics = buildSet {
                     val arr = root.optJSONArray("deletedLyricsVideoIds")
                     if (arr != null) {
@@ -938,6 +965,13 @@ class UserLibraryRepository(
     }
 
     suspend fun saveOfflineTrack(offline: OfflineTrack) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                offlineDao.upsert(offline.toEntity(isManualDownload = !isInAutoSaveDirPath(offline.localPath)))
+            }.onFailure { err ->
+                Log.w("SdLibrary", "Failed to persist offline track in Room DB", err)
+            }
+        }
         val updated = _state.updateAndGet { cur ->
             val next = listOf(offline) + cur.offlineTracks.filterNot { it.track.videoId == offline.track.videoId }
             cur.copy(
@@ -948,9 +982,34 @@ class UserLibraryRepository(
         persistToDisk(updated)
     }
 
+    /**
+     * Re-indexes downloaded tracks strictly from the persistent Room SQLite database + app-private
+     * `filesDir` folders (called after legacy migration completes). Never wipes Room records just
+     * because `cacheDir` was cleared by a Speed Boost / cleaner app.
+     */
+    suspend fun reindexOfflineTracksFromDb() = withContext(Dispatchers.IO) {
+        val dbEntries = runCatching {
+            offlineDao.getAll().map { it.toOfflineTrack() }
+        }.getOrDefault(emptyList())
+        if (dbEntries.isEmpty() && _state.value.offlineTracks.isEmpty()) return@withContext
+        val resolved = resolveAndHealOfflineEntriesLocked(dbEntries, _state.value.offlineTracks)
+        val updated = _state.updateAndGet { cur ->
+            cur.copy(
+                offlineTracks = resolved,
+                offlineIds = resolved.mapTo(HashSet()) { it.track.videoId }
+            )
+        }
+        persistToDisk(updated)
+    }
+
     suspend fun removeOfflineTrack(videoId: String) {
         val existing = _state.value.offlineTracks.firstOrNull { it.track.videoId == videoId }
         withContext(Dispatchers.IO) {
+            runCatching {
+                offlineDao.deleteById(videoId)
+            }.onFailure { err ->
+                Log.w("SdLibrary", "Failed to delete offline track from Room DB", err)
+            }
             val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
             existing?.let { offline ->
                 if (MediaStoreVault.isContentUri(offline.localPath)) {
@@ -980,6 +1039,87 @@ class UserLibraryRepository(
             )
         }
         persistToDisk(updated)
+    }
+
+    private suspend fun resolveAndHealOfflineEntriesLocked(
+        dbEntries: List<OfflineTrack>,
+        fallbackEntries: List<OfflineTrack>
+    ): List<OfflineTrack> {
+        val mergedById = LinkedHashMap<String, OfflineTrack>()
+        for (entry in dbEntries) {
+            val id = entry.track.videoId
+            if (id.isNotBlank()) mergedById[id] = entry
+        }
+        for (entry in fallbackEntries) {
+            val id = entry.track.videoId
+            if (id.isBlank()) continue
+            val existing = mergedById[id]
+            if (existing == null || entry.downloadedAtMs > existing.downloadedAtMs) {
+                mergedById[id] = entry
+            }
+        }
+
+        val healedToPersist = mutableListOf<OfflineTrack>()
+        val dbIds = dbEntries.mapTo(HashSet()) { it.track.videoId }
+        val resolved = mergedById.values
+            .sortedByDescending { it.downloadedAtMs }
+            .mapNotNull { entry ->
+                val fixed = resolveProtectedOfflineEntry(entry) ?: return@mapNotNull null
+                if (entry.track.videoId !in dbIds || fixed.localPath != entry.localPath || fixed.sizeBytes != entry.sizeBytes) {
+                    healedToPersist.add(fixed)
+                }
+                fixed
+            }
+
+        if (healedToPersist.isNotEmpty()) {
+            runCatching {
+                offlineDao.upsertAll(
+                    healedToPersist.map { it.toEntity(isManualDownload = !isInAutoSaveDirPath(it.localPath)) }
+                )
+            }
+        }
+        return resolved
+    }
+
+    private fun resolveProtectedOfflineEntry(entry: OfflineTrack): OfflineTrack? {
+        val safeId = entry.track.videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val protectedDirs = listOf(
+            File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME),
+            File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME)
+        )
+        val extensions = listOf(
+            OfflineDownloadManager.PRIVATE_AUDIO_EXTENSION,
+            "m4a", "mp3", "webm", "aac", "ogg", "opus", "audio", "flac", "wav", "mka", "amr"
+        )
+        for (dir in protectedDirs) {
+            for (ext in extensions) {
+                val candidate = File(dir, "$safeId.$ext")
+                if (candidate.exists() && candidate.length() > 0L) {
+                    return entry.copy(
+                        localPath = candidate.absolutePath,
+                        sizeBytes = candidate.length()
+                    )
+                }
+            }
+        }
+        if (MediaStoreVault.isContentUri(entry.localPath)) {
+            return entry.takeIf { MediaStoreVault.contentUriExists(context, it.localPath) }
+        }
+        if (entry.localPath.isNotBlank()) {
+            val file = File(entry.localPath)
+            if (file.exists()) {
+                return entry
+            }
+        }
+        return null
+    }
+
+    private fun isInAutoSaveDirPath(path: String): Boolean {
+        if (path.isBlank() || MediaStoreVault.isContentUri(path)) return false
+        val autoDir = File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME)
+        val autoPath = runCatching { autoDir.canonicalPath }.getOrElse { autoDir.absolutePath }
+        val filePath = runCatching { File(path).canonicalPath }.getOrElse { path }
+        return filePath.startsWith(autoPath + File.separator)
     }
 
     private fun encodeTrack(t: QueueTrack): JSONObject = JSONObject().apply {

@@ -643,7 +643,7 @@ internal fun StyledPlayerCoverStage(
                     )
             },
             label = "styled_cover_transition",
-            modifier = boxModifier
+            modifier = boxModifier.clip(shape)
         ) { target ->
             val slotIsVideo = target.first == trackId && isMediaTypeVideo && !videoPlaybackError
             Box(

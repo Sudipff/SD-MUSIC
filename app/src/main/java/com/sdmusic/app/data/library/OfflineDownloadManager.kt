@@ -196,6 +196,7 @@ class OfflineDownloadManager(
                 }
             }
             legacyMigrationCompleted = true
+            libraryRepository.reindexOfflineTracksFromDb()
         }
     }
 

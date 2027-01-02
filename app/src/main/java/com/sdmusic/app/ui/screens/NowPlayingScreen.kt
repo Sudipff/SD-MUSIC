@@ -124,6 +124,7 @@ import com.sdmusic.app.ui.components.TrackMetadataCard
 import com.sdmusic.app.ui.components.resolvePreferredTrackArtworkUrl
 import com.sdmusic.app.ui.components.upgradeArtworkUrl
 import com.sdmusic.app.ui.motion.SdMotion
+import com.sdmusic.app.ui.motion.SdResponsiveModalSheet
 import com.sdmusic.app.ui.theme.BlurredAlbumBackdrop
 import com.sdmusic.app.ui.theme.GLASS_FROSTED_ALPHA_DARK
 import com.sdmusic.app.ui.theme.GLASS_SPECULAR_STRENGTH_DARK
@@ -501,8 +502,8 @@ fun NowPlayingScreen(
     if (showAnimatedLyricsBg) {
         val ambientTransition = rememberInfiniteTransition(label = "np_ambient")
         ambientScale = ambientTransition.animateFloat(
-            initialValue = 1.12f,
-            targetValue = 1.28f,
+            initialValue = 1.20f,
+            targetValue = 1.30f,
             animationSpec = infiniteRepeatable(
                 animation = tween(8_500, easing = FastOutSlowInEasing),
                 repeatMode = AnimRepeatMode.Reverse
@@ -510,8 +511,8 @@ fun NowPlayingScreen(
             label = "ambient_scale"
         ).value
         ambientDriftX = ambientTransition.animateFloat(
-            initialValue = -24f,
-            targetValue = 24f,
+            initialValue = -18f,
+            targetValue = 18f,
             animationSpec = infiniteRepeatable(
                 animation = tween(11_000, easing = FastOutSlowInEasing),
                 repeatMode = AnimRepeatMode.Reverse
@@ -519,8 +520,8 @@ fun NowPlayingScreen(
             label = "ambient_drift_x"
         ).value
         ambientDriftY = ambientTransition.animateFloat(
-            initialValue = -18f,
-            targetValue = 18f,
+            initialValue = -14f,
+            targetValue = 14f,
             animationSpec = infiniteRepeatable(
                 animation = tween(9_500, easing = FastOutSlowInEasing),
                 repeatMode = AnimRepeatMode.Reverse
@@ -528,8 +529,8 @@ fun NowPlayingScreen(
             label = "ambient_drift_y"
         ).value
         ambientRotation = ambientTransition.animateFloat(
-            initialValue = -3.5f,
-            targetValue = 3.5f,
+            initialValue = -2.0f,
+            targetValue = 2.0f,
             animationSpec = infiniteRepeatable(
                 animation = tween(13_000, easing = FastOutSlowInEasing),
                 repeatMode = AnimRepeatMode.Reverse
@@ -1351,6 +1352,7 @@ fun NowPlayingScreen(
                             Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .clipToBounds()
                         )
                     }
 
@@ -1633,11 +1635,8 @@ private fun AudioOutputBottomSheet(
     val sheetBg = Color(0xFF212327)
     val primaryText = Color.White
     val secondaryText = Color.White.copy(alpha = 0.62f)
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
+    SdResponsiveModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = sheetBg,
         contentColor = primaryText,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -1651,11 +1650,17 @@ private fun AudioOutputBottomSheet(
                     .background(Color.White.copy(alpha = 0.28f))
             )
         }
-    ) {
+    ) { isLandscapePopup ->
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                .then(
+                    if (!isLandscapePopup) {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.TopCenter
         ) {
             AudioOutputSheetContent(
@@ -1663,7 +1668,7 @@ private fun AudioOutputBottomSheet(
                 activeOptionKey = activeOptionKey,
                 volume = volume,
                 isMuted = isMuted,
-                compactMode = false,
+                compactMode = isLandscapePopup,
                 onSelectOption = onSelectOption,
                 onVolumeChange = onVolumeChange,
                 onVolumeChangeFinished = onVolumeChangeFinished,
@@ -1692,7 +1697,7 @@ private fun DockedAudioOutputOverlay(
     BackHandler(enabled = visible, onBack = onDismiss)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val maxSheetHeight = (maxHeight * 0.86f).coerceAtLeast(180.dp)
+        val maxSheetHeight = (maxHeight * 0.78f).coerceAtLeast(180.dp)
 
         AnimatedVisibility(
             visible = visible,
@@ -1723,6 +1728,7 @@ private fun DockedAudioOutputOverlay(
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
         ) {
             val tapBlocker = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -2078,24 +2084,16 @@ private fun ApplePlayerCoverStage(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .then(swipeModifier)
     ) {
-        // Keyed strictly on track videoId so metadata/songDetails arrivals for the same track
-        // never re-trigger the horizontal slide/fade animation or reload the hero artwork.
-        AnimatedContent(
-            targetState = coverTrackKey,
-            contentKey = { it.videoId },
-            transitionSpec = {
-                val enterSign = if (targetState.direction < 0) -1 else 1
-                (slideInHorizontally(initialOffsetX = { fullWidth -> (fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
-                    .togetherWith(
-                        slideOutHorizontally(targetOffsetX = { fullWidth -> -(fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
-                    )
-            },
-            label = "apple_cover_swipe_transition",
+        // Stationary clipped offscreen layer keeps the feathered DstIn mask pixel-locked
+        // to the poster bounds during track transitions and beat-pulse scaling on large screens.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = if (isLandscapeSplit) 0.dp else 18.dp)
+                .clipToBounds()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
@@ -2129,29 +2127,46 @@ private fun ApplePlayerCoverStage(
                         )
                     }
                 }
-        ) { target ->
-            var frozenArtworkUrl by remember(target.videoId) { mutableStateOf(currentArtworkUrl) }
-            var frozenTitle by remember(target.videoId) { mutableStateOf(currentTitle) }
-            val slotArtworkUrl = if (target.videoId == trackId) currentArtworkUrl else frozenArtworkUrl
-            val slotTitle = if (target.videoId == trackId) currentTitle else frozenTitle
-            val slotIsVideo = target.videoId == trackId && currentIsVideo
-            val slotVideoError = target.videoId == trackId && currentVideoError
-            val slotBeatScale = if (target.videoId == trackId) currentBeatScale else 1f
-            val slotCacheKey = remember(target.videoId, slotArtworkUrl) {
-                slotArtworkUrl.takeIf { it.isNotBlank() }?.let { "${upgradeArtworkUrl(it, 1080)}_hero_edge_bleed" }
-            }
-            var previousCacheKey by remember(target.videoId) { mutableStateOf(slotCacheKey) }
-            SideEffect {
-                if (target.videoId == trackId) {
-                    if (frozenArtworkUrl != currentArtworkUrl) frozenArtworkUrl = currentArtworkUrl
-                    if (frozenTitle != currentTitle) frozenTitle = currentTitle
+        ) {
+            // Keyed strictly on track videoId so metadata/songDetails arrivals for the same track
+            // never re-trigger the horizontal slide/fade animation or reload the hero artwork.
+            AnimatedContent(
+                targetState = coverTrackKey,
+                contentKey = { it.videoId },
+                transitionSpec = {
+                    val enterSign = if (targetState.direction < 0) -1 else 1
+                    (slideInHorizontally(initialOffsetX = { fullWidth -> (fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)))
+                        .togetherWith(
+                            slideOutHorizontally(targetOffsetX = { fullWidth -> -(fullWidth / 2) * enterSign }, animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))
+                        )
+                },
+                label = "apple_cover_swipe_transition",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            ) { target ->
+                var frozenArtworkUrl by remember(target.videoId) { mutableStateOf(currentArtworkUrl) }
+                var frozenTitle by remember(target.videoId) { mutableStateOf(currentTitle) }
+                val slotArtworkUrl = if (target.videoId == trackId) currentArtworkUrl else frozenArtworkUrl
+                val slotTitle = if (target.videoId == trackId) currentTitle else frozenTitle
+                val slotIsVideo = target.videoId == trackId && currentIsVideo
+                val slotVideoError = target.videoId == trackId && currentVideoError
+                val slotBeatScale = if (target.videoId == trackId) currentBeatScale else 1f
+                val slotCacheKey = remember(target.videoId, slotArtworkUrl) {
+                    slotArtworkUrl.takeIf { it.isNotBlank() }?.let { "${upgradeArtworkUrl(it, 1080)}_hero_edge_bleed" }
                 }
-                if (slotCacheKey != null && previousCacheKey != slotCacheKey) {
-                    previousCacheKey = slotCacheKey
+                var previousCacheKey by remember(target.videoId) { mutableStateOf(slotCacheKey) }
+                SideEffect {
+                    if (target.videoId == trackId) {
+                        if (frozenArtworkUrl != currentArtworkUrl) frozenArtworkUrl = currentArtworkUrl
+                        if (frozenTitle != currentTitle) frozenTitle = currentTitle
+                    }
+                    if (slotCacheKey != null && previousCacheKey != slotCacheKey) {
+                        previousCacheKey = slotCacheKey
+                    }
                 }
-            }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                 if (slotIsVideo && !slotVideoError) {
                     val activePlayer by SdMusicPlaybackService.activePlayerFlow.collectAsStateWithLifecycle()
                     AndroidView(
@@ -2216,6 +2231,7 @@ private fun ApplePlayerCoverStage(
                             .size(84.dp)
                             .align(Alignment.Center)
                     )
+                }
                 }
             }
         }
