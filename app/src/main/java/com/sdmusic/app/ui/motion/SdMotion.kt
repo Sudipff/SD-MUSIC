@@ -77,6 +77,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -512,6 +513,17 @@ fun SdAnimatedAlertDialog(
                 )
                 win.setBackgroundDrawableResource(android.R.color.transparent)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching {
+                        val attrs = win.attributes
+                        val hostMode = (context as? android.app.Activity)?.window?.attributes?.layoutInDisplayCutoutMode
+                            ?: WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        if (attrs.layoutInDisplayCutoutMode != hostMode) {
+                            attrs.layoutInDisplayCutoutMode = hostMode
+                            win.attributes = attrs
+                        }
+                    }
+                }
                 WindowCompat.setDecorFitsSystemWindows(win, false)
             }
             onDispose { }
@@ -547,6 +559,7 @@ fun SdAnimatedAlertDialog(
                             )
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
                             .imePadding()
+                            .clipToBounds()
                     } else {
                         Modifier
                             .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -559,36 +572,36 @@ fun SdAnimatedAlertDialog(
             val isScopedPane = paneBounds != null
             val isCompactLandscape = (isLandscape || isScopedPane) && maxHeight < 480.dp
             val dialogHPad = when {
-                isScopedPane && maxWidth < 360.dp -> 12.dp
-                isScopedPane -> 16.dp
+                isScopedPane && maxWidth < 360.dp -> 18.dp
+                isScopedPane -> 24.dp
                 maxWidth < 360.dp -> 16.dp
                 else -> 24.dp
             }
             val dialogVPad = when {
-                isScopedPane && maxHeight < 480.dp -> 12.dp
-                isScopedPane -> 18.dp
+                isScopedPane && maxHeight < 480.dp -> 18.dp
+                isScopedPane -> 24.dp
                 isLandscape && maxHeight < 480.dp -> 20.dp
                 isLandscape -> 28.dp
                 maxHeight < 480.dp -> 10.dp
                 else -> 16.dp
             }
             val dialogInnerPad = when {
-                isScopedPane && (maxWidth < 360.dp || maxHeight < 480.dp) -> 14.dp
-                isScopedPane -> 18.dp
+                isScopedPane && (maxWidth < 360.dp || maxHeight < 480.dp) -> 12.dp
+                isScopedPane -> 16.dp
                 isCompactLandscape -> 16.dp
                 isLandscape -> 22.dp
                 maxWidth < 360.dp || maxHeight < 480.dp -> 18.dp
                 else -> 24.dp
             }
-            val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(200.dp)
-            val dialogMinWidth = minOf(if (isScopedPane) 240.dp else 280.dp, availableWidth)
+            val availableWidth = (maxWidth - dialogHPad * 2).coerceAtLeast(180.dp)
+            val dialogMinWidth = minOf(if (isScopedPane) 220.dp else 280.dp, availableWidth)
             val dialogMaxWidth = when {
-                isScopedPane -> minOf(420.dp, availableWidth)
+                isScopedPane -> minOf(380.dp, (maxWidth * 0.86f).coerceAtLeast(dialogMinWidth), availableWidth)
                 isLandscape -> minOf(420.dp, (maxWidth * 0.62f).coerceAtLeast(dialogMinWidth), availableWidth)
                 else -> minOf(560.dp, availableWidth)
             }
             val dialogMaxHeight = when {
-                isScopedPane -> (maxHeight - dialogVPad * 2).coerceAtLeast(160.dp)
+                isScopedPane -> minOf(maxHeight - dialogVPad * 2, maxHeight * 0.82f).coerceAtLeast(160.dp)
                 isLandscape -> minOf(maxHeight - dialogVPad * 2, maxHeight * 0.80f).coerceAtLeast(180.dp)
                 else -> (maxHeight - dialogVPad * 2).coerceAtLeast(180.dp)
             }
@@ -687,8 +700,10 @@ fun SdAnimatedAlertDialog(
                                                 .fillMaxWidth()
                                                 .padding(
                                                     bottom = when {
+                                                        text != null && isScopedPane && isCompactLandscape -> 6.dp
                                                         text != null && isCompactLandscape -> 8.dp
                                                         text != null -> 12.dp
+                                                        isScopedPane && isCompactLandscape -> 8.dp
                                                         isCompactLandscape -> 12.dp
                                                         else -> 20.dp
                                                     }
@@ -707,7 +722,13 @@ fun SdAnimatedAlertDialog(
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
                                                 .verticalScroll(rememberScrollState())
-                                                .padding(bottom = if (isCompactLandscape) 12.dp else 20.dp)
+                                                .padding(
+                                                    bottom = when {
+                                                        isScopedPane && isCompactLandscape -> 8.dp
+                                                        isCompactLandscape -> 12.dp
+                                                        else -> 20.dp
+                                                    }
+                                                )
                                         ) {
                                             text()
                                         }
@@ -718,8 +739,8 @@ fun SdAnimatedAlertDialog(
                                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
                                     ProvideTextStyle(MaterialTheme.typography.labelLarge) {
                                         FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(if (isScopedPane && isCompactLandscape) 6.dp else 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(if (isScopedPane && isCompactLandscape) 4.dp else 8.dp)
                                         ) {
                                             dismissButton?.invoke()
                                             confirmButton()

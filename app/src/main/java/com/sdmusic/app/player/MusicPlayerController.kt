@@ -1502,7 +1502,7 @@ class MusicPlayerController(
             (player.playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)
 
         val rawPosMs = when {
-            playerMatchesActive -> max(0L, player!!.currentPosition)
+            player != null && playerMatchesActive -> max(0L, player.currentPosition)
             pendingRestoredPositionMs > 0L -> pendingRestoredPositionMs
             else -> (_progressState.value.currentTimeSec * 1000.0).toLong().coerceAtLeast(0L)
         }
@@ -2361,7 +2361,7 @@ class MusicPlayerController(
             inspect.currentMediaItem?.mediaId == activeId &&
             (inspect.playbackState != Player.STATE_IDLE || inspect.mediaItemCount > 0)
         return when {
-            playerMatches -> max(0L, inspect!!.currentPosition)
+            inspect != null && playerMatches -> max(0L, inspect.currentPosition)
             pendingRestoredPositionMs > 0L -> pendingRestoredPositionMs
             else -> (_progressState.value.currentTimeSec * 1000.0).toLong().coerceAtLeast(0L)
         }
@@ -2374,8 +2374,8 @@ class MusicPlayerController(
         val playerMatches = inspect != null &&
             activeId != null &&
             inspect.currentMediaItem?.mediaId == activeId
-        if (playerMatches) {
-            if (inspect!!.isPlaying) return true
+        if (inspect != null && playerMatches) {
+            if (inspect.isPlaying) return true
             if (inspect.playWhenReady && inspect.playbackState == Player.STATE_BUFFERING) return true
         }
         return st.isPlaying || (expectingAutoPlay && !userPausedPlayback && (st.streamLoading || st.isBuffering))
@@ -3133,9 +3133,10 @@ class MusicPlayerController(
                     it.copy(durationSec = max(it.durationSec, (details?.durationSeconds ?: 0).toDouble()))
                 }
                 val currentQueueSize = _state.value.queue.size
-                val relatedTracks = if (currentQueueSize <= 1 && !details?.related.isNullOrEmpty()) {
+                val related = details?.related
+                val relatedTracks = if (currentQueueSize <= 1 && !related.isNullOrEmpty()) {
                     withContext(Dispatchers.Default) {
-                        details!!.related.mapNotNull { it.toQueueTrack() }
+                        related.mapNotNull { it.toQueueTrack() }
                             .filter { isTrackHidden?.invoke(it.videoId) != true }
                     }
                 } else {
@@ -4865,9 +4866,9 @@ class MusicPlayerController(
                 } else {
                     null
                 }
-                if (localOfflineUri != null || localDeviceUri != null) {
+                val localUri = localOfflineUri ?: localDeviceUri
+                if (localUri != null) {
                     if (shouldPrequeueInPlayer && canPrequeueNextTrack()) {
-                        val localUri = localOfflineUri ?: localDeviceUri!!
                         val localMime = when {
                             localOfflineFile != null -> sniffAudioMimeType(localOfflineFile)
                             localOfflineUri != null -> MediaStoreVault.sniffMimeType(context, localOfflineUri)
@@ -5577,7 +5578,8 @@ class MusicPlayerController(
                         val candidateSeedIds = buildList {
                             add(active.videoId)
                             if (q.size > 1) {
-                                add(q[(st.currentTrackIndex - 1 + q.size) % q.size].videoId)
+                                val safeIdx = st.currentTrackIndex.coerceIn(0, q.lastIndex)
+                                add(q[(safeIdx - 1 + q.size) % q.size].videoId)
                             }
                         }.distinct()
                         val playlistIntent = activePlaylistIntent?.takeIf { it.hasConstraints }
@@ -5849,10 +5851,12 @@ class MusicPlayerController(
         val playerMatchesTrack = player != null &&
             player.currentMediaItem?.mediaId == track.videoId &&
             (player.playbackState != Player.STATE_IDLE || player.mediaItemCount > 0)
-        val playerDurMs = if (playerMatchesTrack) player!!.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L else 0L
-        val playerPosMs = if (playerMatchesTrack) max(0L, player!!.currentPosition) else 0L
-        val isAtOrNearEnd = playerMatchesTrack && (
-            player!!.playbackState == Player.STATE_ENDED ||
+        val playerDurMs = if (player != null && playerMatchesTrack) {
+            player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        } else 0L
+        val playerPosMs = if (player != null && playerMatchesTrack) max(0L, player.currentPosition) else 0L
+        val isAtOrNearEnd = player != null && playerMatchesTrack && (
+            player.playbackState == Player.STATE_ENDED ||
                 (playerDurMs > 0L && playerPosMs >= playerDurMs - 1_500L)
             )
         val resumePositionMs = when {
@@ -5880,12 +5884,13 @@ class MusicPlayerController(
         val active = st.activeTrack
         val activeFailed = active != null && active.videoId in failedIds
 
-        if (activeFailed) {
+        if (active != null && activeFailed) {
             val isActivelyHealthy = (st.isPlaying || st.isPlayableReady) && st.playbackError == null
             if (isActivelyHealthy) {
-                val keptQueue = oldQueue.filter { it.videoId == active!!.videoId || it.videoId !in failedIds }
+                val activeId = active.videoId
+                val keptQueue = oldQueue.filter { it.videoId == activeId || it.videoId !in failedIds }
                 if (keptQueue.size != oldQueue.size) {
-                    val newIndex = keptQueue.indexOfFirst { it.videoId == active!!.videoId }.coerceAtLeast(0)
+                    val newIndex = keptQueue.indexOfFirst { it.videoId == activeId }.coerceAtLeast(0)
                     _state.update { current ->
                         current.copy(queue = keptQueue, currentTrackIndex = newIndex)
                     }

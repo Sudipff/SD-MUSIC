@@ -770,15 +770,33 @@ class MusicViewModel(
         }
     }
 
+    private var updateCheckJob: Job? = null
+    @Volatile
+    private var lastManualUpdateTapMs: Long = 0L
+
     fun checkForAppUpdate(isManual: Boolean = true) {
-        if (!networkMonitor.checkCurrentConnectivity()) {
-            if (isManual) showErrorNotice("You're offline")
+        if (updateCheckJob?.isActive == true) return
+        val nowMs = System.currentTimeMillis()
+        if (isManual && lastManualUpdateTapMs > 0L && (nowMs - lastManualUpdateTapMs) < 1_500L) {
             return
         }
-        viewModelScope.launch(vmErrorHandler) {
+        if (isManual) {
+            lastManualUpdateTapMs = nowMs
+        }
+        updateCheckJob = viewModelScope.launch(vmErrorHandler) {
+            val isOnline = withContext(Dispatchers.IO) { networkMonitor.checkCurrentConnectivity() }
+            if (!isOnline) {
+                if (isManual) showErrorNotice("You're offline")
+                return@launch
+            }
             when (val result = appUpdateManager.checkForUpdate(isManual = isManual)) {
                 is AppUpdateStatus.Available -> {
-                    appNotificationStore.recordReleaseAvailable(result.manifest)
+                    val alreadyRecorded = appNotificationStore.state.value.items.any {
+                        it.id == "release_${result.manifest.versionName.trim().removePrefix("v").removePrefix("V")}"
+                    }
+                    if (!alreadyRecorded) {
+                        appNotificationStore.recordReleaseAvailable(result.manifest)
+                    }
                 }
                 is AppUpdateStatus.UpToDate -> {
                     if (isManual) showNotice("Up to date (v${result.currentVersionName})")
@@ -1894,7 +1912,15 @@ class MusicViewModel(
             durationSeconds = finalResponse.durationSeconds,
             thumbnail = finalResponse.thumbnail
         )
-        val firstOpt = finalResponse.streams.first()
+        val firstOpt = finalResponse.streams.firstOrNull() ?: run {
+            _gaanaState.update {
+                it.copy(
+                    isResolvingStream = false,
+                    lastError = gaanaErrorNote ?: "No playable stream available"
+                )
+            }
+            return
+        }
         _gaanaState.update {
             it.copy(
                 isResolvingStream = false,
@@ -2508,7 +2534,8 @@ class MusicViewModel(
                     reason = error?.message,
                     errorCode = error?.code?.name
                 )
-                if (GlobalTrackHealthDoc.isGenuineGlobalUnplayableFailure(error, isOnline = true) &&
+                if (error != null &&
+                    GlobalTrackHealthDoc.isGenuineGlobalUnplayableFailure(error, isOnline = true) &&
                     sessionReportedGlobalIds.add(vid)
                 ) {
                     firestoreUserDataRepository.recordGlobalUnplayableVote(
@@ -2516,7 +2543,7 @@ class MusicViewModel(
                         videoId = vid,
                         title = track.title,
                         artist = track.artist,
-                        errorCode = error!!.code.name,
+                        errorCode = error.code.name,
                         reason = error.message
                     )
                 }
@@ -5371,8 +5398,13 @@ class MusicViewModel(
     }
 
     fun openDownloadsSection() {
+        val nextToken = maxOf(_libraryFocusTarget.value.token, _openDownloadsToken.value) + 1
+        _libraryFocusTarget.value = LibraryFocusTarget(
+            filter = LibraryFilter.DOWNLOADS,
+            token = nextToken
+        )
+        _openDownloadsToken.value = nextToken
         selectRootTab(MusicScreen.Library)
-        _openDownloadsToken.update { it + 1 }
     }
 
     fun openPlayingTrackSourcePlaylist() {

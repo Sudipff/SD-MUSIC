@@ -1095,10 +1095,11 @@ class FirestoreUserDataRepository(
                     } else {
                         val nextUids = existingUids + uid
                         val willBlock = nextUids.size >= GlobalTrackHealthDoc.BLOCK_THRESHOLD
+                        val existingBlockedAt = doc?.blockedAtMs ?: 0L
                         val nextBlockedAt = when {
-                            willBlock && (doc?.blockedAtMs ?: 0L) > 0L -> doc!!.blockedAtMs
+                            willBlock && existingBlockedAt > 0L -> existingBlockedAt
                             willBlock -> reportedAtMs.coerceAtLeast(1L)
-                            else -> doc?.blockedAtMs ?: 0L
+                            else -> existingBlockedAt
                         }
                         tx.update(
                             summaryRef,

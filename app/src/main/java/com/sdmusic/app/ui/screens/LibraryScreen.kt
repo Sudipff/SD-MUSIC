@@ -169,28 +169,37 @@ fun LibraryScreen(
     var selectedFilterName by rememberSaveable { mutableStateOf(libraryFocusTarget.filter.name) }
     val selectedFilter = LibraryFilter.entries.firstOrNull { it.name == selectedFilterName } ?: LibraryFilter.PLAYLISTS
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastHandledOpenDownloadsToken by rememberSaveable { mutableIntStateOf(0) }
+    var lastHandledFocusToken by rememberSaveable { mutableIntStateOf(0) }
+    var pendingProgrammaticFilterName by remember { mutableStateOf<String?>(null) }
+    var pendingSnapToFilter by remember { mutableStateOf(false) }
+    var pendingCollectionScrollToken by remember { mutableIntStateOf(0) }
+    var lastHandledCollectionScrollToken by remember { mutableIntStateOf(0) }
     LaunchedEffect(openDownloadsToken) {
-        if (openDownloadsToken > 0) {
+        if (openDownloadsToken > 0 && openDownloadsToken != lastHandledOpenDownloadsToken) {
+            lastHandledOpenDownloadsToken = openDownloadsToken
             selectedFilterName = LibraryFilter.DOWNLOADS.name
+            pendingProgrammaticFilterName = LibraryFilter.DOWNLOADS.name
+            pendingSnapToFilter = true
             openPlaylistId = null
             if (youTubeState.selectedPlaylist != null) {
                 onCloseYouTubePlaylist()
             }
         }
     }
-    var lastHandledFocusToken by remember { mutableIntStateOf(0) }
-    var pendingCollectionScrollToken by remember { mutableIntStateOf(0) }
-    var lastHandledCollectionScrollToken by remember { mutableIntStateOf(0) }
     LaunchedEffect(libraryFocusTarget.token) {
         if (libraryFocusTarget.token > 0 && libraryFocusTarget.token != lastHandledFocusToken) {
             lastHandledFocusToken = libraryFocusTarget.token
             selectedFilterName = libraryFocusTarget.filter.name
+            pendingProgrammaticFilterName = libraryFocusTarget.filter.name
+            pendingSnapToFilter = true
             openPlaylistId = libraryFocusTarget.userPlaylistId
             if (!libraryFocusTarget.keepYouTubePlaylistOpen && youTubeState.selectedPlaylist != null) {
                 onCloseYouTubePlaylist()
             }
             if (libraryFocusTarget.userPlaylistId == null &&
-                !libraryFocusTarget.keepYouTubePlaylistOpen
+                !libraryFocusTarget.keepYouTubePlaylistOpen &&
+                !libraryFocusTarget.targetVideoId.isNullOrBlank()
             ) {
                 pendingCollectionScrollToken = libraryFocusTarget.token
             }
@@ -232,14 +241,16 @@ fun LibraryScreen(
         failedVideoIds - libraryState.offlineIds
     }
     val visiblePlaylists = remember(libraryState.playlists, hiddenIds) {
-        if (hiddenIds.isEmpty()) libraryState.playlists
-        else libraryState.playlists.map { pl ->
+        val base = libraryState.playlists.distinctBy { it.id }
+        if (hiddenIds.isEmpty()) base
+        else base.map { pl ->
             pl.copy(tracks = pl.tracks.filter { it.videoId !in hiddenIds })
         }
     }
     val visibleLikedTracks = remember(libraryState.likedTracks, hiddenIds) {
-        if (hiddenIds.isEmpty()) libraryState.likedTracks
-        else libraryState.likedTracks.filter { it.videoId !in hiddenIds }
+        val base = libraryState.likedTracks.distinctBy { it.videoId }
+        if (hiddenIds.isEmpty()) base
+        else base.filter { it.videoId !in hiddenIds }
     }
     val visibleHistory = remember(libraryState.history, hiddenIds) {
         val filtered = if (hiddenIds.isEmpty()) libraryState.history
@@ -421,14 +432,37 @@ fun LibraryScreen(
             )
             LaunchedEffect(pagerState.settledPage) {
                 val filterAtPage = LibraryFilter.entries.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+                val pending = pendingProgrammaticFilterName
+                if (pending != null) {
+                    if (filterAtPage.name == pending) {
+                        pendingProgrammaticFilterName = null
+                        pendingSnapToFilter = false
+                    }
+                    return@LaunchedEffect
+                }
                 if (selectedFilterName != filterAtPage.name) {
                     selectedFilterName = filterAtPage.name
                 }
             }
-            LaunchedEffect(selectedFilterName) {
+            LaunchedEffect(selectedFilterName, pendingProgrammaticFilterName) {
                 val targetIdx = LibraryFilter.entries.indexOfFirst { it.name == selectedFilterName }.coerceAtLeast(0)
-                if (pagerState.currentPage != targetIdx && !pagerState.isScrollInProgress) {
-                    pagerState.animateScrollToPage(targetIdx)
+                val isProgrammatic = pendingProgrammaticFilterName == selectedFilterName
+                if (pagerState.currentPage != targetIdx) {
+                    try {
+                        if (isProgrammatic && pendingSnapToFilter) {
+                            pagerState.scrollToPage(targetIdx)
+                        } else if (isProgrammatic || !pagerState.isScrollInProgress) {
+                            pagerState.animateScrollToPage(targetIdx)
+                        }
+                    } finally {
+                        if (pendingProgrammaticFilterName == selectedFilterName) {
+                            pendingProgrammaticFilterName = null
+                            pendingSnapToFilter = false
+                        }
+                    }
+                } else if (isProgrammatic && pagerState.settledPage == targetIdx) {
+                    pendingProgrammaticFilterName = null
+                    pendingSnapToFilter = false
                 }
                 filterRowState.animateScrollToItem(targetIdx)
             }
@@ -889,7 +923,7 @@ fun LibraryScreen(
                                 }
                             }
                         } else {
-                            items(libraryState.offlineTracks, key = { "dl_${it.track.videoId}" }) { item ->
+                            itemsIndexed(libraryState.offlineTracks, key = { idx, item -> "dl_${item.track.videoId}_$idx" }) { _, item ->
                                 val idx = offlineQueue.indexOfFirst { it.videoId == item.track.videoId }.coerceAtLeast(0)
                                 val sizeLabel = formatAudioFileSize(item.sizeBytes).ifBlank { "0 KB" }
                                 val isSelected = item.track.videoId in selectedDownloadIdSet
@@ -1135,10 +1169,8 @@ fun LibraryScreen(
                                     .clip(CircleShape)
                                     .clickable(role = Role.Tab) {
                                         selectedFilterName = filter.name
-                                        val targetIdx = LibraryFilter.entries.indexOf(filter)
-                                        coroutineScope.launch {
-                                            pagerState.animateScrollToPage(targetIdx)
-                                        }
+                                        pendingProgrammaticFilterName = filter.name
+                                        pendingSnapToFilter = false
                                     }
                                     .testTag("library_filter_${filter.name.lowercase()}"),
                                 contentAlignment = Alignment.Center

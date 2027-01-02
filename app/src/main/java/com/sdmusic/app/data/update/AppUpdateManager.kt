@@ -40,6 +40,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class AppVersionManifest(
@@ -153,6 +154,11 @@ class AppUpdateManager(
     private var cachedRecentReleases: List<AppReleaseSummary> = emptyList()
     @Volatile
     private var cachedRecentReleasesAtMs: Long = 0L
+    private val checkInFlight = AtomicBoolean(false)
+    @Volatile
+    private var lastManualCheckAtMs: Long = 0L
+    @Volatile
+    private var rateLimitedUntilMs: Long = 0L
 
     var onInAppDownloadCompleteNotice: ((AppVersionManifest) -> Unit)? = null
     var onDownloadFailedNotice: ((String) -> Unit)? = null
@@ -166,7 +172,7 @@ class AppUpdateManager(
     val uiState: StateFlow<AppUpdateUiState> = _uiState.asStateFlow()
 
     init {
-        restoreSavedUpdateIfValid()
+        runCatching { restoreSavedUpdateIfValid() }
     }
 
     fun setAppForegroundState(inForeground: Boolean) {
@@ -232,161 +238,199 @@ class AppUpdateManager(
     suspend fun checkForUpdate(isManual: Boolean = false): AppUpdateStatus {
         val currentState = _uiState.value
         val currentStatus = currentState.status
-        if (currentStatus is AppUpdateStatus.Checking) return currentStatus
         if (currentStatus is AppUpdateStatus.Downloading) {
             if (isManual) {
                 _uiState.update { it.copy(showDownloadDialog = true, isDownloadingInBackground = false) }
             }
             return currentStatus
         }
-        val activeEndpoint = currentVersionFileUrl()
-        if (currentStatus is AppUpdateStatus.ReadyToInstall) {
-            val fileExists = File(currentStatus.apkFilePath).let { it.exists() && it.length() > 0L }
-            if (fileExists) {
-                val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
-                if (safeEndpoint != null) {
-                    val newerManifest = try {
-                        withContext(Dispatchers.IO) { fetchVersionManifestWithFallback(safeEndpoint) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
+        if (!checkInFlight.compareAndSet(false, true)) {
+            return _uiState.value.status
+        }
+        try {
+            val nowMs = System.currentTimeMillis()
+            if (isManual && nowMs < rateLimitedUntilMs) {
+                val err = AppUpdateStatus.Error("Too many update checks. Please wait a minute and try again.")
+                _uiState.update { it.copy(status = err, lastCheckFailedAtMs = nowMs) }
+                return err
+            }
+            if (isManual &&
+                lastManualCheckAtMs > 0L &&
+                (nowMs - lastManualCheckAtMs) < MANUAL_CHECK_COOLDOWN_MS &&
+                currentStatus !is AppUpdateStatus.Idle
+            ) {
+                return currentStatus
+            }
+            if (isManual) {
+                lastManualCheckAtMs = nowMs
+            }
+
+            val activeEndpoint = currentVersionFileUrl()
+            if (currentStatus is AppUpdateStatus.ReadyToInstall) {
+                val fileExists = runCatching {
+                    File(currentStatus.apkFilePath).let { it.exists() && it.length() > 0L }
+                }.getOrDefault(false)
+                if (fileExists) {
+                    val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
+                    if (safeEndpoint != null && nowMs >= rateLimitedUntilMs) {
+                        val newerManifest = try {
+                            withContext(Dispatchers.IO) { fetchVersionManifestWithFallback(safeEndpoint) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (e is HttpRateLimitOrServerException) {
+                                rateLimitedUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
+                            }
+                            null
+                        }
+                        if (newerManifest != null && isNewerVersion(
+                                remoteCode = newerManifest.versionCode,
+                                remoteName = newerManifest.versionName,
+                                localCode = currentStatus.manifest.versionCode,
+                                localName = currentStatus.manifest.versionName
+                            )
+                        ) {
+                            val effectiveMandatory = newerManifest.mandatory ||
+                                (newerManifest.minSupportedVersionCode > 0 && currentVersionCode < newerManifest.minSupportedVersionCode)
+                            val resolvedNewer = newerManifest.copy(mandatory = effectiveMandatory)
+                            val suppressedForSession = !isManual &&
+                                !resolvedNewer.mandatory &&
+                                dismissedLaterVersionInSession == resolvedNewer.versionName
+                            val status = AppUpdateStatus.Available(resolvedNewer)
+                            _uiState.update {
+                                it.copy(
+                                    status = status,
+                                    showUpdateDialog = !suppressedForSession,
+                                    showReadyToInstallDialog = false,
+                                    showHomeInstallBanner = false,
+                                    showRestartDialog = false,
+                                    lastCheckedAtMs = System.currentTimeMillis()
+                                )
+                            }
+                            return status
+                        }
                     }
-                    if (newerManifest != null && isNewerVersion(
-                            remoteCode = newerManifest.versionCode,
-                            remoteName = newerManifest.versionName,
-                            localCode = currentStatus.manifest.versionCode,
-                            localName = currentStatus.manifest.versionName
+                    if (isManual) {
+                        _uiState.update { it.copy(showReadyToInstallDialog = true, showUpdateDialog = false) }
+                    }
+                    return currentStatus
+                } else {
+                    appCtx?.let { runCatching { clearSavedDownloadPrefs(it) } }
+                }
+            }
+            if (!isManual && currentStatus is AppUpdateStatus.ReadyToRestart) {
+                _uiState.update { it.copy(showRestartDialog = true) }
+                return currentStatus
+            }
+
+            val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
+            if (safeEndpoint == null) {
+                val err = AppUpdateStatus.Error("Invalid update endpoint configuration.")
+                if (isManual) {
+                    _uiState.update { it.copy(status = err, lastCheckFailedAtMs = System.currentTimeMillis()) }
+                }
+                return err
+            }
+
+            _uiState.update { it.copy(status = AppUpdateStatus.Checking) }
+
+            return try {
+                val manifest = withContext(Dispatchers.IO) {
+                    fetchVersionManifestWithFallback(safeEndpoint)
+                }
+                val now = System.currentTimeMillis()
+                val updateAvailable = isNewerVersion(
+                    remoteCode = manifest.versionCode,
+                    remoteName = manifest.versionName,
+                    localCode = currentVersionCode,
+                    localName = currentVersionName
+                )
+
+                if (updateAvailable) {
+                    val effectiveMandatory = manifest.mandatory ||
+                        (manifest.minSupportedVersionCode > 0 && currentVersionCode < manifest.minSupportedVersionCode)
+                    val resolvedManifest = manifest.copy(mandatory = effectiveMandatory)
+
+                    // Check if this exact version is already downloaded cleanly on disk.
+                    val preDownloaded = runCatching { findExistingDownloadedApk(resolvedManifest) }.getOrNull()
+                    if (preDownloaded != null) {
+                        val readyStatus = AppUpdateStatus.ReadyToInstall(
+                            manifest = resolvedManifest,
+                            apkFilePath = preDownloaded.absolutePath,
+                            fileSizeBytes = preDownloaded.length()
                         )
-                    ) {
-                        val effectiveMandatory = newerManifest.mandatory ||
-                            (newerManifest.minSupportedVersionCode > 0 && currentVersionCode < newerManifest.minSupportedVersionCode)
-                        val resolvedNewer = newerManifest.copy(mandatory = effectiveMandatory)
-                        val suppressedForSession = !isManual &&
-                            !resolvedNewer.mandatory &&
-                            dismissedLaterVersionInSession == resolvedNewer.versionName
-                        val status = AppUpdateStatus.Available(resolvedNewer)
+                        appCtx?.let { runCatching { saveDownloadedMetadata(it, resolvedManifest, preDownloaded) } }
                         _uiState.update {
                             it.copy(
-                                status = status,
-                                showUpdateDialog = !suppressedForSession,
-                                showReadyToInstallDialog = false,
-                                showHomeInstallBanner = false,
+                                status = readyStatus,
+                                showUpdateDialog = false,
+                                showDownloadDialog = false,
+                                showReadyToInstallDialog = isManual,
+                                showHomeInstallBanner = true,
                                 showRestartDialog = false,
-                                lastCheckedAtMs = System.currentTimeMillis()
+                                lastCheckedAtMs = now,
+                                lastCheckFailedAtMs = null
                             )
                         }
-                        return status
+                        return readyStatus
                     }
-                }
-                if (isManual) {
-                    _uiState.update { it.copy(showReadyToInstallDialog = true, showUpdateDialog = false) }
-                }
-                return currentStatus
-            } else {
-                appCtx?.let { clearSavedDownloadPrefs(it) }
-            }
-        }
-        if (!isManual && currentStatus is AppUpdateStatus.ReadyToRestart) {
-            _uiState.update { it.copy(showRestartDialog = true) }
-            return currentStatus
-        }
 
-        val safeEndpoint = validateSafeHttpsUrl(activeEndpoint)
-        if (safeEndpoint == null) {
-            val err = AppUpdateStatus.Error("Invalid update endpoint configuration.")
-            if (isManual) {
-                _uiState.update { it.copy(status = err, lastCheckFailedAtMs = System.currentTimeMillis()) }
-            }
-            return err
-        }
-
-        _uiState.update { it.copy(status = AppUpdateStatus.Checking) }
-
-        return try {
-            val manifest = withContext(Dispatchers.IO) {
-                fetchVersionManifestWithFallback(safeEndpoint)
-            }
-            val now = System.currentTimeMillis()
-            val updateAvailable = isNewerVersion(
-                remoteCode = manifest.versionCode,
-                remoteName = manifest.versionName,
-                localCode = currentVersionCode,
-                localName = currentVersionName
-            )
-
-            if (updateAvailable) {
-                val effectiveMandatory = manifest.mandatory ||
-                    (manifest.minSupportedVersionCode > 0 && currentVersionCode < manifest.minSupportedVersionCode)
-                val resolvedManifest = manifest.copy(mandatory = effectiveMandatory)
-
-                // Check if this exact version is already downloaded cleanly on disk.
-                val preDownloaded = findExistingDownloadedApk(resolvedManifest)
-                if (preDownloaded != null) {
-                    val readyStatus = AppUpdateStatus.ReadyToInstall(
-                        manifest = resolvedManifest,
-                        apkFilePath = preDownloaded.absolutePath,
-                        fileSizeBytes = preDownloaded.length()
-                    )
-                    appCtx?.let { saveDownloadedMetadata(it, resolvedManifest, preDownloaded) }
+                    val suppressedForSession = !isManual &&
+                        !resolvedManifest.mandatory &&
+                        dismissedLaterVersionInSession == resolvedManifest.versionName
+                    val status = AppUpdateStatus.Available(resolvedManifest)
                     _uiState.update {
                         it.copy(
-                            status = readyStatus,
-                            showUpdateDialog = false,
-                            showDownloadDialog = false,
-                            showReadyToInstallDialog = isManual,
-                            showHomeInstallBanner = true,
+                            status = status,
+                            showUpdateDialog = !suppressedForSession,
                             showRestartDialog = false,
                             lastCheckedAtMs = now,
                             lastCheckFailedAtMs = null
                         )
                     }
-                    return readyStatus
+                    if (!isAppInForeground) {
+                        notifyNewReleaseIfNeeded(resolvedManifest)
+                    }
+                    status
+                } else {
+                    val status = AppUpdateStatus.UpToDate(currentVersionName)
+                    _uiState.update {
+                        it.copy(
+                            status = status,
+                            showUpdateDialog = false,
+                            showReadyToInstallDialog = false,
+                            showHomeInstallBanner = false,
+                            lastCheckedAtMs = now,
+                            lastCheckFailedAtMs = null
+                        )
+                    }
+                    status
                 }
-
-                val suppressedForSession = !isManual &&
-                    !resolvedManifest.mandatory &&
-                    dismissedLaterVersionInSession == resolvedManifest.versionName
-                val status = AppUpdateStatus.Available(resolvedManifest)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is HttpRateLimitOrServerException) {
+                    rateLimitedUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
+                }
+                val message = e.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
+                val status = AppUpdateStatus.Error(message)
                 _uiState.update {
                     it.copy(
-                        status = status,
-                        showUpdateDialog = !suppressedForSession,
-                        showRestartDialog = false,
-                        lastCheckedAtMs = now,
-                        lastCheckFailedAtMs = null
-                    )
-                }
-                if (!isAppInForeground) {
-                    notifyNewReleaseIfNeeded(resolvedManifest)
-                }
-                status
-            } else {
-                val status = AppUpdateStatus.UpToDate(currentVersionName)
-                _uiState.update {
-                    it.copy(
-                        status = status,
-                        showUpdateDialog = false,
-                        showReadyToInstallDialog = false,
-                        showHomeInstallBanner = false,
-                        lastCheckedAtMs = now,
-                        lastCheckFailedAtMs = null
+                        status = if (isManual) status else it.status.takeUnless { s -> s is AppUpdateStatus.Checking } ?: AppUpdateStatus.Idle,
+                        lastCheckFailedAtMs = System.currentTimeMillis()
                     )
                 }
                 status
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val message = e.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
-            val status = AppUpdateStatus.Error(message)
-            _uiState.update {
-                it.copy(
-                    status = if (isManual) status else it.status.takeUnless { s -> s is AppUpdateStatus.Checking } ?: AppUpdateStatus.Idle,
-                    lastCheckFailedAtMs = System.currentTimeMillis()
-                )
+        } finally {
+            checkInFlight.set(false)
+            _uiState.update { cur ->
+                if (cur.status is AppUpdateStatus.Checking) {
+                    cur.copy(status = AppUpdateStatus.Idle)
+                } else {
+                    cur
+                }
             }
-            status
         }
     }
 
@@ -1417,7 +1461,7 @@ class AppUpdateManager(
             "https://api.github.com/repos/Sudipff/SD-MUSIC/releases/latest"
         const val UPDATE_NOTIFICATION_CHANNEL_ID = "sd_music_app_updates"
         const val UPDATE_NOTIFICATION_ID = 1002
-        const val NEW_RELEASE_NOTIFICATION_ID = 1003
+        const val NEW_RELEASE_NOTIFICATION_ID = 1004
         const val EXTRA_OPEN_APP_UPDATE_INSTALL = "com.sdmusic.app.EXTRA_OPEN_APP_UPDATE_INSTALL"
         const val EXTRA_OPEN_APP_UPDATE_PROMPT = "com.sdmusic.app.EXTRA_OPEN_APP_UPDATE_PROMPT"
         const val EXTRA_JUST_UPDATED = "com.sdmusic.app.EXTRA_JUST_UPDATED"
@@ -1437,6 +1481,8 @@ class AppUpdateManager(
         private const val MAX_MANIFEST_BYTES = 256L * 1024L
         private const val MAX_VERSION_NAME_LEN = 32
         private const val MAX_RELEASE_NOTES_LEN = 1_200
+        private const val MANUAL_CHECK_COOLDOWN_MS = 5_000L
+        private const val RATE_LIMIT_BACKOFF_MS = 60_000L
         private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
         private val VERSION_CODE_BODY_REGEX = Regex("(?:versionCode|version_code)\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
         private val VERSION_CODE_LINE_REGEX = Regex("^(?:\\*{1,2})?(?:versionCode|version_code)(?:\\*{1,2})?\\s*[:=]\\s*\\d+(?:\\*{1,2})?$", RegexOption.IGNORE_CASE)
@@ -1654,7 +1700,7 @@ class AppUpdateManager(
                 val restartIntent = Intent.makeRestartActivityTask(launchIntent.component).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 }
-                activity.startActivity(restartIntent)
+                runCatching { activity.startActivity(restartIntent) }
             }
             activity.finishAffinity()
         }

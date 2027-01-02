@@ -1251,7 +1251,7 @@ class MusicApiClient(
                 continue
             }
 
-            if (browseId == null && artists.isEmpty() && !text.first().isDigit()) {
+            if (browseId == null && artists.isEmpty() && text.firstOrNull()?.isDigit() == false) {
                 artists.add(MusicArtistRef(name = text))
             }
         }
@@ -3658,7 +3658,8 @@ class MusicApiClient(
                 val rank = (if (itemTitle == normTitle) 50 else 30) +
                     (if (artistMatches) 30 else 0) -
                     min(20, durDiff / 3)
-                rank to item.videoId!!
+                val vid = item.videoId ?: return@mapNotNull null
+                rank to vid
             }
             .sortedByDescending { it.first }
             .map { it.second }
@@ -3928,11 +3929,12 @@ class MusicApiClient(
             lastErr = e.message?.take(140) ?: "Fallback search request failed"
         }.getOrDefault(emptyList())
 
+        val errText = lastErr
         val readableErr = when {
             fallback.isNotEmpty() -> null
-            !lastErr.isNullOrBlank() && lastErr!!.contains("<HTML>", ignoreCase = true) ->
+            !errText.isNullOrBlank() && errText.contains("<HTML>", ignoreCase = true) ->
                 "Blocked by Gaana WAF (HTML returned from Cloudflare Worker IP)"
-            !lastErr.isNullOrBlank() -> lastErr
+            !errText.isNullOrBlank() -> errText
             else -> "No matching songs returned by /api/search"
         }
         return GaanaSearchResult(fallback, readableErr)

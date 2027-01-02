@@ -1157,10 +1157,16 @@ internal fun StyledProgressDeck(
                             size = Size(activeW, trackH),
                             cornerRadius = CornerRadius(trackH / 2f)
                         )
+                        val thumbRadius = 7.dp.toPx()
+                        val thumbCenterX = if (size.width > thumbRadius * 2f) {
+                            activeW.coerceIn(thumbRadius, size.width - thumbRadius)
+                        } else {
+                            size.width / 2f
+                        }
                         drawCircle(
                             color = Color.White,
-                            radius = 7.dp.toPx(),
-                            center = Offset(activeW.coerceIn(7.dp.toPx(), size.width - 7.dp.toPx()), cy)
+                            radius = thumbRadius,
+                            center = Offset(thumbCenterX, cy)
                         )
                     }
                 }
@@ -1180,7 +1186,11 @@ internal fun StyledProgressDeck(
                         val gap = 6.dp.toPx()
                         val handleW = 4.5.dp.toPx()
                         val handleH = 22.dp.toPx()
-                        val thumbX = (size.width * displayedFraction).coerceIn(handleW / 2f, size.width - handleW / 2f)
+                        val thumbX = if (size.width > handleW) {
+                            (size.width * displayedFraction).coerceIn(handleW / 2f, size.width - handleW / 2f)
+                        } else {
+                            size.width / 2f
+                        }
 
                         val rightStart = (thumbX + gap).coerceAtMost(size.width)
                         if (rightStart < size.width) {
@@ -1282,7 +1292,12 @@ internal fun StyledProgressDeck(
                         }
 
                         // Glowing thumb pill
-                        val thumbPos = activeX.coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
+                        val thumbMargin = 7.dp.toPx()
+                        val thumbPos = if (size.width > thumbMargin * 2f) {
+                            activeX.coerceIn(thumbMargin, size.width - thumbMargin)
+                        } else {
+                            size.width / 2f
+                        }
                         drawCircle(
                             color = EXPRESSIVE_GLOW_END.copy(alpha = 0.35f),
                             radius = 11.dp.toPx(),

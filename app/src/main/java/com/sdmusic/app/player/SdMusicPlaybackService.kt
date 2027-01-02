@@ -523,7 +523,7 @@ open class SdMusicPlaybackService : MediaSessionService() {
 
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
             .setUserAgent(defaultUserAgent)
-        val cacheDataSourceFactory = MediaCacheProvider.createCacheDataSourceFactory(
+        val cacheDataSourceFactory = MediaCacheProvider.createSafePlaybackDataSourceFactory(
             context = this,
             upstreamHttpFactory = okHttpDataSourceFactory
         )

@@ -81,7 +81,9 @@ object StorageCacheManager {
         context: Context,
         protectedCacheKey: String?
     ): Int = withContext(Dispatchers.IO) {
-        MediaCacheProvider.clearAudioCache(context.applicationContext, protectedCacheKey)
+        runCatching {
+            MediaCacheProvider.clearAudioCache(context.applicationContext, protectedCacheKey)
+        }.getOrDefault(0)
     }
 
     @kotlin.OptIn(ExperimentalCoilApi::class)
@@ -101,7 +103,7 @@ object StorageCacheManager {
     }
 
     suspend fun clearDiscoveryCache(repository: MusicRepository) = withContext(Dispatchers.IO) {
-        repository.clearDiscoveryAndSearchCaches()
+        runCatching { repository.clearDiscoveryAndSearchCaches() }
     }
 
     suspend fun clearNetworkCache(
@@ -162,11 +164,20 @@ object StorageCacheManager {
         // Sort evictable files across discovery, image, and network caches globally by oldest first.
         val discoveryEntries = runCatching { repository.discoveryEvictableFiles() }
             .getOrDefault(emptyList())
-            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = true) }
+            .map { (file, modifiedMs) ->
+                val len = runCatching { if (file.isFile) file.length() else 0L }.getOrDefault(0L)
+                EvictableCacheEntry(file, modifiedMs, len, isDiscovery = true)
+            }
         val imageEntries = listEvictableFilesInDir(imageDir)
-            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = false) }
+            .map { (file, modifiedMs) ->
+                val len = runCatching { if (file.isFile) file.length() else 0L }.getOrDefault(0L)
+                EvictableCacheEntry(file, modifiedMs, len, isDiscovery = false)
+            }
         val networkEntries = listEvictableFilesInDir(networkDir)
-            .map { (file, modifiedMs) -> EvictableCacheEntry(file, modifiedMs, file.length(), isDiscovery = false) }
+            .map { (file, modifiedMs) ->
+                val len = runCatching { if (file.isFile) file.length() else 0L }.getOrDefault(0L)
+                EvictableCacheEntry(file, modifiedMs, len, isDiscovery = false)
+            }
 
         val sortedCandidates = (discoveryEntries + imageEntries + networkEntries)
             .sortedWith(compareBy<EvictableCacheEntry>({ it.lastModifiedMs }, { it.file.name }))

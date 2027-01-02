@@ -61,12 +61,14 @@ class YouTubeLibraryRepository(
             val result = Identity.getAuthorizationClient(context)
                 .authorize(request)
                 .await()
+            val pendingIntent = result.pendingIntent
+            val accessToken = result.accessToken
             when {
-                result.hasResolution() && result.pendingIntent != null -> {
-                    YouTubeAuthOutcome.NeedsResolution(result.pendingIntent!!.intentSender)
+                result.hasResolution() && pendingIntent != null -> {
+                    YouTubeAuthOutcome.NeedsResolution(pendingIntent.intentSender)
                 }
-                !result.accessToken.isNullOrBlank() -> {
-                    YouTubeAuthOutcome.Authorized(result.accessToken!!)
+                !accessToken.isNullOrBlank() -> {
+                    YouTubeAuthOutcome.Authorized(accessToken)
                 }
                 else -> {
                     YouTubeAuthOutcome.Failed("Google did not return a YouTube access token.")

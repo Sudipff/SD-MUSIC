@@ -34,6 +34,7 @@ import com.sdmusic.app.data.model.DownloadTask
 import com.sdmusic.app.data.model.LyricsProviderPreference
 import com.sdmusic.app.data.model.QueueTrack
 import com.sdmusic.app.data.model.UserPlaylist
+import com.sdmusic.app.ui.motion.LocalSdDialogPaneBounds
 import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
 import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.motion.SdResponsiveModalSheet
@@ -595,20 +596,25 @@ fun LyricsProviderPickerDialog(
     onSelect: (LyricsProviderPreference) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isScopedPane = LocalSdDialogPaneBounds.current != null
     SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Main Lyrics Provider", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 0.dp else 4.dp)) {
                 LyricsProviderPreference.entries.forEach { option ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(option) }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(
+                                horizontal = if (isScopedPane) 4.dp else 8.dp,
+                                vertical = if (isScopedPane) 2.dp else 10.dp
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isScopedPane) 6.dp else 10.dp)
                     ) {
                         RadioButton(
                             selected = option == selected,
@@ -616,7 +622,7 @@ fun LyricsProviderPickerDialog(
                         )
                         Text(
                             text = option.label,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = if (isScopedPane) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                             fontWeight = if (option == selected) FontWeight.Bold else FontWeight.Normal
                         )
                     }

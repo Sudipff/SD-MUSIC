@@ -886,8 +886,9 @@ fun LiquidNavigationRail(
     }
 
     val targetPalette = remember(activeTab, isDark, liveExtractedArgb, isLandscapeMode) {
-        if (isLandscapeMode && liveExtractedArgb != null) {
-            navRailPaletteFromSeedArgb(liveExtractedArgb!!, isDark)
+        val extractedArgb = liveExtractedArgb
+        if (isLandscapeMode && extractedArgb != null) {
+            navRailPaletteFromSeedArgb(extractedArgb, isDark)
         } else {
             navRailPaletteFor(activeTab, isDark)
         }

@@ -526,7 +526,7 @@ fun SdMusicApp(
                                     enteringPlayer -> SdMotion.modalPlayerEnterTransition(reducedMotion)
                                     exitingPlayer -> SdMotion.modalPlayerExitTransition(reducedMotion)
                                     isTabSwitch && !reducedMotion -> {
-                                        val dir = if (toTab!! > fromTab!!) 1 else -1
+                                        val dir = if ((toTab ?: 0) > (fromTab ?: 0)) 1 else -1
                                         (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
                                             slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { w -> (w * 0.08f * dir).toInt() } +
                                             scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
@@ -1612,6 +1612,7 @@ private fun SettingsScreenRoute(showMiniPlayer: Boolean, viewModel: MusicViewMod
     val onCheckForUpdates = remember(viewModel) {
         {
             when (viewModel.updateState.value.status) {
+                is AppUpdateStatus.Checking -> Unit
                 is AppUpdateStatus.Available,
                 is AppUpdateStatus.Downloading,
                 is AppUpdateStatus.ReadyToInstall,

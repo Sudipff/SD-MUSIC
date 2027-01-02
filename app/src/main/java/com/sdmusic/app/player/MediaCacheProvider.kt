@@ -62,7 +62,19 @@ object MediaCacheProvider {
                 databaseProvider = it
             }
             val evictor = LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES)
-            return SimpleCache(cacheDir, evictor, dbProvider).also {
+            val created = runCatching {
+                SimpleCache(cacheDir, evictor, dbProvider)
+            }.getOrElse { firstErr ->
+                Log.w(TAG, "SimpleCache init failed, resetting corrupted cache dir", firstErr)
+                runCatching {
+                    cacheDir.listFiles()?.forEach { child ->
+                        runCatching { child.deleteRecursively() }
+                    }
+                    cacheDir.mkdirs()
+                }
+                SimpleCache(cacheDir, LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES), dbProvider)
+            }
+            return created.also {
                 simpleCache = it
             }
         }
@@ -191,6 +203,19 @@ object MediaCacheProvider {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    fun createSafePlaybackDataSourceFactory(
+        context: Context,
+        upstreamHttpFactory: DataSource.Factory
+    ): DataSource.Factory {
+        val appContext = context.applicationContext
+        return runCatching {
+            createCacheDataSourceFactory(appContext, upstreamHttpFactory) as DataSource.Factory
+        }.getOrElse { err ->
+            Log.w(TAG, "Audio cache unavailable, falling back to direct streaming", err)
+            DefaultDataSource.Factory(appContext, upstreamHttpFactory)
+        }
+    }
+
     internal const val CACHE_FRAGMENT_BYTES: Long = 512L * 1024L
     internal const val FULL_TRACK_CACHE_MAX_BYTES: Long = 32L * 1024L * 1024L
 
@@ -311,7 +336,7 @@ object MediaCacheProvider {
         registerAbortHook: ((() -> Unit) -> Unit)? = null
     ): Boolean {
         if (streamUrl.isBlank() || bytesToPreload <= 0L || !shouldContinue()) return false
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return false
         val dataSpecBuilder = DataSpec.Builder()
             .setUri(Uri.parse(streamUrl))
             .setPosition(0L)
@@ -337,7 +362,12 @@ object MediaCacheProvider {
         val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
         val httpFactory = OkHttpDataSource.Factory(callFactory)
             .setUserAgent(DEFAULT_USER_AGENT)
-        val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        val cacheDataSource = runCatching {
+            createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        }.getOrNull() ?: run {
+            unregisterActiveCacheHook(registryHook)
+            return false
+        }
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
                 abortAction()
@@ -365,15 +395,17 @@ object MediaCacheProvider {
 
     fun getContiguousCachedPrefixBytes(context: Context, cacheKey: String): Long {
         if (cacheKey.isBlank()) return 0L
-        val cache = getCache(context)
-        var prefixEnd = 0L
-        for (span in cache.getCachedSpans(cacheKey)) {
-            if (!span.isCached) continue
-            if (span.position > prefixEnd) break
-            val spanEnd = span.position + span.length
-            if (spanEnd > prefixEnd) prefixEnd = spanEnd
-        }
-        return prefixEnd
+        return runCatching {
+            val cache = getCache(context)
+            var prefixEnd = 0L
+            for (span in cache.getCachedSpans(cacheKey)) {
+                if (!span.isCached) continue
+                if (span.position > prefixEnd) break
+                val spanEnd = span.position + span.length
+                if (spanEnd > prefixEnd) prefixEnd = spanEnd
+            }
+            prefixEnd
+        }.getOrDefault(0L)
     }
 
     internal fun estimateSeekByteOffset(
@@ -395,24 +427,28 @@ object MediaCacheProvider {
     ): Long {
         if (cacheKey.isBlank()) return startOffset.coerceAtLeast(0L)
         val safeStart = startOffset.coerceAtLeast(0L)
-        val cache = getCache(context)
-        var cursor = safeStart
-        for (span in cache.getCachedSpans(cacheKey)) {
-            if (!span.isCached) continue
-            val spanEnd = span.position + span.length
-            if (spanEnd <= cursor) continue
-            if (span.position > cursor) break
-            cursor = spanEnd
-        }
-        return cursor
+        return runCatching {
+            val cache = getCache(context)
+            var cursor = safeStart
+            for (span in cache.getCachedSpans(cacheKey)) {
+                if (!span.isCached) continue
+                val spanEnd = span.position + span.length
+                if (spanEnd <= cursor) continue
+                if (span.position > cursor) break
+                cursor = spanEnd
+            }
+            cursor
+        }.getOrDefault(safeStart)
     }
 
     fun isKeyFullyCached(context: Context, cacheKey: String): Boolean {
         if (cacheKey.isBlank()) return false
-        val cache = getCache(context)
-        val knownLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
-        if (knownLength <= 0L) return false
-        return cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength
+        return runCatching {
+            val cache = getCache(context)
+            val knownLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+            if (knownLength <= 0L) return false
+            cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength
+        }.getOrDefault(false)
     }
 
     private const val SEEK_PRIORITY_BACKSTEP_BYTES: Long = 64L * 1024L
@@ -429,10 +465,14 @@ object MediaCacheProvider {
         registerAbortHook: ((() -> Unit) -> Unit)? = null
     ): Boolean {
         if (streamUrl.isBlank() || !shouldContinue()) return false
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return false
         val cacheKey = customCacheKey?.takeIf { it.isNotBlank() } ?: streamUrl
-        val knownLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
-        if (knownLength > 0L && cache.getCachedBytes(cacheKey, 0L, knownLength) >= knownLength) {
+        val knownLength = runCatching {
+            ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+        }.getOrDefault(-1L)
+        if (knownLength > 0L &&
+            runCatching { cache.getCachedBytes(cacheKey, 0L, knownLength) }.getOrDefault(0L) >= knownLength
+        ) {
             return true
         }
         if (priorityStartPositionMs > 0L && knownLength <= 0L) {
@@ -454,7 +494,12 @@ object MediaCacheProvider {
         val callFactory = createCancellableCallFactory(effectiveClient, activeCallRef, shouldContinue)
         val httpFactory = OkHttpDataSource.Factory(callFactory)
             .setUserAgent(DEFAULT_USER_AGENT)
-        val cacheDataSource = createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        val cacheDataSource = runCatching {
+            createCacheDataSourceFactory(context, httpFactory).createDataSource()
+        }.getOrNull() ?: run {
+            unregisterActiveCacheHook(registryHook)
+            return false
+        }
         val progressListener = CacheWriter.ProgressListener { _, _, _ ->
             if (!shouldContinue()) {
                 abortAction()
@@ -540,8 +585,10 @@ object MediaCacheProvider {
 
     fun getCachedBytes(context: Context, streamUrl: String, length: Long = Long.MAX_VALUE): Long {
         if (streamUrl.isBlank()) return 0L
-        val cache = getCache(context)
-        return cache.getCachedBytes(streamUrl, 0L, length)
+        return runCatching {
+            val cache = getCache(context)
+            cache.getCachedBytes(streamUrl, 0L, length)
+        }.getOrDefault(0L)
     }
 
     data class AudioCacheStats(
@@ -551,7 +598,8 @@ object MediaCacheProvider {
     )
 
     fun getAudioCacheStats(context: Context): AudioCacheStats {
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull()
+            ?: return AudioCacheStats(0L, 0, 0)
         val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
         var fullyCached = 0
         for (key in keys) {
@@ -574,7 +622,7 @@ object MediaCacheProvider {
     }
 
     fun clearAudioCache(context: Context, protectedCacheKey: String? = null): Int {
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return 0
         val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
         var removed = 0
         for (key in keys) {
@@ -596,7 +644,7 @@ object MediaCacheProvider {
         protectedCacheKey: String? = null
     ): Int {
         val safeMax = maxBytes.coerceAtLeast(0L)
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return 0
         val currentBytes = runCatching { cache.cacheSpace.coerceAtLeast(0L) }.getOrDefault(0L)
         if (currentBytes <= safeMax) return 0
 
@@ -641,7 +689,7 @@ object MediaCacheProvider {
             videoId = cleanId.ifEmpty { null }
         )
 
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return 0
         val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
         val videoPrefix = cleanId.takeIf { it.isNotEmpty() }?.let { "sdmusic:$it:" }
         var removed = 0
@@ -664,7 +712,7 @@ object MediaCacheProvider {
      */
     fun exportCachedKeyToFile(context: Context, cacheKey: String, destFile: File): Long {
         if (cacheKey.isBlank()) return -1L
-        val cache = getCache(context)
+        val cache = runCatching { getCache(context) }.getOrNull() ?: return -1L
         val knownLength = runCatching {
             ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
         }.getOrDefault(-1L)

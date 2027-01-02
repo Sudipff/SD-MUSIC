@@ -69,8 +69,10 @@ class DiscoveryDiskCacheStore(
             val file = File(homeDir, "home_${hashKey(feedKey)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
-                decodeHomeSnapshot(JSONObject(file.readText()))
+                val json = readJsonFileSafe(file) ?: return@withLock null
+                decodeHomeSnapshot(json)
             }.onFailure { err ->
+                runCatching { file.delete() }
                 Log.w(TAG, "Failed to decode cached home feed for key=$feedKey", err)
             }.getOrNull()
         }
@@ -91,8 +93,10 @@ class DiscoveryDiskCacheStore(
         homeMutex.withLock {
             val file = File(homeDir, "home_${hashKey(feedKey)}.json")
             if (!file.exists()) return@withLock
-            val current = runCatching { decodeHomeSnapshot(JSONObject(file.readText())) }.getOrNull()
-                ?: return@withLock
+            val current = runCatching {
+                val json = readJsonFileSafe(file) ?: return@runCatching null
+                decodeHomeSnapshot(json)
+            }.getOrNull() ?: return@withLock
             val updated = transform(current)
             writeJsonAtomic(file, encodeHomeSnapshot(updated))
         }
@@ -100,9 +104,11 @@ class DiscoveryDiskCacheStore(
 
     fun totalSizeBytes(): Long {
         if (!cacheRootDir.exists()) return 0L
-        return cacheRootDir.walkTopDown()
-            .filter { it.isFile }
-            .sumOf { it.length() }
+        return runCatching {
+            cacheRootDir.walkTopDown()
+                .filter { it.isFile }
+                .sumOf { it.length() }
+        }.getOrDefault(0L)
     }
 
     fun evictableFiles(): List<Pair<File, Long>> {
@@ -164,8 +170,10 @@ class DiscoveryDiskCacheStore(
             val file = File(metadataDir, "meta_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
-                decodeTrackMetadataResponse(JSONObject(file.readText()))
+                val json = readJsonFileSafe(file) ?: return@withLock null
+                decodeTrackMetadataResponse(json)
             }.onFailure { err ->
+                runCatching { file.delete() }
                 Log.w(TAG, "Failed to decode cached track metadata $cleanId", err)
             }.getOrNull()
         }
@@ -188,7 +196,10 @@ class DiscoveryDiskCacheStore(
             val file = File(albumDir, "album_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
-                decodeAlbumDetails(JSONObject(file.readText()))
+                val json = readJsonFileSafe(file) ?: return@withLock null
+                decodeAlbumDetails(json)
+            }.onFailure {
+                runCatching { file.delete() }
             }.getOrNull()
         }
     }
@@ -210,7 +221,10 @@ class DiscoveryDiskCacheStore(
             val file = File(artistDir, "artist_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
-                decodeArtistDetails(JSONObject(file.readText()))
+                val json = readJsonFileSafe(file) ?: return@withLock null
+                decodeArtistDetails(json)
+            }.onFailure {
+                runCatching { file.delete() }
             }.getOrNull()
         }
     }
@@ -232,7 +246,10 @@ class DiscoveryDiskCacheStore(
             val file = File(playlistDir, "playlist_${hashKey(cleanId)}.json")
             if (!file.exists()) return@withLock null
             runCatching {
-                decodePlaylistDetails(JSONObject(file.readText()))
+                val json = readJsonFileSafe(file) ?: return@withLock null
+                decodePlaylistDetails(json)
+            }.onFailure {
+                runCatching { file.delete() }
             }.getOrNull()
         }
     }
@@ -269,16 +286,29 @@ class DiscoveryDiskCacheStore(
         }
     }
 
+    private fun readJsonFileSafe(file: File): JSONObject? {
+        if (!file.isFile) return null
+        val sizeBytes = runCatching { file.length() }.getOrDefault(0L)
+        if (sizeBytes <= 0L || sizeBytes > MAX_CACHE_FILE_BYTES) {
+            runCatching { file.delete() }
+            return null
+        }
+        return JSONObject(file.readText())
+    }
+
     private fun writeJsonAtomic(target: File, obj: JSONObject) {
+        val parent = target.parentFile ?: return
+        val temp = File(parent, "${target.name}.tmp")
         runCatching {
-            target.parentFile?.mkdirs()
-            val temp = File(target.parentFile, "${target.name}.tmp")
-            temp.writeText(obj.toString())
+            parent.mkdirs()
+            val serialized = obj.toString()
+            temp.writeText(serialized)
             if (!temp.renameTo(target)) {
-                target.writeText(obj.toString())
-                temp.delete()
+                target.writeText(serialized)
+                runCatching { temp.delete() }
             }
         }.onFailure { err ->
+            runCatching { temp.delete() }
             Log.w(TAG, "Failed writing disk cache file ${target.name}", err)
         }
     }
@@ -723,5 +753,6 @@ class DiscoveryDiskCacheStore(
         private const val MAX_HOME_CACHE_FILES = 24
         private const val MAX_DETAIL_CACHE_FILES = 150
         private const val MAX_CACHE_AGE_MS = 14L * 24L * 60L * 60L * 1000L
+        private const val MAX_CACHE_FILE_BYTES = 16L * 1024L * 1024L
     }
 }

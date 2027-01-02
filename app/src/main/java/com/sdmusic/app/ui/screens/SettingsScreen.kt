@@ -84,6 +84,7 @@ import com.sdmusic.app.data.update.AppUpdateStatus
 import com.sdmusic.app.data.update.AppUpdateUiState
 import com.sdmusic.app.player.SdMusicPlaybackService
 import com.sdmusic.app.ui.components.LyricsProviderPickerDialog
+import com.sdmusic.app.ui.motion.LocalSdDialogPaneBounds
 import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
 import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.motion.SdMotion
@@ -1462,13 +1463,14 @@ fun SettingsScreen(
     }
 
     if (showLanguagesDialog) {
+        val isScopedPane = LocalSdDialogPaneBounds.current != null
         SdAnimatedAlertDialog(
             onDismissRequest = { showLanguagesDialog = false },
             title = { Text("Music languages", fontWeight = FontWeight.Bold) },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier.heightIn(max = if (isScopedPane) 180.dp else 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 0.dp else 2.dp)
                 ) {
                     items(MUSIC_LANGUAGE_OPTIONS.size) { index ->
                         val lang = MUSIC_LANGUAGE_OPTIONS[index]
@@ -1476,11 +1478,12 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { onToggleLanguage(lang.id) }
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                                .padding(horizontal = if (isScopedPane) 4.dp else 6.dp, vertical = if (isScopedPane) 2.dp else 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isScopedPane) 6.dp else 10.dp)
                         ) {
                             Checkbox(
                                 checked = selected,
@@ -1488,7 +1491,7 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = lang.label,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = if (isScopedPane) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                             )
                         }
@@ -1677,6 +1680,9 @@ fun SettingsScreen(
 
     if (showDeveloperDialog) {
         val devContext = LocalContext.current
+        val isScopedPane = LocalSdDialogPaneBounds.current != null
+        val avatarOuter = if (isScopedPane) 64.dp else 96.dp
+        val avatarInner = if (isScopedPane) 58.dp else 88.dp
         SdAnimatedAlertDialog(
             onDismissRequest = { showDeveloperDialog = false },
             containerColor = colors.cardBg,
@@ -1694,16 +1700,16 @@ fun SettingsScreen(
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 10.dp else 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 4.dp else 6.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(96.dp)
+                                .size(avatarOuter)
                                 .clip(CircleShape)
                                 .border(2.dp, colors.skyAccent.copy(alpha = 0.65f), CircleShape),
                             contentAlignment = Alignment.Center
@@ -1713,21 +1719,21 @@ fun SettingsScreen(
                                 contentDescription = "Sudip Debnath",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(88.dp)
+                                    .size(avatarInner)
                                     .clip(CircleShape)
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
+                        if (!isScopedPane) Spacer(Modifier.height(4.dp))
                         Text(
                             text = "Crafted by Sudip Debnath",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = if (isScopedPane) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary,
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = "SD Music v$appVersion",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             textAlign = TextAlign.Center
                         )
@@ -3168,6 +3174,7 @@ private fun AppIconPickerDialog(
     onSelect: (AppIconStyle) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isScopedPane = LocalSdDialogPaneBounds.current != null
     SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.cardBg,
@@ -3180,7 +3187,7 @@ private fun AppIconPickerDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 6.dp else 8.dp)) {
                 AppIconStyle.entries.forEach { style ->
                     val isSelected = style == selected
                     val subtitle = when (style) {
@@ -3201,7 +3208,7 @@ private fun AppIconPickerDialog(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 56.dp)
+                            .heightIn(min = if (isScopedPane) 48.dp else 56.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable(role = Role.RadioButton) { onSelect(style) }
                             .testTag("app_icon_option_${style.value}")
@@ -3209,30 +3216,35 @@ private fun AppIconPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(
+                                    horizontal = if (isScopedPane) 10.dp else 12.dp,
+                                    vertical = if (isScopedPane) 6.dp else 10.dp
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isScopedPane) 10.dp else 12.dp)
                         ) {
                             AppIconPreviewBadge(
                                 style = style,
-                                size = 42.dp,
-                                cornerRadius = 11.dp,
+                                size = if (isScopedPane) 34.dp else 42.dp,
+                                cornerRadius = if (isScopedPane) 9.dp else 11.dp,
                                 testTag = "app_icon_preview_${style.value}"
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
                                 Text(
                                     text = style.label,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = if (isScopedPane) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = colors.textPrimary
                                 )
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             RadioButton(
@@ -3261,21 +3273,26 @@ private fun <T> SingleChoiceSettingsDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isScopedPane = LocalSdDialogPaneBounds.current != null
     SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 0.dp else 2.dp)) {
                 options.forEach { (value, label) ->
                     val isSelected = value == selected
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(value) }
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .padding(
+                                horizontal = if (isScopedPane) 4.dp else 6.dp,
+                                vertical = if (isScopedPane) 2.dp else 10.dp
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isScopedPane) 6.dp else 10.dp)
                     ) {
                         RadioButton(
                             selected = isSelected,
@@ -3283,7 +3300,7 @@ private fun <T> SingleChoiceSettingsDialog(
                         )
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = if (isScopedPane) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                         )
                     }
@@ -3313,6 +3330,7 @@ private fun StorageCacheDialog(
     val networkColor = Color(0xFFFBBF24)
     val total = snapshot.totalCacheBytes.coerceAtLeast(1L).toFloat()
 
+    val isScopedPane = LocalSdDialogPaneBounds.current != null
     val dialogContainerColor = if (colors.isDark) Color(0xFF0E1216) else Color.White
     SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
@@ -3351,13 +3369,13 @@ private fun StorageCacheDialog(
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 8.dp else 12.dp)
             ) {
                 // Slim segmented breakdown bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(if (isScopedPane) 6.dp else 8.dp)
                         .clip(CircleShape)
                         .background(colors.searchBg)
                 ) {
@@ -3377,7 +3395,7 @@ private fun StorageCacheDialog(
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isScopedPane) 2.dp else 6.dp)
                 ) {
                     val audioCountLabel = when (snapshot.audioCachedTrackCount) {
                         0 -> "Max 500 MB"
@@ -3494,23 +3512,24 @@ private fun CacheBucketRow(
     onClear: () -> Unit,
     clearTestTag: String
 ) {
+    val isScopedPane = LocalSdDialogPaneBounds.current != null
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = if (isScopedPane) 0.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (isScopedPane) 8.dp else 10.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(9.dp)
+                .size(if (isScopedPane) 8.dp else 9.dp)
                 .clip(CircleShape)
                 .background(dotColor)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (isScopedPane) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -3518,7 +3537,7 @@ private fun CacheBucketRow(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3542,7 +3561,10 @@ private fun CacheBucketRow(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = if (clearEnabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.5f),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                modifier = Modifier.padding(
+                    horizontal = if (isScopedPane) 10.dp else 12.dp,
+                    vertical = if (isScopedPane) 4.dp else 6.dp
+                )
             )
         }
     }
