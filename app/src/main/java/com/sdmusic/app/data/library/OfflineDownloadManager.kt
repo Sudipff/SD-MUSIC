@@ -93,7 +93,10 @@ class OfflineDownloadManager(
     private val preferredStreamsById = ConcurrentHashMap<String, List<MusicAudioStreamOption>>()
     private val maxConcurrentDownloads = 2
 
-    private val supportedExtensions = listOf("m4a", "mp3", "webm", "aac", "ogg", "opus", "audio")
+    private val supportedExtensions = listOf(
+        PRIVATE_AUDIO_EXTENSION,
+        "m4a", "mp3", "webm", "aac", "ogg", "opus", "audio", "flac", "wav", "mka", "amr"
+    )
 
     private val notificationHelper = DownloadNotificationHelper(context.applicationContext)
 
@@ -151,13 +154,29 @@ class OfflineDownloadManager(
             for (legacyDir in autoLegacyDirs) {
                 moveLegacyDirContents(legacyDir, targetAuto, movedPaths)
             }
+            // Rename any existing plain audio extensions inside private internal dirs to .sdmedia
+            renameLegacyAudioExtensionsToPrivate(targetManual, movedPaths)
+            renameLegacyAudioExtensionsToPrivate(targetAuto, movedPaths)
+
+            if (MediaStoreVault.isSupported()) {
+                val rescuedFromVault = MediaStoreVault.migrateVaultToPrivateDirs(
+                    context = context,
+                    manualTargetDir = targetManual,
+                    autoTargetDir = targetAuto
+                )
+                movedPaths.putAll(rescuedFromVault)
+            }
 
             if (movedPaths.isNotEmpty()) {
                 val existingEntries = libraryRepository.state.value.offlineTracks
                 for (entry in existingEntries) {
-                    val canonicalOld = runCatching { File(entry.localPath).canonicalPath }
-                        .getOrElse { entry.localPath }
-                    val newPath = movedPaths[canonicalOld] ?: movedPaths[entry.localPath]
+                    val canonicalOld = if (MediaStoreVault.isContentUri(entry.localPath)) {
+                        entry.localPath
+                    } else {
+                        runCatching { File(entry.localPath).canonicalPath }
+                            .getOrElse { entry.localPath }
+                    }
+                    val newPath = movedPaths[entry.localPath] ?: movedPaths[canonicalOld]
                     if (newPath != null) {
                         val movedFile = File(newPath)
                         if (movedFile.exists() && movedFile.length() >= MIN_VALID_AUDIO_BYTES) {
@@ -193,7 +212,12 @@ class OfflineDownloadManager(
         val files = sourceDir.listFiles().orEmpty()
         for (file in files) {
             if (!file.isFile || file.name == NOMEDIA_FILE_NAME) continue
-            val dest = File(targetDir, file.name)
+            val targetName = if (isLegacyAudioFileName(file.name)) {
+                "${file.name.substringBeforeLast('.')}.$PRIVATE_AUDIO_EXTENSION"
+            } else {
+                file.name
+            }
+            val dest = File(targetDir, targetName)
             val oldCanonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (dest.exists() && dest.length() >= file.length()) {
                 movedPaths[oldCanonical] = dest.absolutePath
@@ -218,6 +242,45 @@ class OfflineDownloadManager(
         if (sourceDir.listFiles().orEmpty().all { it.name == NOMEDIA_FILE_NAME }) {
             runCatching { sourceDir.deleteRecursively() }
         }
+    }
+
+    private fun renameLegacyAudioExtensionsToPrivate(
+        dir: File,
+        movedPaths: MutableMap<String, String>
+    ) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val files = dir.listFiles().orEmpty()
+        for (file in files) {
+            if (!file.isFile || !isLegacyAudioFileName(file.name)) continue
+            val safeBase = file.name.substringBeforeLast('.')
+            if (safeBase.isBlank()) continue
+            val dest = File(dir, "$safeBase.$PRIVATE_AUDIO_EXTENSION")
+            val oldCanonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            if (dest.exists() && dest.length() >= file.length()) {
+                movedPaths[oldCanonical] = dest.absolutePath
+                movedPaths[file.absolutePath] = dest.absolutePath
+                runCatching { file.delete() }
+                continue
+            }
+            val renamed = runCatching {
+                if (file.renameTo(dest)) {
+                    true
+                } else {
+                    file.copyTo(dest, overwrite = true)
+                    file.delete()
+                    dest.exists() && dest.length() == file.length() || dest.exists()
+                }
+            }.getOrDefault(false)
+            if (renamed && dest.exists()) {
+                movedPaths[oldCanonical] = dest.absolutePath
+                movedPaths[file.absolutePath] = dest.absolutePath
+            }
+        }
+    }
+
+    private fun isLegacyAudioFileName(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext.isNotEmpty() && ext != PRIVATE_AUDIO_EXTENSION && ext in supportedExtensions
     }
 
     fun refreshSystemNotification(force: Boolean = true) {
@@ -506,7 +569,7 @@ class OfflineDownloadManager(
         val savedPath = libraryRepository.state.value.offlineTracks
             .firstOrNull { it.track.videoId == videoId }
             ?.localPath
-        if (!savedPath.isNullOrBlank()) {
+        if (!savedPath.isNullOrBlank() && !MediaStoreVault.isContentUri(savedPath)) {
             val savedFile = File(savedPath)
             val baseCanonical = runCatching { context.filesDir.canonicalPath }.getOrNull()
             val fileCanonical = runCatching { savedFile.canonicalPath }.getOrNull()
@@ -520,6 +583,32 @@ class OfflineDownloadManager(
             }
         }
         return null
+    }
+
+    /**
+     * Resolves the playable URI for a downloaded or auto-saved track stored in app-private
+     * internal storage (`filesDir`).
+     */
+    fun getLocalAudioUri(videoId: String): String? =
+        getLocalAudioFile(videoId)?.let { android.net.Uri.fromFile(it).toString() }
+
+    private suspend fun savePrivateOfflineTrack(
+        audioFile: File,
+        artFile: File?,
+        track: QueueTrack,
+        fallbackThumbnail: String,
+        nowMs: Long
+    ): OfflineTrack {
+        val localArtUri = artFile?.takeIf { it.exists() && it.length() > 1_024L }
+            ?.let { android.net.Uri.fromFile(it).toString() }
+        val offlineTrack = OfflineTrack(
+            track = track.copy(thumbnail = localArtUri ?: fallbackThumbnail),
+            localPath = audioFile.absolutePath,
+            sizeBytes = audioFile.length(),
+            downloadedAtMs = nowMs
+        )
+        libraryRepository.saveOfflineTrack(offlineTrack)
+        return offlineTrack
     }
 
     fun getLocalArtworkFile(videoId: String): File? {
@@ -557,7 +646,8 @@ class OfflineDownloadManager(
         track: QueueTrack,
         cacheKey: String,
         option: MusicAudioStreamOption? = null,
-        maxBytes: Long = MAX_AUTO_SAVE_CACHE_BYTES
+        maxBytes: Long = MAX_AUTO_SAVE_CACHE_BYTES,
+        allowAutoEviction: Boolean = false
     ): Result<OfflineTrack> = withContext(Dispatchers.IO) {
         autoSaveMutex.withLock {
             val videoId = track.videoId
@@ -578,7 +668,7 @@ class OfflineDownloadManager(
                 )
             }
 
-            // Already in auto-save cache: bump recency so LRU keeps recently listened songs
+            // Already in auto-save dir: bump recency and ensure entry stays registered
             val existingAutoFile = supportedExtensions
                 .map { File(autoSaveDir, "$safeId.$it") }
                 .firstOrNull { it.exists() && it.length() >= MIN_VALID_AUDIO_BYTES }
@@ -599,8 +689,7 @@ class OfflineDownloadManager(
             }
 
             ensureProtectedDir(autoSaveDir)
-            val ext = inferAudioExtension(option?.mimeType.orEmpty(), option?.url.orEmpty())
-            val targetFile = File(autoSaveDir, "$safeId.$ext")
+            val targetFile = File(autoSaveDir, "$safeId.$PRIVATE_AUDIO_EXTENSION")
             val exportedBytes = MediaCacheProvider.exportCachedKeyToFile(context, cacheKey, targetFile)
             if (exportedBytes < MIN_VALID_AUDIO_BYTES || !targetFile.exists()) {
                 runCatching { targetFile.delete() }
@@ -609,41 +698,38 @@ class OfflineDownloadManager(
 
             val now = System.currentTimeMillis()
             runCatching { targetFile.setLastModified(now) }
-            // Best-effort remove stale auto-save files with a different extension
+            // Best-effort remove stale auto-save files with legacy extensions
             for (otherExt in supportedExtensions) {
-                if (otherExt != ext) {
+                if (otherExt != PRIVATE_AUDIO_EXTENSION) {
                     runCatching { File(autoSaveDir, "$safeId.$otherExt").delete() }
                 }
             }
 
             val localArtFile = downloadArtworkBestEffort(safeId, track.thumbnail, targetDir = autoSaveDir)
-            val savedThumb = if (localArtFile != null) {
-                android.net.Uri.fromFile(localArtFile).toString()
-            } else {
-                track.thumbnail
-            }
-
-            val offlineTrack = OfflineTrack(
-                track = track.copy(thumbnail = savedThumb),
-                localPath = targetFile.absolutePath,
-                sizeBytes = targetFile.length(),
-                downloadedAtMs = now
+            val offlineTrack = savePrivateOfflineTrack(
+                audioFile = targetFile,
+                artFile = localArtFile,
+                track = track,
+                fallbackThumbnail = track.thumbnail,
+                nowMs = now
             )
-            libraryRepository.saveOfflineTrack(offlineTrack)
-            trimAutoSaveCacheLocked(maxBytes = maxBytes, protectedSafeId = safeId)
+            if (allowAutoEviction) {
+                trimAutoSaveCacheLocked(maxBytes = maxBytes, protectedSafeId = safeId)
+            }
             Result.success(offlineTrack)
         }
     }
 
     /**
      * Downloads an auto-saved track directly into app-private internal storage
-     * (`filesDir/sd_auto_saved_audio`) when the streaming cache entry is unavailable
+     * (`filesDir/sd_auto_saved_audio/<id>.sdmedia`) when the streaming cache entry is unavailable
      * (for example, cleared by a cleaner app or using an uncached stream).
      */
     suspend fun downloadTrackToAutoSave(
         track: QueueTrack,
         preferredStreams: List<MusicAudioStreamOption> = emptyList(),
-        maxBytes: Long = MAX_AUTO_SAVE_CACHE_BYTES
+        maxBytes: Long = MAX_AUTO_SAVE_CACHE_BYTES,
+        allowAutoEviction: Boolean = false
     ): Result<OfflineTrack> = withContext(Dispatchers.IO) {
         autoSaveMutex.withLock {
             val videoId = track.videoId
@@ -690,7 +776,7 @@ class OfflineDownloadManager(
                 targetDir = autoSaveDir,
                 reportDownloadUi = false
             )
-            if (res.isSuccess) {
+            if (res.isSuccess && allowAutoEviction) {
                 trimAutoSaveCacheLocked(maxBytes = maxBytes, protectedSafeId = safeId)
             }
             res
@@ -728,6 +814,7 @@ class OfflineDownloadManager(
             // Remove matching auto-saved entry from Downloads only if its path points inside autoSaveDir
             val matchingEntry = offlineTracksSnapshot.firstOrNull { entry ->
                 sanitizeId(entry.track.videoId) == evictSafeId &&
+                    !MediaStoreVault.isContentUri(entry.localPath) &&
                     isInAutoSaveDir(File(entry.localPath))
             }
             if (matchingEntry != null) {
@@ -988,7 +1075,7 @@ class OfflineDownloadManager(
             for (ext in supportedExtensions) {
                 File(targetDir, "$safeId.$ext").takeIf { it.exists() }?.delete()
             }
-            val targetFile = File(targetDir, "$safeId.$downloadedExt")
+            val targetFile = File(targetDir, "$safeId.$PRIVATE_AUDIO_EXTENSION")
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
@@ -996,19 +1083,13 @@ class OfflineDownloadManager(
 
             // Best-effort local artwork cache so offline downloads show cover art without internet
             val localArtFile = downloadArtworkBestEffort(safeId, resolvedThumbnail, targetDir = targetDir)
-            val savedThumb = if (localArtFile != null) {
-                android.net.Uri.fromFile(localArtFile).toString()
-            } else {
-                resolvedThumbnail
-            }
-
-            val offlineTrack = OfflineTrack(
-                track = track.copy(thumbnail = savedThumb),
-                localPath = targetFile.absolutePath,
-                sizeBytes = targetFile.length(),
-                downloadedAtMs = System.currentTimeMillis()
+            val offlineTrack = savePrivateOfflineTrack(
+                audioFile = targetFile,
+                artFile = localArtFile,
+                track = track,
+                fallbackThumbnail = resolvedThumbnail,
+                nowMs = System.currentTimeMillis()
             )
-            libraryRepository.saveOfflineTrack(offlineTrack)
             Result.success(offlineTrack)
         } catch (e: CancellationException) {
             if (videoId !in pausedIds) {
@@ -1056,30 +1137,24 @@ class OfflineDownloadManager(
         }
 
         ensureProtectedDir(targetDir)
-        for ((cacheKey, ext) in keyCandidates) {
+        for ((cacheKey, _) in keyCandidates) {
             if (!MediaCacheProvider.isKeyFullyCached(context, cacheKey)) continue
-            val targetFile = File(targetDir, "$safeId.$ext")
+            val targetFile = File(targetDir, "$safeId.$PRIVATE_AUDIO_EXTENSION")
             val exportedBytes = MediaCacheProvider.exportCachedKeyToFile(context, cacheKey, targetFile)
             if (exportedBytes >= MIN_VALID_AUDIO_BYTES && targetFile.exists()) {
                 for (otherExt in supportedExtensions) {
-                    if (otherExt != ext) {
+                    if (otherExt != PRIVATE_AUDIO_EXTENSION) {
                         runCatching { File(targetDir, "$safeId.$otherExt").delete() }
                     }
                 }
                 val localArtFile = downloadArtworkBestEffort(safeId, track.thumbnail, targetDir = targetDir)
-                val savedThumb = if (localArtFile != null) {
-                    android.net.Uri.fromFile(localArtFile).toString()
-                } else {
-                    track.thumbnail
-                }
-                val offlineTrack = OfflineTrack(
-                    track = track.copy(thumbnail = savedThumb),
-                    localPath = targetFile.absolutePath,
-                    sizeBytes = targetFile.length(),
-                    downloadedAtMs = System.currentTimeMillis()
+                return savePrivateOfflineTrack(
+                    audioFile = targetFile,
+                    artFile = localArtFile,
+                    track = track,
+                    fallbackThumbnail = track.thumbnail,
+                    nowMs = System.currentTimeMillis()
                 )
-                libraryRepository.saveOfflineTrack(offlineTrack)
-                return offlineTrack
             } else {
                 runCatching { targetFile.delete() }
             }
@@ -1618,6 +1693,7 @@ class OfflineDownloadManager(
         libraryRepository.removeOfflineTrack(videoId)
         withContext(Dispatchers.IO) {
             val safeId = sanitizeId(videoId)
+            MediaStoreVault.deleteVaultEntries(context, safeId)
             for (dir in listOf(offlineDir, autoSaveDir)) {
                 for (ext in supportedExtensions) {
                     runCatching { File(dir, "$safeId.$ext").delete() }
@@ -1652,6 +1728,7 @@ class OfflineDownloadManager(
         const val OFFLINE_TRACKS_DIR_NAME = "offline_tracks"
         const val LEGACY_OFFLINE_DIR_NAME = "sd_offline_audio"
         const val AUTO_SAVE_DIR_NAME = "sd_auto_saved_audio"
+        const val PRIVATE_AUDIO_EXTENSION = "sdmedia"
         const val NOMEDIA_FILE_NAME = ".nomedia"
         const val MAX_AUTO_SAVE_CACHE_BYTES: Long = 2L * 1024L * 1024L * 1024L
     }

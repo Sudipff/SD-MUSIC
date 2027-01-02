@@ -81,6 +81,7 @@ fun AnalyticsScreen(
     onAlbumClick: (AnalyticsAlbumStat) -> Unit,
     userName: String = "",
     onShowNotice: ((String, Boolean) -> Unit)? = null,
+    onReceiptOverlayChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -114,6 +115,14 @@ fun AnalyticsScreen(
 
     val useNavRail = LocalUseNavigationRail.current
     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    LaunchedEffect(showReceiptDialog, useNavRail) {
+        onReceiptOverlayChanged?.invoke(showReceiptDialog && useNavRail)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onReceiptOverlayChanged?.invoke(false)
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -470,61 +479,61 @@ fun AnalyticsScreen(
             onHeightChanged = {},
             modifier = Modifier.align(Alignment.TopCenter)
         )
-    }
-
-    if (showReceiptDialog) {
-        ListeningReceiptDialog(
-            snapshot = snapshot,
-            userName = userName,
-            isSaving = isSavingReceipt,
-            isSharing = isSharingReceipt,
-            onDismiss = { showReceiptDialog = false },
-            onSaveImage = {
-                if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
-                isSavingReceipt = true
-                coroutineScope.launch {
-                    try {
-                        val result = ReceiptImageExporter.saveReceiptToGallery(
-                            context = context,
-                            snapshot = snapshot,
-                            userName = userName
-                        )
-                        val isError = result.isFailure
-                        val message = result.getOrElse { "Couldn't save receipt" }
-                        if (onShowNotice != null) {
-                            onShowNotice(message, isError)
-                        } else {
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
-                    } finally {
-                        isSavingReceipt = false
-                    }
-                }
-            },
-            onShareReceipt = {
-                if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
-                isSharingReceipt = true
-                coroutineScope.launch {
-                    try {
-                        val shareResult = ReceiptImageExporter.shareReceiptImage(
-                            context = context,
-                            snapshot = snapshot,
-                            userName = userName
-                        )
-                        if (shareResult.isFailure) {
-                            val message = "Couldn't share receipt"
+        if (showReceiptDialog) {
+            ListeningReceiptDialog(
+                snapshot = snapshot,
+                userName = userName,
+                isSaving = isSavingReceipt,
+                isSharing = isSharingReceipt,
+                inShell = useNavRail,
+                onDismiss = { showReceiptDialog = false },
+                onSaveImage = {
+                    if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
+                    isSavingReceipt = true
+                    coroutineScope.launch {
+                        try {
+                            val result = ReceiptImageExporter.saveReceiptToGallery(
+                                context = context,
+                                snapshot = snapshot,
+                                userName = userName
+                            )
+                            val isError = result.isFailure
+                            val message = result.getOrElse { "Couldn't save receipt" }
                             if (onShowNotice != null) {
-                                onShowNotice(message, true)
+                                onShowNotice(message, isError)
                             } else {
                                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                             }
+                        } finally {
+                            isSavingReceipt = false
                         }
-                    } finally {
-                        isSharingReceipt = false
+                    }
+                },
+                onShareReceipt = {
+                    if (isSavingReceipt || isSharingReceipt) return@ListeningReceiptDialog
+                    isSharingReceipt = true
+                    coroutineScope.launch {
+                        try {
+                            val shareResult = ReceiptImageExporter.shareReceiptImage(
+                                context = context,
+                                snapshot = snapshot,
+                                userName = userName
+                            )
+                            if (shareResult.isFailure) {
+                                val message = "Couldn't share receipt"
+                                if (onShowNotice != null) {
+                                    onShowNotice(message, true)
+                                } else {
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } finally {
+                            isSharingReceipt = false
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 }
 

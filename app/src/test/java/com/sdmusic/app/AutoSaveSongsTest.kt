@@ -88,10 +88,10 @@ class AutoSaveSongsTest {
     }
 
     @Test
-    fun autoSaveCache_usesSeparate2GbDirExportsFromSimpleCacheAndEvictsOldestOnly() = runBlocking {
+    fun autoSaveCache_usesPrivateSdmediaDirExportsFromSimpleCacheAndOnlyEvictsWhenOptedIn() = runBlocking {
         assertEquals(2L * 1024L * 1024L * 1024L, OfflineDownloadManager.MAX_AUTO_SAVE_CACHE_BYTES)
 
-        val manualFile = File(File(context.filesDir, "offline_tracks").apply { mkdirs() }, "manual1.m4a")
+        val manualFile = File(File(context.filesDir, "offline_tracks").apply { mkdirs() }, "manual1.sdmedia")
         manualFile.writeBytes(ByteArray(24_000) { 7 })
 
         val cache = MediaCacheProvider.getCache(context)
@@ -111,6 +111,7 @@ class AutoSaveSongsTest {
         assertTrue(savedA.isSuccess)
         val fileA = File(savedA.getOrThrow().localPath)
         assertTrue(downloadManager.isInAutoSaveDir(fileA))
+        assertTrue("Expected private .sdmedia extension, got ${fileA.name}", fileA.name.endsWith(".sdmedia"))
         assertEquals(20_000L, fileA.length())
         assertNotNull(downloadManager.getLocalAudioFile("trackA"))
 
@@ -119,7 +120,7 @@ class AutoSaveSongsTest {
         assertTrue(fileA.exists())
         assertTrue(manualFile.exists())
 
-        // Backdate trackA so trackB evicts trackA under the tight cap while manualFile stays untouched
+        // With default settings (allowAutoEviction = false), neither trackA nor manualFile is auto-deleted
         fileA.setLastModified(1_000L)
         val savedB = downloadManager.saveCachedTrackToAutoSave(
             track = trackB,
@@ -129,10 +130,17 @@ class AutoSaveSongsTest {
         assertTrue(savedB.isSuccess)
         val fileB = File(savedB.getOrThrow().localPath)
         assertTrue(fileB.exists())
-        assertFalse(fileA.exists())
+        assertTrue("Auto-saved trackA must stay until manually deleted", fileA.exists())
         assertTrue(manualFile.exists())
-        assertFalse(libraryRepository.state.value.offlineIds.contains("trackA"))
+        assertTrue(libraryRepository.state.value.offlineIds.contains("trackA"))
         assertTrue(libraryRepository.state.value.offlineIds.contains("trackB"))
+
+        // Only explicit manual delete removes trackA
+        downloadManager.deleteDownload("trackA")
+        assertFalse(fileA.exists())
+        assertFalse(libraryRepository.state.value.offlineIds.contains("trackA"))
+        assertTrue(fileB.exists())
+        assertTrue(manualFile.exists())
     }
 
     @Test
@@ -166,12 +174,13 @@ class AutoSaveSongsTest {
         assertTrue(File(autoDir, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
         assertEquals(20_000L, downloadManager.autoSaveCacheSizeBytes())
 
-        // Trigger eviction and verify .nomedia survives
+        // Trigger explicit opt-in eviction and verify .nomedia survives
         File(savedPath).setLastModified(1_000L)
         val savedB = downloadManager.saveCachedTrackToAutoSave(
             track = trackB,
             cacheKey = "sdmusic:nomediaB:itag_140",
-            maxBytes = 25_000L
+            maxBytes = 25_000L,
+            allowAutoEviction = true
         )
         assertTrue(savedB.isSuccess)
         assertTrue(File(autoDir, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())
@@ -216,8 +225,8 @@ class AutoSaveSongsTest {
         )
         migratingManager.migrateLegacyDownloadsToInternalStorage()
 
-        val newManualFile = File(File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME), "legacyManual.m4a")
-        val newAutoFile = File(File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME), "legacyAuto.m4a")
+        val newManualFile = File(File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME), "legacyManual.sdmedia")
+        val newAutoFile = File(File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME), "legacyAuto.sdmedia")
         assertTrue(newManualFile.exists())
         assertTrue(newAutoFile.exists())
         assertFalse(legacyManualFile.exists())
@@ -233,6 +242,75 @@ class AutoSaveSongsTest {
         legacyManualCacheDir.deleteRecursively()
         legacyAutoCacheDir.deleteRecursively()
         Unit
+    }
+
+    @Test
+    fun sniffAudioMimeType_detectsFormatsOnPrivateSdmediaFiles() {
+        val dir = File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME).apply { mkdirs() }
+        val mp4File = File(dir, "t1.sdmedia").apply { writeBytes(byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())) }
+        val mp3File = File(dir, "t2.sdmedia").apply { writeBytes(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 4, 0, 0)) }
+        val webmFile = File(dir, "t3.sdmedia").apply { writeBytes(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())) }
+        val oggFile = File(dir, "t4.sdmedia").apply { writeBytes(byteArrayOf('O'.code.toByte(), 'g'.code.toByte(), 'g'.code.toByte(), 'S'.code.toByte())) }
+        val aacFile = File(dir, "t5.sdmedia").apply { writeBytes(byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, 0x80.toByte())) }
+
+        assertEquals("audio/mp4", com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeType(mp4File))
+        assertEquals("audio/mpeg", com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeType(mp3File))
+        assertEquals("audio/webm", com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeType(webmFile))
+        assertEquals("audio/ogg", com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeType(oggFile))
+        assertEquals("audio/aac", com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeType(aacFile))
+    }
+
+    @Test
+    fun mediaStoreVault_pathsContentUriDetectionAndMimeSniffing() {
+        val manualPath = com.sdmusic.app.data.library.MediaStoreVault.relativePathFor(isAutoSave = false)
+        val autoPath = com.sdmusic.app.data.library.MediaStoreVault.relativePathFor(isAutoSave = true)
+
+        assertTrue(manualPath.contains(com.sdmusic.app.data.library.MediaStoreVault.MANUAL_SUBDIR))
+        assertTrue(autoPath.contains(com.sdmusic.app.data.library.MediaStoreVault.AUTO_SUBDIR))
+        assertFalse("MediaStore relative path must not start subdir with a dot", manualPath.contains("/."))
+        assertFalse("MediaStore relative path must not start subdir with a dot", autoPath.contains("/."))
+
+        assertTrue(com.sdmusic.app.data.library.MediaStoreVault.isContentUri("content://media/external/downloads/42"))
+        assertFalse(com.sdmusic.app.data.library.MediaStoreVault.isContentUri("/data/user/0/com.sdmusic.app/files/a.sdmedia"))
+        assertFalse(com.sdmusic.app.data.library.MediaStoreVault.isContentUri(null))
+
+        val flacHeader = byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte())
+        val wavHeader = byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            0, 0, 0, 0,
+            'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte()
+        )
+        assertEquals(
+            "audio/flac",
+            com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeTypeFromBytes(flacHeader, "song.sdmedia")
+        )
+        assertEquals(
+            "audio/wav",
+            com.sdmusic.app.player.MusicPlayerController.sniffAudioMimeTypeFromBytes(wavHeader, "song.sdmedia")
+        )
+    }
+
+    @Test
+    fun getLocalAudioUri_returnsFallbackUriAndClearsOnManualDelete() = runBlocking {
+        val dir = File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME).apply { mkdirs() }
+        val file = File(dir, "vaultFallback1.sdmedia").apply { writeBytes(ByteArray(20_000) { 8 }) }
+        val track = QueueTrack(videoId = "vaultFallback1", title = "Fallback", artist = "Artist", thumbnail = "")
+        libraryRepository.saveOfflineTrack(
+            com.sdmusic.app.data.model.OfflineTrack(
+                track = track,
+                localPath = file.absolutePath,
+                sizeBytes = file.length()
+            )
+        )
+
+        val resolvedUri = downloadManager.getLocalAudioUri("vaultFallback1")
+        assertNotNull(resolvedUri)
+        assertTrue("Expected private file:// URI, got $resolvedUri", resolvedUri!!.startsWith("file://"))
+
+        downloadManager.deleteDownload("vaultFallback1")
+        assertFalse(libraryRepository.state.value.offlineIds.contains("vaultFallback1"))
+        assertFalse(file.exists())
+        assertEquals(null, downloadManager.getLocalAudioUri("vaultFallback1"))
     }
 
     @Test
@@ -270,6 +348,7 @@ class AutoSaveSongsTest {
         val savedFile = File(result.getOrThrow().localPath)
         assertTrue(savedFile.exists())
         assertTrue(mgr.isInAutoSaveDir(savedFile))
+        assertTrue("Expected .sdmedia extension, got ${savedFile.name}", savedFile.name.endsWith(".sdmedia"))
         assertTrue(savedFile.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator))
         assertFalse(savedFile.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator))
         assertTrue(File(savedFile.parentFile, OfflineDownloadManager.NOMEDIA_FILE_NAME).exists())

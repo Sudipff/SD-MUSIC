@@ -9,13 +9,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -606,6 +609,7 @@ fun ListeningReceiptDialog(
     userName: String = "",
     isSaving: Boolean = false,
     isSharing: Boolean = false,
+    inShell: Boolean = false,
     onDismiss: () -> Unit,
     onSaveImage: () -> Unit = {},
     onShareReceipt: () -> Unit = {}
@@ -682,82 +686,53 @@ fun ListeningReceiptDialog(
         }
     }
 
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
         if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
-            onDismiss()
+            latestOnDismiss()
+        }
+    }
+    LaunchedEffect(isClosing) {
+        if (isClosing) {
+            kotlinx.coroutines.delay(500L)
+            latestOnDismiss()
         }
     }
 
-    Dialog(
-        onDismissRequest = requestDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val view = LocalView.current
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        DisposableEffect(dialogWindow, view) {
-            dialogWindow?.let { win ->
-                win.setWindowAnimations(0)
-                win.setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT
-                )
-                win.setBackgroundDrawableResource(android.R.color.transparent)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-                @Suppress("DEPRECATION")
-                win.addFlags(
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                )
-                @Suppress("DEPRECATION")
-                win.statusBarColor = android.graphics.Color.TRANSPARENT
-                @Suppress("DEPRECATION")
-                win.navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    win.isStatusBarContrastEnforced = false
-                    win.isNavigationBarContrastEnforced = false
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    win.attributes = win.attributes.apply {
-                        fitInsetsTypes = 0
-                        fitInsetsSides = 0
-                        layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    }
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    win.attributes = win.attributes.apply {
-                        layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    }
-                }
-                WindowCompat.setDecorFitsSystemWindows(win, false)
-                WindowCompat.getInsetsController(win, view).apply {
-                    isAppearanceLightStatusBars = false
-                    isAppearanceLightNavigationBars = false
-                }
-            }
-            onDispose { }
-        }
+    val body: @Composable () -> Unit = {
         val headerTextShadow = rememberGlassTextShadow(isDark = true)
         val dialogStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val dialogSafeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-        val effectiveStatusTopInset = maxOf(
-            hostStatusTopInset,
-            hostSafeTopInset,
-            dialogStatusTopInset,
-            dialogSafeTopInset
-        )
+        val effectiveStatusTopInset = if (inShell) {
+            maxOf(dialogStatusTopInset, dialogSafeTopInset)
+        } else {
+            maxOf(hostStatusTopInset, hostSafeTopInset, dialogStatusTopInset, dialogSafeTopInset)
+        }
         val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val safeBottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
-        val systemBottomInset = maxOf(navBottomInset, safeBottomInset, hostNavBottomInset, hostSafeBottomInset)
+        val systemBottomInset = if (inShell) {
+            maxOf(navBottomInset, safeBottomInset)
+        } else {
+            maxOf(navBottomInset, safeBottomInset, hostNavBottomInset, hostSafeBottomInset)
+        }
+        val tapBlocker = remember { MutableInteractionSource() }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (inShell) {
+                        Modifier.clickable(
+                            interactionSource = tapBlocker,
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .testTag("analytics_receipt_dialog")
         ) {
+        // Dialog window styling is applied in the !inShell branch below.
             AnimatedVisibility(
                 visibleState = visibilityState,
                 enter = fadeIn(
@@ -781,9 +756,10 @@ fun ListeningReceiptDialog(
                 )
             }
             val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 540.dp
+            val useTwoColumnLandscape = maxWidth > maxHeight && maxWidth >= 540.dp
             val stackPortraitButtons = maxWidth < 330.dp || LocalDensity.current.fontScale >= 1.25f
             val pinnedBottomPad = if (isLandscapeCompact) {
-                maxOf(systemBottomInset + 16.dp, 24.dp)
+                maxOf(systemBottomInset + 10.dp, 14.dp)
             } else {
                 maxOf(systemBottomInset + 28.dp, 68.dp)
             }
@@ -1040,54 +1016,48 @@ fun ListeningReceiptDialog(
                 exit = contentExit,
                 modifier = Modifier.fillMaxSize()
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                // Pinned top header: blurred page-tinted backdrop covering status bar + header completely
-                Surface(
-                    color = headerBgColor,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("analytics_receipt_header")
-                ) {
-                    Box(
+                if (useTwoColumnLandscape) {
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clipToBounds()
+                            .fillMaxSize()
+                            .padding(top = effectiveStatusTopInset, bottom = systemBottomInset)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .matchParentSize()
-                                .background(headerBgColor.copy(alpha = 0.86f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .blur(26.dp)
-                                .background(headerBlurTintBrush)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(headerSolidScrimBrush)
-                        )
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .widthIn(max = 420.dp)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                                    .testTag("analytics_receipt_paper"),
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFEDEDEF),
+                                shadowElevation = 16.dp
+                            ) {
+                                Box(content = paperContent)
+                            }
+                        }
+
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = effectiveStatusTopInset)
-                                .windowInsetsPadding(
-                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                                )
+                                .widthIn(min = 212.dp, max = 264.dp)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(
-                                        start = 14.dp,
-                                        end = 14.dp,
-                                        top = 4.dp,
-                                        bottom = if (isLandscapeCompact) 4.dp else 6.dp
-                                    )
-                                    .heightIn(min = if (isLandscapeCompact) 48.dp else 52.dp)
+                                    .testTag("analytics_receipt_header")
                             ) {
                                 GlossyGlassSurface(
                                     shape = CircleShape,
@@ -1097,7 +1067,7 @@ fun ListeningReceiptDialog(
                                     forceDarkGlass = true,
                                     blurRadius = GLASS_BLUR_RADIUS,
                                     modifier = Modifier
-                                        .align(Alignment.CenterStart)
+                                        .align(Alignment.CenterEnd)
                                         .size(48.dp)
                                 ) {
                                     IconButton(
@@ -1107,113 +1077,297 @@ fun ListeningReceiptDialog(
                                             .testTag("analytics_receipt_close_button")
                                     ) {
                                         GlassContrastIcon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            imageVector = Icons.Rounded.Close,
                                             contentDescription = "Close receipt",
                                             tint = Color.White,
                                             isDark = true,
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
                                     text = "Share your receipt",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = if (isLandscapeCompact) 16.sp else 17.sp,
+                                    style = MaterialTheme.typography.titleLarge.copy(
                                         shadow = headerTextShadow
                                     ),
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .padding(horizontal = 58.dp)
+                                    textAlign = TextAlign.Center
                                 )
+                                if (snapshot.periodLabel.isNotBlank()) {
+                                    Text(
+                                        text = snapshot.periodLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ReceiptActionButtons(
+                                        isSaving = isSaving,
+                                        isSharing = isSharing,
+                                        onSaveImage = onSaveImage,
+                                        onShareReceipt = onShareReceipt,
+                                        stackVertically = true
+                                    )
+                                }
                             }
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.16f),
-                                thickness = 0.8.dp
-                            )
+
+                            Spacer(Modifier.height(4.dp))
                         }
                     }
-                }
-
-                // Scrollable receipt paper fills remaining vertical space between top header & pinned bottom buttons
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .padding(
-                            start = if (isLandscapeCompact) 16.dp else receiptHPad,
-                            end = if (isLandscapeCompact) 16.dp else receiptHPad,
-                            top = if (isLandscapeCompact) 4.dp else 8.dp,
-                            bottom = if (isLandscapeCompact) 4.dp else 10.dp
-                        ),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .widthIn(max = receiptMaxWidth)
-                            .fillMaxWidth()
-                            .testTag("analytics_receipt_paper"),
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFEDEDEF),
-                        shadowElevation = if (isLandscapeCompact) 14.dp else 18.dp
-                    ) {
-                        Box(content = paperContent)
-                    }
-                }
-
-                // Pinned bottom action bar: Save image (Download) and Share raised clearly above nav bar / bottom edge
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .padding(
-                            start = if (isLandscapeCompact) 16.dp else 14.dp,
-                            end = if (isLandscapeCompact) 16.dp else 14.dp,
-                            top = if (isLandscapeCompact) 6.dp else 12.dp,
-                            bottom = pinnedBottomPad
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!isLandscapeCompact && stackPortraitButtons) {
-                        Column(
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Pinned top header: blurred page-tinted backdrop covering status bar + header completely
+                        Surface(
+                            color = headerBgColor,
+                            shadowElevation = 8.dp,
                             modifier = Modifier
-                                .widthIn(max = receiptMaxWidth)
-                                .fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .fillMaxWidth()
+                                .testTag("analytics_receipt_header")
                         ) {
-                            ReceiptActionButtons(
-                                isSaving = isSaving,
-                                isSharing = isSharing,
-                                onSaveImage = onSaveImage,
-                                onShareReceipt = onShareReceipt,
-                                stackVertically = true
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(headerBgColor.copy(alpha = 0.86f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .blur(26.dp)
+                                        .background(headerBlurTintBrush)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(headerSolidScrimBrush)
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = effectiveStatusTopInset)
+                                        .windowInsetsPadding(
+                                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                                        )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = 14.dp,
+                                                end = 14.dp,
+                                                top = 4.dp,
+                                                bottom = if (isLandscapeCompact) 4.dp else 6.dp
+                                            )
+                                            .heightIn(min = if (isLandscapeCompact) 48.dp else 52.dp)
+                                    ) {
+                                        GlossyGlassSurface(
+                                            shape = CircleShape,
+                                            shadowElevation = 10.dp,
+                                            frostedAlpha = GLASS_FROSTED_ALPHA_DARK,
+                                            specularStrength = GLASS_SPECULAR_STRENGTH_DARK,
+                                            forceDarkGlass = true,
+                                            blurRadius = GLASS_BLUR_RADIUS,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .size(48.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = requestDismiss,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .testTag("analytics_receipt_close_button")
+                                            ) {
+                                                GlassContrastIcon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = "Close receipt",
+                                                    tint = Color.White,
+                                                    isDark = true,
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Share your receipt",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontSize = if (isLandscapeCompact) 16.sp else 17.sp,
+                                                shadow = headerTextShadow
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .padding(horizontal = 58.dp)
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        thickness = 0.8.dp
+                                    )
+                                }
+                            }
                         }
-                    } else {
-                        Row(
+
+                        // Scrollable receipt paper fills remaining vertical space between top header & pinned bottom buttons
+                        Box(
                             modifier = Modifier
-                                .widthIn(max = receiptMaxWidth)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .padding(
+                                    start = if (isLandscapeCompact) 16.dp else receiptHPad,
+                                    end = if (isLandscapeCompact) 16.dp else receiptHPad,
+                                    top = if (isLandscapeCompact) 4.dp else 8.dp,
+                                    bottom = if (isLandscapeCompact) 4.dp else 10.dp
+                                ),
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            ReceiptActionButtons(
-                                isSaving = isSaving,
-                                isSharing = isSharing,
-                                onSaveImage = onSaveImage,
-                                onShareReceipt = onShareReceipt,
-                                stackVertically = false
-                            )
+                            Surface(
+                                modifier = Modifier
+                                    .widthIn(max = receiptMaxWidth)
+                                    .fillMaxWidth()
+                                    .testTag("analytics_receipt_paper"),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFEDEDEF),
+                                shadowElevation = if (isLandscapeCompact) 14.dp else 18.dp
+                            ) {
+                                Box(content = paperContent)
+                            }
+                        }
+
+                        // Pinned bottom action bar: Save image (Download) and Share raised clearly above nav bar / bottom edge
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .padding(
+                                    start = if (isLandscapeCompact) 16.dp else 14.dp,
+                                    end = if (isLandscapeCompact) 16.dp else 14.dp,
+                                    top = if (isLandscapeCompact) 6.dp else 12.dp,
+                                    bottom = pinnedBottomPad
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!isLandscapeCompact && stackPortraitButtons) {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = receiptMaxWidth)
+                                        .fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    ReceiptActionButtons(
+                                        isSaving = isSaving,
+                                        isSharing = isSharing,
+                                        onSaveImage = onSaveImage,
+                                        onShareReceipt = onShareReceipt,
+                                        stackVertically = true
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(max = receiptMaxWidth)
+                                        .fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ReceiptActionButtons(
+                                        isSaving = isSaving,
+                                        isSharing = isSharing,
+                                        onSaveImage = onSaveImage,
+                                        onShareReceipt = onShareReceipt,
+                                        stackVertically = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (inShell) {
+        BackHandler(enabled = true, onBack = requestDismiss)
+        body()
+    } else {
+        Dialog(
+            onDismissRequest = requestDismiss,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            val view = LocalView.current
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            DisposableEffect(dialogWindow, view) {
+                dialogWindow?.let { win ->
+                    win.setWindowAnimations(0)
+                    win.setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT
+                    )
+                    win.setBackgroundDrawableResource(android.R.color.transparent)
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                    @Suppress("DEPRECATION")
+                    win.addFlags(
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    )
+                    @Suppress("DEPRECATION")
+                    win.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        win.isStatusBarContrastEnforced = false
+                        win.isNavigationBarContrastEnforced = false
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        win.attributes = win.attributes.apply {
+                            fitInsetsTypes = 0
+                            fitInsetsSides = 0
+                            layoutInDisplayCutoutMode =
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        win.attributes = win.attributes.apply {
+                            layoutInDisplayCutoutMode =
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        }
+                    }
+                    WindowCompat.setDecorFitsSystemWindows(win, false)
+                    WindowCompat.getInsetsController(win, view).apply {
+                        isAppearanceLightStatusBars = false
+                        isAppearanceLightNavigationBars = false
+                    }
+                }
+                onDispose { }
             }
+            body()
         }
     }
 }

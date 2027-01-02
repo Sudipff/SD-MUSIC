@@ -93,8 +93,10 @@ fun TrackOptionsBottomSheet(
     var showConfirmRemoveDownload by remember { mutableStateOf(false) }
     var showConfirmDeleteLyrics by remember { mutableStateOf(false) }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = sheetBg,
         contentColor = primaryText,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -780,8 +782,10 @@ fun AddToPlaylistBottomSheet(
     val sheetBg = if (isDark) Color(0xFF14171B) else Color(0xFFF8FAFC)
     var showCreate by remember { mutableStateOf(false) }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         modifier = Modifier.testTag("add_to_playlist_sheet")
@@ -789,6 +793,7 @@ fun AddToPlaylistBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -819,7 +824,9 @@ fun AddToPlaylistBottomSheet(
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 340.dp),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(playlists, key = { it.id }) { pl ->

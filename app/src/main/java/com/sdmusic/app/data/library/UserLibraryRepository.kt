@@ -339,7 +339,13 @@ class UserLibraryRepository(
                     writeAnalyticsEventsFileLocked(listeningEvents)
                 }
                 val offline = parseOfflineTracks(root.optJSONArray("offlineTracks"))
-                    .filter { File(it.localPath).exists() }
+                    .filter { entry ->
+                        if (MediaStoreVault.isContentUri(entry.localPath)) {
+                            MediaStoreVault.contentUriExists(context, entry.localPath)
+                        } else {
+                            File(entry.localPath).exists()
+                        }
+                    }
                 val deletedLyrics = buildSet {
                     val arr = root.optJSONArray("deletedLyricsVideoIds")
                     if (arr != null) {
@@ -945,12 +951,18 @@ class UserLibraryRepository(
     suspend fun removeOfflineTrack(videoId: String) {
         val existing = _state.value.offlineTracks.firstOrNull { it.track.videoId == videoId }
         withContext(Dispatchers.IO) {
-            existing?.let { offline ->
-                runCatching { File(offline.localPath).delete() }
-            }
             val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            existing?.let { offline ->
+                if (MediaStoreVault.isContentUri(offline.localPath)) {
+                    MediaStoreVault.deleteContentUri(context, offline.localPath)
+                } else {
+                    runCatching { File(offline.localPath).delete() }
+                }
+            }
+            MediaStoreVault.deleteVaultEntries(context, safeId)
             val cleanupDirs = buildSet {
-                existing?.let { File(it.localPath).parentFile?.let(::add) }
+                existing?.takeIf { !MediaStoreVault.isContentUri(it.localPath) }
+                    ?.let { File(it.localPath).parentFile?.let(::add) }
                 add(File(context.filesDir, OfflineDownloadManager.OFFLINE_TRACKS_DIR_NAME))
                 add(File(context.filesDir, OfflineDownloadManager.AUTO_SAVE_DIR_NAME))
                 add(File(context.filesDir, OfflineDownloadManager.LEGACY_OFFLINE_DIR_NAME))

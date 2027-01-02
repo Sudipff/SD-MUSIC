@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -676,6 +677,12 @@ fun NowPlayingScreen(
                     val cornerPx = with(density) { (32.dp * (progress * 3.5f).coerceAtMost(1f)).toPx() }
                     shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
                     clip = true
+                } else {
+                    scaleX = 1f
+                    scaleY = 1f
+                    alpha = 1f
+                    shape = RectangleShape
+                    clip = false
                 }
             }
             .background(Color(0xFF141318))
@@ -1148,29 +1155,34 @@ fun NowPlayingScreen(
                     verticalArrangement = Arrangement.spacedBy(deckGap)
                 ) {
                     val syncedPreviewLines = playerState.lyricsData?.lines.orEmpty()
-                    if (activeMode == NowPlayingMode.PLAYER && syncedPreviewLines.isNotEmpty()) {
-                        InlineSyncedLyricTicker(
-                            trackId = track.videoId,
-                            syncedLines = syncedPreviewLines,
-                            lyricsOffsetMs = playerState.lyricsOffsetMs,
-                            progressStateFlow = progressStateFlow,
-                            compactMode = isCompactDocked,
-                            onClick = { activeModeName = NowPlayingMode.LYRICS.name }
-                        )
-                    }
-
+                    val showInlineLyrics = activeMode == NowPlayingMode.PLAYER && syncedPreviewLines.isNotEmpty()
                     if (activeStyle == NowPlayingStyle.APPLE_MUSIC) {
-                        AppleProgressDeck(
-                            trackId = track.videoId,
-                            progressStateFlow = progressStateFlow,
-                            bitrateKbps = activeBitrateKbps,
-                            sampleKhz = sampleKhz,
-                            isOffline = playerState.isPlayingOffline,
-                            isCached = playerState.isActiveTrackCached,
-                            compactSpacing = isCompactDocked,
-                            onSeek = onSeek,
-                            onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (showInlineLyrics) {
+                                InlineSyncedLyricTicker(
+                                    trackId = track.videoId,
+                                    syncedLines = syncedPreviewLines,
+                                    lyricsOffsetMs = playerState.lyricsOffsetMs,
+                                    progressStateFlow = progressStateFlow,
+                                    compactMode = isCompactDocked,
+                                    onClick = { activeModeName = NowPlayingMode.LYRICS.name }
+                                )
+                            }
+                            AppleProgressDeck(
+                                trackId = track.videoId,
+                                progressStateFlow = progressStateFlow,
+                                bitrateKbps = activeBitrateKbps,
+                                sampleKhz = sampleKhz,
+                                isOffline = playerState.isPlayingOffline,
+                                isCached = playerState.isActiveTrackCached,
+                                compactSpacing = isCompactDocked,
+                                onSeek = onSeek,
+                                onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
+                            )
+                        }
 
                         Row(
                             modifier = Modifier
@@ -1247,18 +1259,33 @@ fun NowPlayingScreen(
                             }
                         }
                     } else {
-                        StyledProgressDeck(
-                            style = activeStyle,
-                            trackId = track.videoId,
-                            isPlaying = playerState.isPlaying,
-                            progressStateFlow = progressStateFlow,
-                            bitrateKbps = activeBitrateKbps,
-                            sampleKhz = sampleKhz,
-                            isOffline = playerState.isPlayingOffline,
-                            isCached = playerState.isActiveTrackCached,
-                            onSeek = onSeek,
-                            onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (showInlineLyrics) {
+                                InlineSyncedLyricTicker(
+                                    trackId = track.videoId,
+                                    syncedLines = syncedPreviewLines,
+                                    lyricsOffsetMs = playerState.lyricsOffsetMs,
+                                    progressStateFlow = progressStateFlow,
+                                    compactMode = isCompactDocked,
+                                    onClick = { activeModeName = NowPlayingMode.LYRICS.name }
+                                )
+                            }
+                            StyledProgressDeck(
+                                style = activeStyle,
+                                trackId = track.videoId,
+                                isPlaying = playerState.isPlaying,
+                                progressStateFlow = progressStateFlow,
+                                bitrateKbps = activeBitrateKbps,
+                                sampleKhz = sampleKhz,
+                                isOffline = playerState.isPlayingOffline,
+                                isCached = playerState.isActiveTrackCached,
+                                onSeek = onSeek,
+                                onClickQualityBadge = { activeModeName = NowPlayingMode.INFO.name }
+                            )
+                        }
 
                         StyledTransportControls(
                             style = activeStyle,
@@ -3270,13 +3297,11 @@ private fun InlineSyncedLyricTicker(
 
     val fontSize = if (compactMode) 12.sp else 14.5.sp
     val lineHeight = if (compactMode) 15.sp else 20.sp
-    val bottomPad = if (compactMode) 1.dp else 4.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(bottom = bottomPad)
             .clipToBounds()
             .testTag("np_inline_lyric_ticker"),
         contentAlignment = Alignment.CenterStart

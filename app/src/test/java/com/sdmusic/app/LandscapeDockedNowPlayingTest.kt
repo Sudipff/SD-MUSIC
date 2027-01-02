@@ -352,6 +352,10 @@ class LandscapeDockedNowPlayingTest {
             "Expected inline lyric ticker (${lyricBounds.bottom}) strictly above progress bar (${progressBounds.top})",
             lyricBounds.bottom <= progressBounds.top + 2.dp
         )
+        assertTrue(
+            "Expected small gap between inline lyric ticker (${lyricBounds.bottom}) and progress bar (${progressBounds.top})",
+            progressBounds.top - lyricBounds.bottom <= 4.dp
+        )
 
         // Advance playback to line 2
         progressFlow.value = PlaybackProgressState(currentTimeSec = 50.0, durationSec = 183.0)

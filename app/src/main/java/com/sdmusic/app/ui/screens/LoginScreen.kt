@@ -33,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdmusic.app.R
 import com.sdmusic.app.data.auth.AuthUiState
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.motion.springTouchScale
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -391,7 +393,7 @@ fun LoginScreen(
     }
 
     if (showSignOutConfirmDialog) {
-        AlertDialog(
+        SdAnimatedAlertDialog(
             onDismissRequest = { showSignOutConfirmDialog = false },
             modifier = Modifier.testTag("login_sign_out_confirm_dialog"),
             title = { Text("Sign Out?", fontWeight = FontWeight.Bold) },
@@ -414,8 +416,9 @@ fun LoginScreen(
                 }
             },
             dismissButton = {
+                val requestDismiss = LocalSdDialogRequestDismiss.current
                 TextButton(
-                    onClick = { showSignOutConfirmDialog = false },
+                    onClick = { requestDismiss?.invoke() ?: run { showSignOutConfirmDialog = false } },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("login_cancel_sign_out_button")

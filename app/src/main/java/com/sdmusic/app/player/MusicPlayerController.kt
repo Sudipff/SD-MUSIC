@@ -33,6 +33,7 @@ import com.sdmusic.app.core.error.AppException
 import com.sdmusic.app.core.error.ErrorMapper
 import com.sdmusic.app.core.error.UiError
 import com.sdmusic.app.core.network.NetworkMonitor
+import com.sdmusic.app.data.library.MediaStoreVault
 import com.sdmusic.app.data.library.OfflineDownloadManager
 import com.sdmusic.app.data.model.*
 import com.sdmusic.app.data.network.MusicApiClient
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
@@ -1316,7 +1318,8 @@ class MusicPlayerController(
             else -> return false
         }
         return withContext(Dispatchers.IO) {
-            downloader?.getLocalAudioFile(candidate.videoId) != null ||
+            downloader?.getLocalAudioUri(candidate.videoId) != null ||
+                downloader?.getLocalAudioFile(candidate.videoId) != null ||
                 !deviceResolver?.invoke(candidate.videoId).isNullOrBlank()
         }
     }
@@ -2650,12 +2653,19 @@ class MusicPlayerController(
             val localOfflineFile = withContext(Dispatchers.IO) {
                 offlineDownloadManager?.getLocalAudioFile(track.videoId)
             }
-            val localDeviceUri = if (localOfflineFile == null) {
+            val localOfflineUri = withContext(Dispatchers.IO) {
+                if (localOfflineFile != null) {
+                    Uri.fromFile(localOfflineFile).toString()
+                } else {
+                    offlineDownloadManager?.getLocalAudioUri(track.videoId)
+                }
+            }
+            val localDeviceUri = if (localOfflineUri == null) {
                 resolveLocalAudioUri?.invoke(track.videoId)?.takeIf { it.isNotBlank() }
             } else {
                 null
             }
-            val hasLocalAudio = localOfflineFile != null || localDeviceUri != null
+            val hasLocalAudio = localOfflineUri != null || localDeviceUri != null
             if (!hasLocalAudio && isTrackHidden?.invoke(track.videoId) == true) {
                 val err = PlaybackError(
                     code = PlaybackErrorCode.UNAVAILABLE,
@@ -2689,21 +2699,25 @@ class MusicPlayerController(
 
             // 1. Resolve audio stream immediately (offline local file or device audio takes instant priority!)
             val streamDeferred = async {
-                if (localOfflineFile != null) {
-                    val localUri = Uri.fromFile(localOfflineFile).toString()
+                if (localOfflineUri != null) {
+                    val offlineMime = if (localOfflineFile != null) {
+                        sniffAudioMimeType(localOfflineFile)
+                    } else {
+                        MediaStoreVault.sniffMimeType(context, localOfflineUri)
+                    }
                     MusicStreamResponse(
                         videoId = track.videoId,
                         title = track.title,
                         artist = track.artist,
                         durationSeconds = track.durationSeconds,
                         thumbnail = track.thumbnail,
-                        bestAudioUrl = localUri,
+                        bestAudioUrl = localOfflineUri,
                         source = StreamSourceType.YOUTUBE,
                         isFullTrack = true,
                         streams = listOf(
                             MusicAudioStreamOption(
-                                url = localUri,
-                                mimeType = inferAudioMimeTypeFromPath(localOfflineFile.name),
+                                url = localOfflineUri,
+                                mimeType = offlineMime,
                                 bitrate = 160_000,
                                 audioQuality = "Offline",
                                 source = StreamSourceType.YOUTUBE,
@@ -2748,7 +2762,7 @@ class MusicPlayerController(
                     } ?: throw AppException.TimeoutException("Audio stream lookup timed out. Tap Retry.")
                 }
             }
-            val skipRemoteMetadata = localDeviceUri != null || (localOfflineFile != null && !isOnline)
+            val skipRemoteMetadata = localDeviceUri != null || (localOfflineUri != null && !isOnline)
 
             // 2. Defer non-critical details/metadata/lyrics until audio stream resolution finishes
             // so rapid track skips and startup requests never contend on the shared HTTP pool.
@@ -4841,22 +4855,23 @@ class MusicPlayerController(
                 val localOfflineFile = runCatching {
                     offlineDownloadManager?.getLocalAudioFile(candidate.videoId)
                 }.getOrNull()
-                val localDeviceUri = if (localOfflineFile == null) {
+                val localOfflineUri = if (localOfflineFile != null) {
+                    Uri.fromFile(localOfflineFile).toString()
+                } else {
+                    runCatching { offlineDownloadManager?.getLocalAudioUri(candidate.videoId) }.getOrNull()
+                }
+                val localDeviceUri = if (localOfflineUri == null) {
                     resolveLocalAudioUri?.invoke(candidate.videoId)?.takeIf { it.isNotBlank() }
                 } else {
                     null
                 }
-                if (localOfflineFile != null || localDeviceUri != null) {
+                if (localOfflineUri != null || localDeviceUri != null) {
                     if (shouldPrequeueInPlayer && canPrequeueNextTrack()) {
-                        val localUri = if (localOfflineFile != null) {
-                            Uri.fromFile(localOfflineFile).toString()
-                        } else {
-                            localDeviceUri!!
-                        }
-                        val localMime = if (localOfflineFile != null) {
-                            inferAudioMimeTypeFromPath(localOfflineFile.name)
-                        } else {
-                            runCatching {
+                        val localUri = localOfflineUri ?: localDeviceUri!!
+                        val localMime = when {
+                            localOfflineFile != null -> sniffAudioMimeType(localOfflineFile)
+                            localOfflineUri != null -> MediaStoreVault.sniffMimeType(context, localOfflineUri)
+                            else -> runCatching {
                                 context.contentResolver.getType(Uri.parse(localUri))
                             }.getOrNull()?.takeIf { it.startsWith("audio/") }
                                 ?: inferAudioMimeTypeFromPath(localUri)
@@ -4875,7 +4890,7 @@ class MusicPlayerController(
                                     url = localUri,
                                     mimeType = localMime,
                                     bitrate = 160_000,
-                                    audioQuality = if (localOfflineFile != null) "Offline" else "Device audio",
+                                    audioQuality = if (localOfflineUri != null) "Offline" else "Device audio",
                                     source = StreamSourceType.YOUTUBE,
                                     isFullTrack = true
                                 )
@@ -6363,6 +6378,83 @@ class MusicPlayerController(
                 "mka", "mkv" -> MimeTypes.AUDIO_MATROSKA
                 else -> MimeTypes.AUDIO_MP4
             }
+        }
+
+        /**
+         * Detects the real container/codec MIME type from header magic bytes so private
+         * extensionless/custom-extension (`.sdmedia`) offline files always play cleanly.
+         */
+        @OptIn(UnstableApi::class)
+        internal fun sniffAudioMimeType(file: File): String {
+            val header = runCatching {
+                file.inputStream().use { input ->
+                    val buf = ByteArray(16)
+                    val read = input.read(buf)
+                    if (read > 0) buf.copyOf(read) else ByteArray(0)
+                }
+            }.getOrDefault(ByteArray(0))
+            return sniffAudioMimeTypeFromBytes(header, fallbackPath = file.name)
+        }
+
+        @OptIn(UnstableApi::class)
+        internal fun sniffAudioMimeTypeFromBytes(header: ByteArray, fallbackPath: String): String {
+            if (header.size >= 8 &&
+                header[4] == 'f'.code.toByte() &&
+                header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() &&
+                header[7] == 'p'.code.toByte()
+            ) {
+                return MimeTypes.AUDIO_MP4
+            }
+            if (header.size >= 4 &&
+                header[0] == 0x1A.toByte() &&
+                header[1] == 0x45.toByte() &&
+                header[2] == 0xDF.toByte() &&
+                header[3] == 0xA3.toByte()
+            ) {
+                return MimeTypes.AUDIO_WEBM
+            }
+            if (header.size >= 4 &&
+                header[0] == 'O'.code.toByte() &&
+                header[1] == 'g'.code.toByte() &&
+                header[2] == 'g'.code.toByte() &&
+                header[3] == 'S'.code.toByte()
+            ) {
+                return MimeTypes.AUDIO_OGG
+            }
+            if (header.size >= 4 &&
+                header[0] == 'f'.code.toByte() &&
+                header[1] == 'L'.code.toByte() &&
+                header[2] == 'a'.code.toByte() &&
+                header[3] == 'C'.code.toByte()
+            ) {
+                return MimeTypes.AUDIO_FLAC
+            }
+            if (header.size >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'A'.code.toByte() &&
+                header[10] == 'V'.code.toByte() &&
+                header[11] == 'E'.code.toByte()
+            ) {
+                return MimeTypes.AUDIO_WAV
+            }
+            if (header.size >= 3 &&
+                header[0] == 'I'.code.toByte() &&
+                header[1] == 'D'.code.toByte() &&
+                header[2] == '3'.code.toByte()
+            ) {
+                return MimeTypes.AUDIO_MPEG
+            }
+            if (header.size >= 2 && header[0] == 0xFF.toByte()) {
+                val b1 = header[1].toInt() and 0xFF
+                if (b1 == 0xF1 || b1 == 0xF9) return "audio/aac"
+                if (b1 == 0xFB || b1 == 0xF3 || b1 == 0xF2 || b1 == 0xFA) return MimeTypes.AUDIO_MPEG
+            }
+            return inferAudioMimeTypeFromPath(fallbackPath)
         }
 
         internal fun parseDurationTextToMs(durationText: String?): Long {

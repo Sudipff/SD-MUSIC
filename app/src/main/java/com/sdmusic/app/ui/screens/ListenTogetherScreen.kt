@@ -86,6 +86,7 @@ import com.sdmusic.app.ui.components.QrCodeGenerator
 import com.sdmusic.app.ui.components.QrCodeScannerDialog
 import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
 import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
+import com.sdmusic.app.ui.theme.LocalUseNavigationRail
 import com.sdmusic.app.ui.theme.calculateResponsiveSpec
 import com.sdmusic.app.ui.viewmodel.ListenTogetherUiState
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +151,7 @@ fun ListenTogetherScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val useNavRail = LocalUseNavigationRail.current
     var showListenersDialog by remember { mutableStateOf(false) }
     var showEndRoomConfirmDialog by remember { mutableStateOf(false) }
     var showLeaveRoomConfirmDialog by remember { mutableStateOf(false) }
@@ -400,13 +402,14 @@ fun ListenTogetherScreen(
                 }
             }
         }
-    }
 
-    if (uiState.isQrScannerOpen) {
-        QrCodeScannerDialog(
-            onCodeScanned = onQrCodeScanned,
-            onDismiss = onDismissQrScanner
-        )
+        if (uiState.isQrScannerOpen) {
+            QrCodeScannerDialog(
+                onCodeScanned = onQrCodeScanned,
+                onDismiss = onDismissQrScanner,
+                inShell = useNavRail
+            )
+        }
     }
 
     if (showListenersDialog && uiState.isInRoom) {

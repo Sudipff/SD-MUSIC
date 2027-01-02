@@ -342,7 +342,7 @@ class DownloadReliabilityAndFileSizeTest {
 
         assertTrue("Expected HLS download fallback to succeed: ${res.exceptionOrNull()}", res.isSuccess)
         assertEquals((seg0.size + seg1.size).toLong(), res.getOrThrow().sizeBytes)
-        assertTrue(res.getOrThrow().localPath.endsWith(".aac"))
+        assertTrue(res.getOrThrow().localPath.endsWith(".sdmedia"))
     }
 
     @Test

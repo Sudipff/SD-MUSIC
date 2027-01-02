@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.util.Size
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,9 +33,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashlightOff
@@ -146,7 +151,8 @@ fun ListenTogetherQrImage(
 @Composable
 fun QrCodeScannerDialog(
     onCodeScanned: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    inShell: Boolean = false
 ) {
     val context = LocalContext.current
     val reducedMotion = remember(context) { SdMotion.isReducedMotionEnabled(context) }
@@ -165,15 +171,26 @@ fun QrCodeScannerDialog(
         }
     }
 
+    val latestOnCodeScanned by rememberUpdatedState(onCodeScanned)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val finishClose: () -> Unit = {
+        val code = pendingScannedCode
+        if (code != null) {
+            pendingScannedCode = null
+            latestOnCodeScanned(code)
+        } else {
+            latestOnDismiss()
+        }
+    }
     LaunchedEffect(isClosing, visibilityState.isIdle, visibilityState.currentState) {
         if (isClosing && visibilityState.isIdle && !visibilityState.currentState) {
-            val code = pendingScannedCode
-            if (code != null) {
-                pendingScannedCode = null
-                onCodeScanned(code)
-            } else {
-                onDismiss()
-            }
+            finishClose()
+        }
+    }
+    LaunchedEffect(isClosing) {
+        if (isClosing) {
+            kotlinx.coroutines.delay(500L)
+            finishClose()
         }
     }
 
@@ -238,58 +255,50 @@ fun QrCodeScannerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = requestClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnClickOutside = false,
-            decorFitsSystemWindows = false
+    val scannerEnter = if (reducedMotion) {
+        fadeIn(tween(140))
+    } else {
+        slideInVertically(
+            animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
+            initialOffsetY = { (it * 0.16f).toInt() }
+        ) + scaleIn(
+            animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
+            initialScale = 0.94f
+        ) + fadeIn(
+            animationSpec = tween(durationMillis = 220, easing = SdMotion.StandardEasing)
         )
-    ) {
-        val view = LocalView.current
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        DisposableEffect(dialogWindow, view) {
-            dialogWindow?.let { win ->
-                win.setWindowAnimations(0)
-                win.setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT
+    }
+    val scannerExit = if (reducedMotion) {
+        fadeOut(tween(110))
+    } else {
+        slideOutVertically(
+            animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
+            targetOffsetY = { (it * 0.16f).toInt() }
+        ) + scaleOut(
+            animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
+            targetScale = 0.94f
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = 190, easing = SdMotion.EmphasizedAccelerate)
+        )
+    }
+
+    val body: @Composable () -> Unit = {
+        val tapBlocker = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (inShell) {
+                        Modifier.clickable(
+                            interactionSource = tapBlocker,
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
-                win.setBackgroundDrawableResource(android.R.color.transparent)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                WindowCompat.setDecorFitsSystemWindows(win, false)
-            }
-            onDispose { }
-        }
-
-        val scannerEnter = if (reducedMotion) {
-            fadeIn(tween(140))
-        } else {
-            slideInVertically(
-                animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
-                initialOffsetY = { (it * 0.16f).toInt() }
-            ) + scaleIn(
-                animationSpec = tween(durationMillis = 340, easing = SdMotion.EmphasizedDecelerate),
-                initialScale = 0.94f
-            ) + fadeIn(
-                animationSpec = tween(durationMillis = 220, easing = SdMotion.StandardEasing)
-            )
-        }
-        val scannerExit = if (reducedMotion) {
-            fadeOut(tween(110))
-        } else {
-            slideOutVertically(
-                animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
-                targetOffsetY = { (it * 0.16f).toInt() }
-            ) + scaleOut(
-                animationSpec = tween(durationMillis = 240, easing = SdMotion.EmphasizedAccelerate),
-                targetScale = 0.94f
-            ) + fadeOut(
-                animationSpec = tween(durationMillis = 190, easing = SdMotion.EmphasizedAccelerate)
-            )
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
+        ) {
             AnimatedVisibility(
                 visibleState = visibilityState,
                 enter = fadeIn(tween(if (reducedMotion) 110 else 220, easing = SdMotion.StandardEasing)),
@@ -330,124 +339,271 @@ fun QrCodeScannerDialog(
                                 galleryError = galleryError
                             )
                         } else {
-                            Column(
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Start
+                                val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 520.dp
+                                val scrollState = rememberScrollState()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(scrollState)
+                                        .padding(
+                                            horizontal = if (isLandscapeCompact) 24.dp else 24.dp,
+                                            vertical = if (isLandscapeCompact) 14.dp else 20.dp
+                                        ),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = if (isLandscapeCompact) {
+                                        Arrangement.spacedBy(12.dp)
+                                    } else {
+                                        Arrangement.SpaceBetween
+                                    }
                                 ) {
-                                    IconButton(
-                                        onClick = requestClose,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF1F272E))
-                                            .testTag("qr_scanner_close_button")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Start
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Close scanner",
-                                            tint = Color.White
-                                        )
+                                        IconButton(
+                                            onClick = requestClose,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF1F272E))
+                                                .testTag("qr_scanner_close_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Close scanner",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    if (isLandscapeCompact) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .widthIn(max = 680.dp)
+                                                .padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(28.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalAlignment = Alignment.Start,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color(0xFF1A2832),
+                                                    modifier = Modifier.size(60.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.QrCodeScanner,
+                                                            contentDescription = null,
+                                                            tint = Color(0xFFAADDF5),
+                                                            modifier = Modifier.size(28.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "Camera access needed to scan QR codes",
+                                                    color = Color.White,
+                                                    fontSize = 19.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textAlign = TextAlign.Start
+                                                )
+                                                Text(
+                                                    text = if (permissionRequestedOnce) {
+                                                        "Camera permission was denied. You can grant camera access or pick a QR screenshot directly from your gallery."
+                                                    } else {
+                                                        "Allow camera access to scan a friend's Listen Together QR code, or select one from your gallery."
+                                                    },
+                                                    color = Color(0xFF9EAAB3),
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 19.sp,
+                                                    textAlign = TextAlign.Start
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.widthIn(min = 216.dp, max = 264.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                galleryError?.let { msg ->
+                                                    Text(
+                                                        text = msg,
+                                                        color = Color(0xFFFCA5A5),
+                                                        fontSize = 13.sp,
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                    },
+                                                    shape = CircleShape,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = Color(0xFFAADDF5),
+                                                        contentColor = Color(0xFF0A1620)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(50.dp)
+                                                ) {
+                                                    Text("Grant camera access", fontWeight = FontWeight.SemiBold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        photoPickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    shape = CircleShape,
+                                                    border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(50.dp)
+                                                        .testTag("qr_pick_gallery_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PhotoLibrary,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFAADDF5),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Scan from gallery", fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                            modifier = Modifier.widthIn(max = 380.dp)
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0xFF1A2832),
+                                                modifier = Modifier.size(72.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.QrCodeScanner,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFAADDF5),
+                                                        modifier = Modifier.size(34.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "Camera access needed to scan QR codes",
+                                                color = Color.White,
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Text(
+                                                text = if (permissionRequestedOnce) {
+                                                    "Camera permission was denied. You can grant camera access or pick a QR screenshot directly from your gallery."
+                                                } else {
+                                                    "Allow camera access to scan a friend's Listen Together QR code, or select one from your gallery."
+                                                },
+                                                color = Color(0xFF9EAAB3),
+                                                fontSize = 14.sp,
+                                                lineHeight = 20.sp,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            galleryError?.let { msg ->
+                                                Text(
+                                                    text = msg,
+                                                    color = Color(0xFFFCA5A5),
+                                                    fontSize = 13.sp,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                },
+                                                shape = CircleShape,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFFAADDF5),
+                                                    contentColor = Color(0xFF0A1620)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(50.dp)
+                                            ) {
+                                                Text("Grant camera access", fontWeight = FontWeight.SemiBold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    photoPickerLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                                shape = CircleShape,
+                                                border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(50.dp)
+                                                    .testTag("qr_pick_gallery_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFAADDF5),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Scan from gallery", fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(16.dp))
                                     }
                                 }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.widthIn(max = 380.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF1A2832),
-                                modifier = Modifier.size(72.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.QrCodeScanner,
-                                        contentDescription = null,
-                                        tint = Color(0xFFAADDF5),
-                                        modifier = Modifier.size(34.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Camera access needed to scan QR codes",
-                                color = Color.White,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = if (permissionRequestedOnce) {
-                                    "Camera permission was denied. You can grant camera access or pick a QR screenshot directly from your gallery."
-                                } else {
-                                    "Allow camera access to scan a friend's Listen Together QR code, or select one from your gallery."
-                                },
-                                color = Color(0xFF9EAAB3),
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            galleryError?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    color = Color(0xFFFCA5A5),
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFAADDF5),
-                                    contentColor = Color(0xFF0A1620)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                            ) {
-                                Text("Grant camera access", fontWeight = FontWeight.SemiBold)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                shape = CircleShape,
-                                border = ButtonDefaults.outlinedButtonBorder(enabled = true),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("qr_pick_gallery_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhotoLibrary,
-                                    contentDescription = null,
-                                    tint = Color(0xFFAADDF5),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Scan from gallery", fontWeight = FontWeight.Medium)
-                            }
-                        }
-
-                                Spacer(Modifier.height(16.dp))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (inShell) {
+        BackHandler(enabled = true, onBack = requestClose)
+        body()
+    } else {
+        Dialog(
+            onDismissRequest = requestClose,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnClickOutside = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            val view = LocalView.current
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            DisposableEffect(dialogWindow, view) {
+                dialogWindow?.let { win ->
+                    win.setWindowAnimations(0)
+                    win.setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT
+                    )
+                    win.setBackgroundDrawableResource(android.R.color.transparent)
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    WindowCompat.setDecorFitsSystemWindows(win, false)
+                }
+                onDispose { }
+            }
+            body()
         }
     }
 }
@@ -477,8 +633,14 @@ private fun CameraQrPreviewContent(
     var torchEnabled by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isDisposed by remember { mutableStateOf(false) }
+
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed = true
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
             cameraExecutor.shutdown()
         }
     }
@@ -488,8 +650,10 @@ private fun CameraQrPreviewContent(
         val mainExecutor = ContextCompat.getMainExecutor(context)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
+            if (isDisposed) return@addListener
             runCatching {
                 val cameraProvider = cameraProviderFuture.get()
+                cameraProviderRef = cameraProvider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
@@ -546,13 +710,13 @@ private fun CameraQrPreviewContent(
 
     DisposableEffect(lifecycleOwner) {
         onDispose {
-            runCatching {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            }
+            runCatching { cameraProviderRef?.unbindAll() }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 520.dp
+
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
@@ -566,9 +730,21 @@ private fun CameraQrPreviewContent(
 
         // Dimmed scrim with transparent rounded viewfinder cutout and sky-blue corners
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val boxSize = minOf(size.width, size.height) * 0.68f
-            val left = (size.width - boxSize) / 2f
-            val top = (size.height - boxSize) / 2.2f
+            val boxSize = if (isLandscapeCompact) {
+                minOf(size.width * 0.44f, size.height * 0.72f)
+            } else {
+                minOf(size.width, size.height) * 0.68f
+            }
+            val left = if (isLandscapeCompact) {
+                (size.width * 0.56f - boxSize) / 2f
+            } else {
+                (size.width - boxSize) / 2f
+            }
+            val top = if (isLandscapeCompact) {
+                (size.height - boxSize) / 2f
+            } else {
+                (size.height - boxSize) / 2.2f
+            }
             val rect = Rect(left, top, left + boxSize, top + boxSize)
             val cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
             val holePath = Path().apply {
@@ -586,113 +762,255 @@ private fun CameraQrPreviewContent(
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
+        val activeError = galleryError ?: cameraError
+        if (isLandscapeCompact) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
-                IconButton(
-                    onClick = onClose,
+                Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0x991A2229))
-                        .testTag("qr_scanner_close_button")
+                        .weight(0.56f)
+                        .fillMaxHeight()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close scanner",
-                        tint = Color.White
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Start,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0x991A2229))
+                                .testTag("qr_scanner_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close scanner",
+                                tint = Color.White
+                            )
+                        }
+                    }
                 }
 
-                if (cameraRef?.cameraInfo?.hasFlashUnit() == true) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .fillMaxHeight()
+                        .padding(start = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (cameraRef?.cameraInfo?.hasFlashUnit() == true) {
+                            IconButton(
+                                onClick = {
+                                    val next = !torchEnabled
+                                    torchEnabled = next
+                                    cameraRef?.cameraControl?.enableTorch(next)
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0x991A2229))
+                                    .testTag("qr_scanner_flash_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                                    contentDescription = if (torchEnabled) "Turn off flash" else "Turn on flash",
+                                    tint = if (torchEnabled) Color(0xFFAADDF5) else Color.White
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.height(48.dp))
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (activeError != null) {
+                            Surface(
+                                color = Color(0xCC3B161B),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = activeError,
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = stringResource(R.string.listen_together_scan_qr),
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Point your camera at a friend's Listen Together QR code",
+                            color = Color(0xFFB8C4CC),
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(Modifier.height(2.dp))
+
+                        Surface(
+                            onClick = onPickFromGallery,
+                            shape = CircleShape,
+                            color = Color(0xCC1E252C),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333F4B)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("qr_pick_gallery_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = Color(0xFFAADDF5),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Scan from gallery",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
-                        onClick = {
-                            val next = !torchEnabled
-                            torchEnabled = next
-                            cameraRef?.cameraControl?.enableTorch(next)
-                        },
+                        onClick = onClose,
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color(0x991A2229))
-                            .testTag("qr_scanner_flash_button")
+                            .testTag("qr_scanner_close_button")
                     ) {
                         Icon(
-                            imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                            contentDescription = if (torchEnabled) "Turn off flash" else "Turn on flash",
-                            tint = if (torchEnabled) Color(0xFFAADDF5) else Color.White
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close scanner",
+                            tint = Color.White
                         )
                     }
-                }
-            }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                val activeError = galleryError ?: cameraError
-                if (activeError != null) {
-                    Surface(
-                        color = Color(0xCC3B161B),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = activeError,
-                            color = Color(0xFFFCA5A5),
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            textAlign = TextAlign.Center
-                        )
+                    if (cameraRef?.cameraInfo?.hasFlashUnit() == true) {
+                        IconButton(
+                            onClick = {
+                                val next = !torchEnabled
+                                torchEnabled = next
+                                cameraRef?.cameraControl?.enableTorch(next)
+                            },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0x991A2229))
+                                .testTag("qr_scanner_flash_button")
+                        ) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                                contentDescription = if (torchEnabled) "Turn off flash" else "Turn on flash",
+                                tint = if (torchEnabled) Color(0xFFAADDF5) else Color.White
+                            )
+                        }
                     }
                 }
 
-                Text(
-                    text = stringResource(R.string.listen_together_scan_qr),
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Point your camera at a friend's Listen Together QR code",
-                    color = Color(0xFFB8C4CC),
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Surface(
-                    onClick = onPickFromGallery,
-                    shape = CircleShape,
-                    color = Color(0xCC1E252C),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333F4B)),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("qr_pick_gallery_button")
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    if (activeError != null) {
+                        Surface(
+                            color = Color(0xCC3B161B),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = activeError,
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.listen_together_scan_qr),
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Point your camera at a friend's Listen Together QR code",
+                        color = Color(0xFFB8C4CC),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Surface(
+                        onClick = onPickFromGallery,
+                        shape = CircleShape,
+                        color = Color(0xCC1E252C),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333F4B)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_pick_gallery_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = null,
-                            tint = Color(0xFFAADDF5),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Scan from gallery",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = Color(0xFFAADDF5),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Scan from gallery",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }

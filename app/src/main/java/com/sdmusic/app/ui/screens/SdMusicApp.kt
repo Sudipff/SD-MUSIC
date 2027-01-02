@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,6 +65,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -108,6 +110,8 @@ import com.sdmusic.app.ui.components.LiquidNavigationRail
 import com.sdmusic.app.ui.components.MiniPlayerBar
 import com.sdmusic.app.ui.components.TrackOptionsBottomSheet
 import com.sdmusic.app.ui.components.UpdateRestartBanner
+import com.sdmusic.app.ui.motion.LocalSdDialogRequestDismiss
+import com.sdmusic.app.ui.motion.SdAnimatedAlertDialog
 import com.sdmusic.app.ui.motion.SdMotion
 import com.sdmusic.app.ui.theme.BackdropBlurState
 import com.sdmusic.app.ui.theme.GlossyGlassSurface
@@ -128,6 +132,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -280,15 +285,21 @@ fun SdMusicApp(
         }
     }
     var isPlaylistSearchActive by remember { mutableStateOf(false) }
-    LaunchedEffect(currentScreen) {
-        isPlaylistSearchActive = false
-    }
+    var isReceiptOverlayActive by remember { mutableStateOf(false) }
     val isTopNowPlayingOpen = currentScreen is MusicScreen.NowPlaying && hasActiveTrack
     val lastContentScreen = navSlice.topNonPlayerScreen
     val lastContentDepth = navSlice.topNonPlayerDepth
+    LaunchedEffect(lastContentScreen) {
+        isPlaylistSearchActive = false
+        if (lastContentScreen !is MusicScreen.Analytics) {
+            isReceiptOverlayActive = false
+        }
+    }
+    val isReceiptVisibleHere = isReceiptOverlayActive && lastContentScreen is MusicScreen.Analytics
     val showBottomChrome = lastContentScreen !is MusicScreen.ListenTogether &&
         !isPlaylistSearchActive
-    val showMiniPlayer = hasActiveTrack && showBottomChrome && !isTopNowPlayingOpen
+    val showBottomOverlay = showBottomChrome && !isReceiptVisibleHere
+    val showMiniPlayer = hasActiveTrack && showBottomOverlay && !isTopNowPlayingOpen
     val appBackdropBlurState = rememberBackdropBlurState()
     val appBackgroundColor = MaterialTheme.colorScheme.background
     val navTransitionState = remember(lastContentDepth, lastContentScreen) {
@@ -318,7 +329,7 @@ fun SdMusicApp(
         }
     }
 
-    val allowScrollDock = showBottomChrome && !isTopNowPlayingOpen
+    val allowScrollDock = showBottomOverlay && !isTopNowPlayingOpen
     var isBottomNavHiddenByScroll by remember { mutableStateOf(false) }
     LaunchedEffect(lastContentScreen, allowScrollDock) {
         isBottomNavHiddenByScroll = false
@@ -373,7 +384,7 @@ fun SdMusicApp(
             val dockedPlayerWidth = (maxWidth * dockedPlayerWidthFraction).coerceAtLeast(264.dp)
             val dockedPanelWidthPx = with(density) { dockedPlayerWidth.toPx() }.coerceAtLeast(1f)
             val useNavRail = responsive.useNavigationRail &&
-                (showBottomChrome || (responsive.isLandscape && lastContentScreen is MusicScreen.ListenTogether && !isPlaylistSearchActive))
+                (lastContentScreen !is MusicScreen.ListenTogether || responsive.isLandscape)
             val activeBottomTab = when (lastContentScreen) {
                 is MusicScreen.Mix -> BottomNavTab.MIX
                 is MusicScreen.Analytics -> BottomNavTab.ANALYTICS
@@ -387,18 +398,25 @@ fun SdMusicApp(
             val playerExpandTopCornerPx = with(density) { 32.dp.toPx() }
             val playerExpandBottomCornerPx = with(density) { 24.dp.toPx() }
             val playerExpandProgress = remember { Animatable(if (isNowPlayingOpen) 1f else 0f) }
-            LaunchedEffect(isNowPlayingOpen, hasActiveTrack, reducedMotion) {
+            LaunchedEffect(isNowPlayingOpen, hasActiveTrack) {
                 val target = if (isNowPlayingOpen) 1f else 0f
-                if (reducedMotion || !hasActiveTrack) {
+                val skipAnimation = SdMotion.isReducedMotionEnabled(context) || !hasActiveTrack
+                if (skipAnimation) {
                     playerExpandProgress.snapTo(target)
                 } else {
-                    playerExpandProgress.animateTo(
-                        targetValue = target,
-                        animationSpec = tween(
-                            durationMillis = if (isNowPlayingOpen) 380 else 320,
-                            easing = SdMotion.EmphasizedDecelerate
+                    val finished = withTimeoutOrNull(750L) {
+                        playerExpandProgress.animateTo(
+                            targetValue = target,
+                            animationSpec = tween(
+                                durationMillis = if (isNowPlayingOpen) 360 else 300,
+                                easing = SdMotion.EmphasizedDecelerate
+                            )
                         )
-                    )
+                        true
+                    }
+                    if (finished == null) {
+                        playerExpandProgress.snapTo(target)
+                    }
                 }
             }
             val currentExpandProgress = playerExpandProgress.value
@@ -502,7 +520,7 @@ fun SdMusicApp(
                                 .fillMaxSize()
                                 .nestedScroll(bottomChromeScrollConnection)
                                 .then(
-                                    if (showBottomChrome) {
+                                    if (showBottomOverlay && (!isNowPlayingOpen || isLandscapeDockedPlayer)) {
                                         Modifier.backdropBlurSource(
                                             state = appBackdropBlurState,
                                             backgroundColor = appBackgroundColor
@@ -531,7 +549,8 @@ fun SdMusicApp(
                                     is MusicScreen.Mix -> MixScreenRoute(viewModel = viewModel)
                                     is MusicScreen.Analytics -> AnalyticsScreenRoute(
                                         viewModel = viewModel,
-                                        analyticsViewModel = analyticsViewModel
+                                        analyticsViewModel = analyticsViewModel,
+                                        onReceiptOverlayChanged = { isReceiptOverlayActive = it }
                                     )
                                     is MusicScreen.Library -> LibraryScreenRoute(
                                         viewModel = viewModel,
@@ -560,7 +579,7 @@ fun SdMusicApp(
                             viewModel = viewModel,
                             currentScreen = lastContentScreen,
                             hasActiveTrack = hasActiveTrack,
-                            showBottomChrome = showBottomChrome && !isNowPlayingOpen,
+                            showBottomChrome = showBottomOverlay && !isNowPlayingOpen,
                             isBottomNavHiddenByScroll = isBottomNavHiddenByScroll,
                             isLandscapeCompact = isLandscapeCompact,
                             useNavRail = useNavRail,
@@ -629,9 +648,12 @@ fun SdMusicApp(
 
             // Smooth expanding/collapsing full-screen player overlay above persistent app chrome (portrait / narrow windows)
             if (isPlayerOverlayVisible && !isLandscapeDockedPlayer) {
+                val isAndroid12Family = Build.VERSION.SDK_INT == Build.VERSION_CODES.S ||
+                    Build.VERSION.SDK_INT == Build.VERSION_CODES.S_V2
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .zIndex(9f)
                         .graphicsLayer {
                             alpha = (currentExpandProgress * 0.44f).coerceIn(0f, 0.44f)
                         }
@@ -639,19 +661,44 @@ fun SdMusicApp(
                 )
 
                 val playerTapBlocker = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
+                val playerContainerModifier = if (isAndroid12Family) {
+                    // Android 12 (API 31/32) HWUI can blank full-screen RenderNodes combining dynamic
+                    // shape clipping, scaling, and alpha fades over a RenderEffect-blurred child.
+                    // Pure layout offset keeps the portrait player solidly visible on every frame.
+                    Modifier
                         .fillMaxSize()
+                        .zIndex(10f)
+                        .offset {
+                            val p = currentExpandProgress.coerceIn(0f, 1f)
+                            val backP = if (isNowPlayingOpen && !reducedMotion) animatedBackProgress else 0f
+                            val y = (((1f - p) * playerHeightPx) + (backTranslationPx * 1.4f * backP)).roundToInt()
+                            IntOffset(0, y)
+                        }
+                        .background(Color(0xFF141318))
+                        .clickable(
+                            interactionSource = playerTapBlocker,
+                            indication = null,
+                            onClick = {}
+                        )
+                        .testTag("portrait_now_playing_overlay")
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(10f)
                         .graphicsLayer {
                             val p = currentExpandProgress.coerceIn(0f, 1f)
                             val backP = if (isNowPlayingOpen && !reducedMotion) animatedBackProgress else 0f
-                            val expandScale = 0.90f + (0.10f * p)
+                            val expandScale = 0.92f + (0.08f * p)
                             val backScale = 1f - (0.055f * backP)
                             transformOrigin = TransformOrigin(0.5f, 1f)
                             scaleX = expandScale * backScale
                             scaleY = expandScale * backScale
                             translationY = ((1f - p) * playerHeightPx * 0.86f) + (backTranslationPx * 1.4f * backP)
-                            alpha = (p / 0.16f).coerceIn(0f, 1f)
+                            alpha = if (isNowPlayingOpen) {
+                                (0.28f + 0.72f * (p / 0.25f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                            } else {
+                                (p / 0.16f).coerceIn(0f, 1f)
+                            }
                             val topCorner = maxOf(playerExpandTopCornerPx * (1f - p), backCornerPx * backP)
                             val bottomCorner = playerExpandBottomCornerPx * (1f - p)
                             if (topCorner > 0.5f || bottomCorner > 0.5f) {
@@ -663,6 +710,7 @@ fun SdMusicApp(
                                 )
                                 clip = true
                             } else {
+                                shape = RectangleShape
                                 clip = false
                             }
                         }
@@ -672,7 +720,9 @@ fun SdMusicApp(
                             indication = null,
                             onClick = {}
                         )
-                ) {
+                        .testTag("portrait_now_playing_overlay")
+                }
+                Box(modifier = playerContainerModifier) {
                     NowPlayingScreenRoute(viewModel = viewModel)
                 }
             }
@@ -680,7 +730,9 @@ fun SdMusicApp(
             // Floating feedback toast/notice pill (always above player overlay)
             NoticeOverlayHost(
                 viewModel = viewModel,
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(20f)
             )
 
             // Global 14-option Track Action Sheet, Add-to-Playlist Picker, and Create Playlist Dialog
@@ -897,7 +949,8 @@ private fun MixScreenRoute(viewModel: MusicViewModel) {
 @Composable
 private fun AnalyticsScreenRoute(
     viewModel: MusicViewModel,
-    analyticsViewModel: AnalyticsViewModel? = null
+    analyticsViewModel: AnalyticsViewModel? = null,
+    onReceiptOverlayChanged: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val storeOwner = remember(context) { context.findActivity() as? ViewModelStoreOwner }
@@ -953,6 +1006,7 @@ private fun AnalyticsScreenRoute(
         onShowNotice = { msg, isError ->
             if (isError) viewModel.showErrorNotice(msg) else viewModel.showNotice(msg)
         },
+        onReceiptOverlayChanged = onReceiptOverlayChanged,
         onBack = viewModel::openHomeTab,
         onSelectRange = resolvedAnalyticsVm?.let { vm -> vm::selectRange } ?: viewModel::setAnalyticsRange,
         onStepPeriod = resolvedAnalyticsVm?.let { vm -> vm::stepPeriod } ?: viewModel::stepAnalyticsPeriod,
@@ -2254,7 +2308,7 @@ private fun ListenTogetherGuestLockDialogHost(viewModel: MusicViewModel) {
     val pending by viewModel.pendingGuestControl.collectAsStateWithLifecycle()
     val currentPending = pending ?: return
 
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = viewModel::dismissPendingGuestControl,
         modifier = Modifier.testTag("listen_together_guest_lock_dialog"),
         title = {
@@ -2275,17 +2329,26 @@ private fun ListenTogetherGuestLockDialogHost(viewModel: MusicViewModel) {
             )
         },
         confirmButton = {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
             Button(
-                onClick = viewModel::confirmPendingGuestControlAndLeave,
-                modifier = Modifier.testTag("listen_together_guest_lock_confirm")
+                onClick = {
+                    viewModel.confirmPendingGuestControlAndLeave()
+                    requestDismiss?.invoke()
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("listen_together_guest_lock_confirm")
             ) {
                 Text(text = stringResource(R.string.listen_together_guest_lock_confirm))
             }
         },
         dismissButton = {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
             TextButton(
-                onClick = viewModel::dismissPendingGuestControl,
-                modifier = Modifier.testTag("listen_together_guest_lock_cancel")
+                onClick = { requestDismiss?.invoke() ?: viewModel.dismissPendingGuestControl() },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("listen_together_guest_lock_cancel")
             ) {
                 Text(text = stringResource(R.string.listen_together_guest_lock_cancel))
             }
@@ -2312,7 +2375,7 @@ internal fun ConnectivitySwitchDialog(
     onDismiss: () -> Unit
 ) {
     val isGoingOffline = mode == ConnectivityPromptMode.CONTINUE_OFFLINE
-    AlertDialog(
+    SdAnimatedAlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = false),
         modifier = Modifier.testTag("connectivity_switch_dialog"),
@@ -2354,9 +2417,15 @@ internal fun ConnectivitySwitchDialog(
             )
         },
         confirmButton = {
+            val requestDismiss = LocalSdDialogRequestDismiss.current
             Button(
-                onClick = onConfirm,
-                modifier = Modifier.testTag("connectivity_switch_confirm")
+                onClick = {
+                    onConfirm()
+                    requestDismiss?.invoke()
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("connectivity_switch_confirm")
             ) {
                 Text(text = stringResource(R.string.connectivity_continue_action))
             }
@@ -2364,7 +2433,9 @@ internal fun ConnectivitySwitchDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("connectivity_switch_cancel")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("connectivity_switch_cancel")
             ) {
                 Text(text = stringResource(R.string.connectivity_cancel_action))
             }
